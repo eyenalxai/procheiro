@@ -4,5 +4,5 @@ Package {
     version: "0.1.0"
     src: "."
     entry: "procheiro_daemon.main"
-    deps: [Dep { name: "procheiro-core", source: .Path { path: "../procheiro-core" } }]
+    deps: [Dep { name: "procheiro-core", source: .Path { path: "../procheiro-core" }, caps: [.Clock, .Fs, .Stdio] }]
 }

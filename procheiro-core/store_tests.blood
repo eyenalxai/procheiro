@@ -1,0 +1,740 @@
+namespace procheiro_core_tests
+
+priv fn test_paths(root: str) -> procheiro_core.Paths {
+    let state_dir: str = std.path.join(root, "state")
+    let runtime_dir: str = std.path.join(root, "run")
+    let blobs_dir: str = std.path.join(state_dir, "blobs")
+    let thumbs_dir: str = std.path.join(state_dir, "thumbs")
+    procheiro_core.Paths {
+        state_dir,
+        runtime_dir,
+        db_path: std.path.join(state_dir, "history.db"),
+        blobs_dir,
+        thumbs_dir,
+        socket_path: std.path.join(runtime_dir, "procheiro.sock"),
+        lock_path: std.path.join(runtime_dir, "procheiro.lock"),
+    }
+}
+
+priv fn text_draft(content: str, app_id: Option<str>) -> procheiro_core.EntryDraft {
+    let payload: Vec<u8> = std.bytes.of_str(content)
+    procheiro_core.EntryDraft {
+        kind: procheiro_core.EntryKind.Text,
+        mime: "text/plain;charset=utf-8",
+        preview: content.clone(),
+        fingerprint: procheiro_core.dedup_fingerprint(payload.view_of()),
+        payload,
+        search_text: content.clone(),
+        byte_size: content.len(),
+        app_id: app_id.clone(),
+        image: .None,
+        url: .None,
+        thumbnail: .None,
+    }
+}
+
+priv fn file_mode(path: str) -> u16 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.stat(path)?
+    st.mode & 0o777u16
+}
+
+priv fn assert_private_tree(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let stack: Vec<str> = [root.clone()]
+    let index: u64 = 0u64
+    while index < stack.len() {
+        let dir: str = stack[index].clone()
+        index += 1u64
+        assert file_mode(dir)? == 0o700u16
+        for entry in std.sys.Fs.list(dir)? {
+            let child: str = std.path.join(dir, entry.name)
+            match entry.kind {
+                std.sys.FileKind.Dir => stack.push(child),
+                std.sys.FileKind.File => assert file_mode(child)? == 0o600u16,
+                _ => (),
+            }
+        }
+    }
+}
+
+test "store migrates schema and configures WAL and synchronous FULL" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("prochstore")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = test_paths(std.r#test.TempDir.path(td))
+        procheiro_core.prepare_store(paths)?
+
+        provide { sql.sqlite.Open(paths.db_path, .{}) } {
+            assert procheiro_core.migrate_store()? == 1u64
+            assert procheiro_core.migrate_store()? == 0u64
+            assert sql.scalar<u64>("SELECT count(*) FROM schema_migrations WHERE version = 1 AND name = 'initial_history_store'", [])? == 1u64
+        }
+
+        let cfg = procheiro_core.Config.defaults()
+        provide { sql.sqlite.Open(paths.db_path, .{}), procheiro_core.SqliteStore(paths, cfg) } {
+            assert sql.sqlite.Sqlite.pragma_str("journal_mode")? == "wal"
+            assert sql.sqlite.Sqlite.pragma_i64("synchronous")? == 2i64
+            assert sql.sqlite.Sqlite.pragma_i64("foreign_keys")? == 1i64
+            assert procheiro_core.Store.schema_version()? == 1u64
+            assert procheiro_core.Store.migrate()? == 0u64
+            assert sql.scalar<u64>("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('entries', 'images', 'url_entries')", [])? == 3u64
+            assert sql.scalar<u64>("SELECT count(*) FROM sqlite_master WHERE lower(name) LIKE '%fts%' OR lower(sql) LIKE '%fts5%'", [])? == 0u64
+            let usage = procheiro_core.Store.usage()?
+            assert usage.entries == 0u64 && usage.pinned == 0u64 && usage.bytes == 0u64
+        }
+    }
+}
+
+test "store inserts, gets, and lists text entries with owner-only modes" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("prochstore")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = test_paths(std.r#test.TempDir.path(td))
+        procheiro_core.prepare_store(paths)?
+        let cfg = procheiro_core.Config.defaults()
+        provide { sql.sqlite.Open(paths.db_path, .{}), procheiro_core.SqliteStore(paths, cfg) } {
+            let draft = text_draft("hello world", .Some("foot"))
+            let result = procheiro_core.Store.insert(move draft)?
+            assert !result.promoted
+            assert result.evicted.len() == 0u64
+            let entry = result.entry
+            assert entry.id == 1u64
+            assert entry.kind == procheiro_core.EntryKind.Text
+            assert entry.mime == "text/plain;charset=utf-8"
+            assert entry.preview == "hello world"
+            assert entry.fingerprint == procheiro_core.dedup_fingerprint(b"hello world")
+            assert entry.byte_size == 11u64
+            assert entry.seen_count == 1u64
+            assert entry.use_count == 0u64
+            assert !entry.pinned
+            assert entry.app_id == .Some("foot")
+            assert entry.last_used_at == 0u64
+            assert entry.image is .None
+            assert entry.url is .None
+
+            let listed = procheiro_core.Store.list()?
+            assert listed.len() == 1u64
+            assert listed[0u64] == entry
+            let docs = procheiro_core.Store.documents()?
+            assert docs.len() == 1u64
+            assert docs[0u64].entry == entry
+            assert docs[0u64].search_text == "hello world"
+
+            let got = procheiro_core.Store.get(entry.id)?
+            assert got.entry == entry
+            assert std.text.from_utf8_slice(got.payload)? == "hello world"
+            assert got.search_text == "hello world"
+            assert got.thumbnail is .None
+
+            let usage = procheiro_core.Store.usage()?
+            assert usage.entries == 1u64
+            assert usage.pinned == 0u64
+            assert usage.blobs == 1u64
+            assert usage.thumbnails == 0u64
+            assert usage.blob_bytes == 11u64
+            assert usage.thumbnail_bytes == 0u64
+            assert usage.bytes == 11u64
+
+            assert file_mode(paths.state_dir)? == 0o700u16
+            assert file_mode(paths.blobs_dir)? == 0o700u16
+            assert file_mode(paths.thumbs_dir)? == 0o700u16
+            assert file_mode(paths.db_path)? == 0o600u16
+            let blob_path = std.path.join(paths.blobs_dir, entry.fingerprint)
+            assert std.sys.Fs.exists(blob_path)?
+            assert file_mode(blob_path)? == 0o600u16
+            assert_private_tree(paths.state_dir)?
+        }
+    }
+}
+
+test "store duplicate insert merges counts and metadata and promotes the entry" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
+        let td = std.r#test.TempDir.with_prefix("prochstore")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = test_paths(std.r#test.TempDir.path(td))
+        procheiro_core.prepare_store(paths)?
+        let cfg = procheiro_core.Config.defaults()
+        provide { sql.sqlite.Open(paths.db_path, .{}), procheiro_core.SqliteStore(paths, cfg) } {
+            std.sys.Clock.Test.advance(std.time.seconds(100))
+            let first = procheiro_core.Store.insert(move text_draft("alpha", .Some("app1")))?
+            std.sys.Clock.Test.advance(std.time.seconds(5))
+            let second = procheiro_core.Store.insert(move text_draft("beta", .Some("app2")))?
+            assert first.entry.id == 1u64
+            assert second.entry.id == 2u64
+            let listed = procheiro_core.Store.list()?
+            assert listed.len() == 2u64
+            assert listed[0u64].id == 2u64
+            assert listed[1u64].id == 1u64
+
+            std.sys.Clock.Test.advance(std.time.seconds(10))
+            let duplicate = procheiro_core.Store.insert(move text_draft("alpha", .Some("app3")))?
+            assert duplicate.promoted
+            assert duplicate.evicted.len() == 0u64
+            let merged = duplicate.entry
+            assert merged.id == first.entry.id
+            assert merged.created_at == 100u64
+            assert merged.last_seen_at == 115u64
+            assert merged.seen_count == 2u64
+            assert merged.use_count == 0u64
+            assert merged.app_id == .Some("app3")
+            assert merged.byte_size == 5u64
+            assert procheiro_core.Store.list()?.len() == 2u64
+            let promoted = procheiro_core.Store.list()?
+            assert promoted[0u64].id == merged.id
+            let got = procheiro_core.Store.get(merged.id)?
+            assert std.text.from_utf8_slice(got.payload)? == "alpha"
+            let usage = procheiro_core.Store.usage()?
+            assert usage.entries == 2u64 && usage.blobs == 2u64
+
+            let missing_app = procheiro_core.Store.insert(move text_draft("alpha", .None))?
+            assert missing_app.promoted
+            assert missing_app.entry.seen_count == 3u64
+            assert missing_app.entry.app_id == .Some("app3")
+        }
+    }
+}
+
+test "store persists image and URL metadata, thumbnails, and content-addressed payloads" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("prochstore")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = test_paths(std.r#test.TempDir.path(td))
+        procheiro_core.prepare_store(paths)?
+        let cfg = procheiro_core.Config.defaults()
+        provide { sql.sqlite.Open(paths.db_path, .{}), procheiro_core.SqliteStore(paths, cfg) } {
+            let image_payload: Vec<u8> = std.bytes.of_str("raster-bytes")
+            let thumb: Vec<u8> = std.bytes.of_str("thumb-bytes")
+            let info = procheiro_core.ImageInfo {
+                format: "png",
+                mime: "image/png",
+                width: 640u64,
+                height: 480u64,
+                has_alpha: true,
+                animated: false,
+                thumbnail_width: 256u64,
+                thumbnail_height: 192u64,
+            }
+            let image_draft = procheiro_core.EntryDraft {
+                kind: procheiro_core.EntryKind.Image,
+                mime: "image/png",
+                preview: "640x480 image",
+                fingerprint: procheiro_core.dedup_fingerprint(b"image-dedup-key"),
+                payload: image_payload,
+                search_text: "640x480 image",
+                byte_size: 12u64,
+                app_id: .Some("gimp"),
+                image: .Some(info.clone()),
+                url: .None,
+                thumbnail: .Some(thumb),
+            }
+            let image_result = procheiro_core.Store.insert(move image_draft)?
+            let image_entry = image_result.entry
+            assert image_entry.kind == procheiro_core.EntryKind.Image
+            assert image_entry.image == .Some(info.clone())
+            let image_blob = std.path.join(paths.blobs_dir, procheiro_core.dedup_fingerprint(b"raster-bytes"))
+            let thumb_blob = std.path.join(paths.thumbs_dir, procheiro_core.dedup_fingerprint(b"thumb-bytes"))
+            assert std.sys.Fs.exists(image_blob)?
+            assert std.sys.Fs.exists(thumb_blob)?
+            assert file_mode(image_blob)? == 0o600u16
+            assert file_mode(thumb_blob)? == 0o600u16
+            let image_got = procheiro_core.Store.get(image_entry.id)?
+            assert std.text.from_utf8_slice(image_got.payload)? == "raster-bytes"
+            match image_got.thumbnail {
+                .Some(data) => assert std.text.from_utf8_slice(data)? == "thumb-bytes",
+                .None => assert false,
+            }
+
+            let url_payload: Vec<u8> = std.bytes.of_str("https://example.com/a?x=1#frag")
+            let url_info = procheiro_core.UrlInfo {
+                canonical: "https://example.com/a?x=1#frag",
+                dedup_key: "https://example.com/a?x=1",
+                display: "example.com/a?x=1",
+                title: .None,
+            }
+            let url_draft = procheiro_core.EntryDraft {
+                kind: procheiro_core.EntryKind.Url,
+                mime: "text/uri-list",
+                preview: "https://example.com/a?x=1",
+                fingerprint: procheiro_core.dedup_fingerprint(b"https://example.com/a?x=1"),
+                payload: url_payload,
+                search_text: "https://example.com/a?x=1",
+                byte_size: 30u64,
+                app_id: .Some("firefox"),
+                image: .None,
+                url: .Some(url_info.clone()),
+                thumbnail: .None,
+            }
+            let url_result = procheiro_core.Store.insert(move url_draft)?
+            let url_entry = url_result.entry
+            assert url_entry.kind == procheiro_core.EntryKind.Url
+            assert url_entry.url == .Some(url_info.clone())
+            let url_blob = std.path.join(paths.blobs_dir, procheiro_core.dedup_fingerprint(b"https://example.com/a?x=1#frag"))
+            assert std.sys.Fs.exists(url_blob)?
+            let url_got = procheiro_core.Store.get(url_entry.id)?
+            assert std.text.from_utf8_slice(url_got.payload)? == "https://example.com/a?x=1#frag"
+
+            let duplicate_url = procheiro_core.EntryDraft {
+                kind: procheiro_core.EntryKind.Url,
+                mime: "text/uri-list",
+                preview: "https://example.com/a?x=1",
+                fingerprint: procheiro_core.dedup_fingerprint(b"https://example.com/a?x=1"),
+                payload: std.bytes.of_str("https://example.com/a?x=1#other"),
+                search_text: "https://example.com/a?x=1",
+                byte_size: 31u64,
+                app_id: .Some("chromium"),
+                image: .None,
+                url: .Some(procheiro_core.UrlInfo {
+                    canonical: "https://example.com/a?x=1#other",
+                    dedup_key: "https://example.com/a?x=1",
+                    display: "example.com/a?x=1",
+                    title: .Some("Example"),
+                }),
+                thumbnail: .None,
+            }
+            let promoted = procheiro_core.Store.insert(move duplicate_url)?
+            assert promoted.promoted
+            assert promoted.entry.id == url_entry.id
+            assert promoted.entry.seen_count == 2u64
+            assert promoted.entry.app_id == .Some("chromium")
+            assert promoted.entry.url == .Some(procheiro_core.UrlInfo {
+                canonical: "https://example.com/a?x=1#frag",
+                dedup_key: "https://example.com/a?x=1",
+                display: "example.com/a?x=1",
+                title: .Some("Example"),
+            })
+            let url_got2 = procheiro_core.Store.get(url_entry.id)?
+            assert std.text.from_utf8_slice(url_got2.payload)? == "https://example.com/a?x=1#frag"
+
+            let usage = procheiro_core.Store.usage()?
+            assert usage.entries == 2u64
+            assert usage.blobs == 2u64
+            assert usage.thumbnails == 1u64
+            assert usage.bytes == 12u64 + std.bytes.of_str("https://example.com/a?x=1#frag").len() + 11u64
+        }
+    }
+}
+
+priv fn insert_error(move draft: procheiro_core.EntryDraft) -> Option<procheiro_core.StoreError> needs { procheiro_core.Store } {
+    try {
+        let _ = procheiro_core.Store.insert(move draft)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+priv fn get_error(id: u64) -> Option<procheiro_core.StoreError> needs { procheiro_core.Store } {
+    try {
+        let _ = procheiro_core.Store.get(id)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+priv fn pin_error(id: u64, pinned: bool) -> Option<procheiro_core.StoreError> needs { procheiro_core.Store } {
+    try {
+        let _ = procheiro_core.Store.pin(id, pinned)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+priv fn mark_used_error(id: u64) -> Option<procheiro_core.StoreError> needs { procheiro_core.Store } {
+    try {
+        let _ = procheiro_core.Store.mark_used(id)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+test "store pins, marks used, and deletes entries while keeping shared blobs until unreferenced" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
+        let td = std.r#test.TempDir.with_prefix("prochstore")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = test_paths(std.r#test.TempDir.path(td))
+        procheiro_core.prepare_store(paths)?
+        let cfg = procheiro_core.Config.defaults()
+        provide { sql.sqlite.Open(paths.db_path, .{}), procheiro_core.SqliteStore(paths, cfg) } {
+            std.sys.Clock.Test.advance(std.time.seconds(100))
+            let a = procheiro_core.Store.insert(move text_draft("shared", .Some("app")))?.entry
+            std.sys.Clock.Test.advance(std.time.seconds(5))
+            let b = procheiro_core.Store.insert(move text_draft("other", .Some("app")))?.entry
+            std.sys.Clock.Test.advance(std.time.seconds(5))
+            let shared_draft = procheiro_core.EntryDraft {
+                kind: procheiro_core.EntryKind.Text,
+                mime: "text/plain;charset=utf-8",
+                preview: "shared",
+                fingerprint: procheiro_core.dedup_fingerprint(b"different-dedup-key"),
+                payload: std.bytes.of_str("shared"),
+                search_text: "shared",
+                byte_size: 6u64,
+                app_id: .None,
+                image: .None,
+                url: .None,
+                thumbnail: .None,
+            }
+            let c = procheiro_core.Store.insert(move shared_draft)?.entry
+            let shared_blob = std.path.join(paths.blobs_dir, procheiro_core.dedup_fingerprint(b"shared"))
+            let other_blob = std.path.join(paths.blobs_dir, procheiro_core.dedup_fingerprint(b"other"))
+            assert std.sys.Fs.exists(shared_blob)?
+            assert std.sys.Fs.exists(other_blob)?
+            assert procheiro_core.Store.usage()?.blobs == 2u64
+
+            let pinned = procheiro_core.Store.pin(a.id, true)?
+            assert pinned.pinned
+            assert pinned.id == a.id
+            assert pinned.seen_count == a.seen_count
+            let unpinned = procheiro_core.Store.pin(a.id, false)?
+            assert !unpinned.pinned
+            let pinned_again = procheiro_core.Store.pin(a.id, true)?
+            assert pinned_again.pinned
+            assert pin_error(999u64, true) == .Some(procheiro_core.StoreError.NotFound)
+
+            std.sys.Clock.Test.advance(std.time.seconds(5))
+            let used = procheiro_core.Store.mark_used(a.id)?
+            assert used.use_count == 1u64
+            assert used.last_used_at == 115u64
+            assert used.seen_count == 1u64
+            assert procheiro_core.Store.list()?[0u64].id == a.id
+            assert mark_used_error(999u64) == .Some(procheiro_core.StoreError.NotFound)
+
+            assert !(procheiro_core.Store.delete(999u64)?)
+            assert procheiro_core.Store.delete(a.id)?
+            assert get_error(a.id) == .Some(procheiro_core.StoreError.NotFound)
+            assert std.sys.Fs.exists(shared_blob)?
+            assert procheiro_core.Store.list()?.len() == 2u64
+            assert procheiro_core.Store.delete(c.id)?
+            assert !(std.sys.Fs.exists(shared_blob)?)
+            assert std.sys.Fs.exists(other_blob)?
+            assert procheiro_core.Store.delete(b.id)?
+            assert !(std.sys.Fs.exists(other_blob)?)
+            let usage = procheiro_core.Store.usage()?
+            assert usage.entries == 0u64
+            assert usage.blobs == 0u64
+            assert usage.bytes == 0u64
+        }
+    }
+}
+
+test "store clear removes rows, blobs, thumbnails, and caches and reports what remains" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("prochstore")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = test_paths(std.r#test.TempDir.path(td))
+        procheiro_core.prepare_store(paths)?
+        let cfg = procheiro_core.Config.defaults()
+        provide { sql.sqlite.Open(paths.db_path, .{}), procheiro_core.SqliteStore(paths, cfg) } {
+            let _ = procheiro_core.Store.insert(move text_draft("clear-me", .None))?
+            let thumb: Vec<u8> = std.bytes.of_str("thumb")
+            let image_draft = procheiro_core.EntryDraft {
+                kind: procheiro_core.EntryKind.Image,
+                mime: "image/png",
+                preview: "image",
+                fingerprint: procheiro_core.dedup_fingerprint(b"image-key"),
+                payload: std.bytes.of_str("image-bytes"),
+                search_text: "image",
+                byte_size: 11u64,
+                app_id: .None,
+                image: .Some(procheiro_core.ImageInfo {
+                    format: "png",
+                    mime: "image/png",
+                    width: 2u64,
+                    height: 2u64,
+                    has_alpha: false,
+                    animated: false,
+                    thumbnail_width: 1u64,
+                    thumbnail_height: 1u64,
+                }),
+                url: .None,
+                thumbnail: .Some(thumb),
+            }
+            let _ = procheiro_core.Store.insert(move image_draft)?
+            let cache_dir = std.path.join(paths.state_dir, procheiro_core.CACHE_DIR_NAME)
+            std.sys.Fs.make_dir_all(cache_dir)?
+            let cache_file = std.path.join(cache_dir, "derived.bin")
+            std.sys.Fs.write(cache_file, std.bytes.of_str("cache"))?
+            let usage = procheiro_core.Store.usage()?
+            assert usage.entries == 2u64
+            assert usage.blobs == 2u64
+            assert usage.thumbnails == 1u64
+
+            let report = procheiro_core.Store.clear()?
+            assert report.entries_removed == 2u64
+            assert report.blobs_removed == 2u64
+            assert report.thumbnails_removed == 1u64
+            assert report.caches_removed == 1u64
+            assert report.entries_remaining == 0u64
+            assert report.blobs_remaining == 0u64
+            assert report.thumbnails_remaining == 0u64
+            assert report.bytes_remaining == 0u64
+            assert procheiro_core.Store.list()?.len() == 0u64
+            assert procheiro_core.Store.documents()?.len() == 0u64
+            assert get_error(1u64) == .Some(procheiro_core.StoreError.NotFound)
+            assert procheiro_core.Store.usage()?.bytes == 0u64
+            assert !(std.sys.Fs.exists(cache_dir)?)
+            assert file_mode(paths.blobs_dir)? == 0o700u16
+            assert file_mode(paths.thumbs_dir)? == 0o700u16
+            assert std.sys.Fs.list(paths.blobs_dir)?.len() == 0u64
+            assert std.sys.Fs.list(paths.thumbs_dir)?.len() == 0u64
+
+            let second = procheiro_core.Store.clear()?
+            assert second.entries_removed == 0u64
+            assert second.blobs_removed == 0u64
+            assert second.thumbnails_removed == 0u64
+            assert second.caches_removed == 0u64
+            assert second.entries_remaining == 0u64
+            assert second.bytes_remaining == 0u64
+        }
+
+        let cfg = procheiro_core.Config.defaults()
+        provide { sql.sqlite.Open(paths.db_path, .{}), procheiro_core.SqliteStore(paths, cfg) } {
+            assert procheiro_core.Store.schema_version()? == 1u64
+            assert procheiro_core.Store.list()?.len() == 0u64
+            let inserted = procheiro_core.Store.insert(move text_draft("after-clear", .None))?
+            assert inserted.entry.id > 0u64
+        }
+    }
+}
+
+test "store entry limit evicts least-recent unpinned entries and exempts pinned entries" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("prochstore")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = test_paths(std.r#test.TempDir.path(td))
+        procheiro_core.prepare_store(paths)?
+        let cfg = procheiro_core.Config.defaults()
+        cfg.bounds.max_entries = 2u64
+        provide { sql.sqlite.Open(paths.db_path, .{}), procheiro_core.SqliteStore(paths, cfg) } {
+            let a = procheiro_core.Store.insert(move text_draft("aaa", .None))?
+            let b = procheiro_core.Store.insert(move text_draft("bbb", .None))?
+            assert a.evicted.len() == 0u64 && b.evicted.len() == 0u64
+            let _ = procheiro_core.Store.pin(a.entry.id, true)?
+            let c = procheiro_core.Store.insert(move text_draft("ccc", .None))?
+            assert c.evicted.len() == 1u64
+            assert c.evicted[0u64] == b.entry.id
+            assert get_error(b.entry.id) == .Some(procheiro_core.StoreError.NotFound)
+            assert get_error(a.entry.id) == .None
+            assert get_error(c.entry.id) == .None
+            let listed = procheiro_core.Store.list()?
+            assert listed.len() == 2u64
+            assert listed[0u64].id == c.entry.id
+            assert listed[1u64].id == a.entry.id
+            assert procheiro_core.Store.usage()?.entries == 2u64
+            assert procheiro_core.Store.usage()?.pinned == 1u64
+            assert procheiro_core.Store.usage()?.blobs == 2u64
+            assert !(std.sys.Fs.exists(std.path.join(paths.blobs_dir, procheiro_core.dedup_fingerprint(b"bbb")))?)
+            assert std.sys.Fs.exists(std.path.join(paths.blobs_dir, procheiro_core.dedup_fingerprint(b"aaa")))?
+
+            let _ = procheiro_core.Store.pin(c.entry.id, true)?
+            let rejected = insert_error(move text_draft("ddd", .None))
+            assert rejected == .Some(procheiro_core.StoreError.EntryLimitReached { limit: 2u64 })
+            assert procheiro_core.Store.list()?.len() == 2u64
+            assert !(std.sys.Fs.exists(std.path.join(paths.blobs_dir, procheiro_core.dedup_fingerprint(b"ddd")))?)
+
+            let _ = procheiro_core.Store.pin(a.entry.id, false)?
+            let d = procheiro_core.Store.insert(move text_draft("ddd", .None))?
+            assert d.evicted.len() == 1u64
+            assert d.evicted[0u64] == a.entry.id
+            let final_list = procheiro_core.Store.list()?
+            assert final_list.len() == 2u64
+            assert final_list[0u64].id == d.entry.id
+            assert final_list[1u64].id == c.entry.id
+            assert procheiro_core.Store.usage()?.pinned == 1u64
+        }
+    }
+}
+
+test "store blob quota evicts least-recent unpinned entries and exempts pinned entries" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("prochstore")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = test_paths(std.r#test.TempDir.path(td))
+        procheiro_core.prepare_store(paths)?
+        let cfg = procheiro_core.Config.defaults()
+        cfg.bounds.blob_quota_bytes = 10u64
+        provide { sql.sqlite.Open(paths.db_path, .{}), procheiro_core.SqliteStore(paths, cfg) } {
+            let a = procheiro_core.Store.insert(move text_draft("aaaa", .None))?
+            let b = procheiro_core.Store.insert(move text_draft("bbbb", .None))?
+            assert a.evicted.len() == 0u64 && b.evicted.len() == 0u64
+            assert procheiro_core.Store.usage()?.bytes == 8u64
+            let c = procheiro_core.Store.insert(move text_draft("cccc", .None))?
+            assert c.evicted.len() == 1u64
+            assert c.evicted[0u64] == a.entry.id
+            assert procheiro_core.Store.usage()?.bytes == 8u64
+            assert get_error(a.entry.id) == .Some(procheiro_core.StoreError.NotFound)
+            assert !(std.sys.Fs.exists(std.path.join(paths.blobs_dir, procheiro_core.dedup_fingerprint(b"aaaa")))?)
+
+            let _ = procheiro_core.Store.pin(b.entry.id, true)?
+            let d = procheiro_core.Store.insert(move text_draft("dddd", .None))?
+            assert d.evicted.len() == 1u64
+            assert d.evicted[0u64] == c.entry.id
+            assert procheiro_core.Store.usage()?.entries == 2u64
+            assert procheiro_core.Store.usage()?.bytes == 8u64
+            assert get_error(b.entry.id) == .None
+            assert get_error(d.entry.id) == .None
+
+            let _ = procheiro_core.Store.pin(d.entry.id, true)?
+            let rejected = insert_error(move text_draft("eeee", .None))
+            assert rejected == .Some(procheiro_core.StoreError.QuotaExceeded { limit: 10u64 })
+            assert procheiro_core.Store.list()?.len() == 2u64
+            assert !(std.sys.Fs.exists(std.path.join(paths.blobs_dir, procheiro_core.dedup_fingerprint(b"eeee")))?)
+
+            let oversized = insert_error(move text_draft("12345678901", .None))
+            assert oversized == .Some(procheiro_core.StoreError.QuotaExceeded { limit: 10u64 })
+            assert procheiro_core.Store.list()?.len() == 2u64
+            assert procheiro_core.Store.usage()?.bytes == 8u64
+            assert get_error(b.entry.id) == .None
+            assert get_error(d.entry.id) == .None
+        }
+    }
+}
+
+test "store quota counts thumbnails and rolls back staged files on failure" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("prochstore")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = test_paths(std.r#test.TempDir.path(td))
+        procheiro_core.prepare_store(paths)?
+        let cfg = procheiro_core.Config.defaults()
+        cfg.bounds.blob_quota_bytes = 6u64
+        provide { sql.sqlite.Open(paths.db_path, .{}), procheiro_core.SqliteStore(paths, cfg) } {
+            let image_draft = procheiro_core.EntryDraft {
+                kind: procheiro_core.EntryKind.Image,
+                mime: "image/png",
+                preview: "image",
+                fingerprint: procheiro_core.dedup_fingerprint(b"quota-image-key"),
+                payload: std.bytes.of_str("1234"),
+                search_text: "image",
+                byte_size: 4u64,
+                app_id: .None,
+                image: .Some(procheiro_core.ImageInfo {
+                    format: "png",
+                    mime: "image/png",
+                    width: 1u64,
+                    height: 1u64,
+                    has_alpha: false,
+                    animated: false,
+                    thumbnail_width: 1u64,
+                    thumbnail_height: 1u64,
+                }),
+                url: .None,
+                thumbnail: .Some(std.bytes.of_str("5678")),
+            }
+            let rejected = insert_error(move image_draft)
+            assert rejected == .Some(procheiro_core.StoreError.QuotaExceeded { limit: 6u64 })
+            assert procheiro_core.Store.list()?.len() == 0u64
+            assert procheiro_core.Store.usage()?.bytes == 0u64
+            assert std.sys.Fs.list(paths.blobs_dir)?.len() == 0u64
+            assert std.sys.Fs.list(paths.thumbs_dir)?.len() == 0u64
+        }
+    }
+}
+
+test "store TTL off by default and expires unpinned entries only when configured" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
+        let td = std.r#test.TempDir.with_prefix("prochstore")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = test_paths(std.r#test.TempDir.path(td))
+        procheiro_core.prepare_store(paths)?
+        let cfg = procheiro_core.Config.defaults()
+        assert cfg.bounds.ttl_seconds == 0u64
+        cfg.bounds.ttl_seconds = 10u64
+        provide { sql.sqlite.Open(paths.db_path, .{}), procheiro_core.SqliteStore(paths, cfg) } {
+            std.sys.Clock.Test.advance(std.time.seconds(100))
+            let a = procheiro_core.Store.insert(move text_draft("ttl-a", .None))?.entry
+            let _ = procheiro_core.Store.pin(a.id, true)?
+            std.sys.Clock.Test.advance(std.time.seconds(5))
+            let b = procheiro_core.Store.insert(move text_draft("ttl-b", .None))?.entry
+            std.sys.Clock.Test.advance(std.time.seconds(6))
+            let c_result = procheiro_core.Store.insert(move text_draft("ttl-c", .None))?
+            assert c_result.evicted.len() == 0u64
+            let c = c_result.entry
+            std.sys.Clock.Test.advance(std.time.seconds(10))
+            let d_result = procheiro_core.Store.insert(move text_draft("ttl-d", .None))?
+            assert d_result.evicted.len() == 1u64
+            assert d_result.evicted[0u64] == b.id
+            let d = d_result.entry
+            assert get_error(a.id) == .None
+            assert get_error(b.id) == .Some(procheiro_core.StoreError.NotFound)
+            assert get_error(c.id) == .None
+            assert get_error(d.id) == .None
+            assert procheiro_core.Store.list()?.len() == 3u64
+            assert procheiro_core.Store.usage()?.pinned == 1u64
+        }
+    }
+}
+
+test "store rejects invalid drafts, oversized payloads, and missing entries" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("prochstore")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = test_paths(std.r#test.TempDir.path(td))
+        procheiro_core.prepare_store(paths)?
+        let cfg = procheiro_core.Config.defaults()
+        cfg.bounds.max_text_bytes = 4u64
+        provide { sql.sqlite.Open(paths.db_path, .{}), procheiro_core.SqliteStore(paths, cfg) } {
+            let bad_fingerprint = procheiro_core.EntryDraft {
+                kind: procheiro_core.EntryKind.Text,
+                mime: "text/plain",
+                preview: "x",
+                fingerprint: "not-a-fingerprint",
+                payload: std.bytes.of_str("x"),
+                search_text: "x",
+                byte_size: 1u64,
+                app_id: .None,
+                image: .None,
+                url: .None,
+                thumbnail: .None,
+            }
+            match insert_error(move bad_fingerprint) {
+                .Some(procheiro_core.StoreError.InvalidDraft { .. }) => (),
+                _ => assert false,
+            }
+            let bad_size = procheiro_core.EntryDraft {
+                kind: procheiro_core.EntryKind.Text,
+                mime: "text/plain",
+                preview: "x",
+                fingerprint: procheiro_core.dedup_fingerprint(b"x"),
+                payload: std.bytes.of_str("x"),
+                search_text: "x",
+                byte_size: 2u64,
+                app_id: .None,
+                image: .None,
+                url: .None,
+                thumbnail: .None,
+            }
+            match insert_error(move bad_size) {
+                .Some(procheiro_core.StoreError.InvalidDraft { .. }) => (),
+                _ => assert false,
+            }
+            assert insert_error(move text_draft("12345", .None)) == .Some(procheiro_core.StoreError.TooLarge { limit: 4u64 })
+            assert procheiro_core.Store.list()?.len() == 0u64
+            assert get_error(1u64) == .Some(procheiro_core.StoreError.NotFound)
+            assert pin_error(1u64, true) == .Some(procheiro_core.StoreError.NotFound)
+            assert mark_used_error(1u64) == .Some(procheiro_core.StoreError.NotFound)
+            assert !(procheiro_core.Store.delete(1u64)?)
+        }
+    }
+}
+
+test "store layer creates and repairs private directory and file modes" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("prochstore")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = test_paths(std.r#test.TempDir.path(td))
+        let cfg = procheiro_core.Config.defaults()
+        // Skips prepare_store: the layer must still leave the tree at 0700/0600.
+        provide { sql.sqlite.Open(paths.db_path, .{}), procheiro_core.SqliteStore(paths, cfg) } {
+            let inserted = procheiro_core.Store.insert(move text_draft("modes", .None))?
+            assert file_mode(paths.state_dir)? == 0o700u16
+            assert file_mode(paths.blobs_dir)? == 0o700u16
+            assert file_mode(paths.thumbs_dir)? == 0o700u16
+            assert file_mode(paths.db_path)? == 0o600u16
+            let blob_path = std.path.join(paths.blobs_dir, inserted.entry.fingerprint)
+            assert file_mode(blob_path)? == 0o600u16
+            assert_private_tree(paths.state_dir)?
+        }
+    }
+}
