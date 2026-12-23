@@ -1,0 +1,142 @@
+namespace procheiro_core_tests
+
+priv fn bounds_error(b: procheiro_core.Bounds) -> Option<procheiro_core.ConfigError> {
+    try {
+        procheiro_core.Bounds.validate(b)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+priv fn config_error(c: procheiro_core.Config) -> Option<procheiro_core.ConfigError> {
+    try {
+        procheiro_core.Config.validate(c)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+priv fn path_error() -> Option<procheiro_core.PathError> needs { std.sys.Env } {
+    try {
+        let _ = procheiro_core.Paths.resolve()?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+test "default config matches settled bounds" {
+    let c = procheiro_core.Config.defaults()
+    let b = c.bounds
+    assert b.max_entries == 1_000u64
+    assert b.max_text_bytes == 2u64 * 1024u64 * 1024u64
+    assert b.max_url_bytes == 64u64 * 1024u64
+    assert b.max_image_bytes == 32u64 * 1024u64 * 1024u64
+    assert procheiro_core.MAX_IMAGE_BYTES_HARD == 64u64 * 1024u64 * 1024u64
+    assert b.max_decoded_pixels == 32_000_000u64
+    assert b.thumbnail_max_px == 256u64
+    assert b.blob_quota_bytes == 512u64 * 1024u64 * 1024u64
+    assert b.ttl_seconds == 0u64
+    assert c.search_excerpt_bytes == 16u64 * 1024u64
+    assert c.excluded_app_ids.is_empty()
+    assert !c.capture_primary
+    procheiro_core.Config.validate(c)?
+}
+
+test "bounds validation rejects invalid values and hard-ceiling overflows" {
+    let b = procheiro_core.Bounds.defaults()
+    b.max_entries = 0u64
+    assert bounds_error(b) == .Some(procheiro_core.ConfigError.InvalidMaxEntries)
+
+    let b = procheiro_core.Bounds.defaults()
+    b.max_text_bytes = 0u64
+    assert bounds_error(b) == .Some(procheiro_core.ConfigError.InvalidMaxTextBytes)
+
+    let b = procheiro_core.Bounds.defaults()
+    b.max_url_bytes = 0u64
+    assert bounds_error(b) == .Some(procheiro_core.ConfigError.InvalidMaxUrlBytes)
+
+    let b = procheiro_core.Bounds.defaults()
+    b.max_image_bytes = 0u64
+    assert bounds_error(b) == .Some(procheiro_core.ConfigError.InvalidMaxImageBytes)
+
+    let b = procheiro_core.Bounds.defaults()
+    b.max_image_bytes = procheiro_core.MAX_IMAGE_BYTES_HARD + 1u64
+    assert bounds_error(b) == .Some(procheiro_core.ConfigError.InvalidMaxImageBytes)
+
+    let b = procheiro_core.Bounds.defaults()
+    b.max_image_bytes = procheiro_core.MAX_IMAGE_BYTES_HARD
+    assert bounds_error(b) is .None
+
+    let b = procheiro_core.Bounds.defaults()
+    b.max_decoded_pixels = 0u64
+    assert bounds_error(b) == .Some(procheiro_core.ConfigError.InvalidMaxDecodedPixels)
+
+    let b = procheiro_core.Bounds.defaults()
+    b.max_decoded_pixels = procheiro_core.MAX_DECODED_PIXELS_HARD + 1u64
+    assert bounds_error(b) == .Some(procheiro_core.ConfigError.InvalidMaxDecodedPixels)
+
+    let b = procheiro_core.Bounds.defaults()
+    b.thumbnail_max_px = 0u64
+    assert bounds_error(b) == .Some(procheiro_core.ConfigError.InvalidThumbnailMaxPx)
+
+    let b = procheiro_core.Bounds.defaults()
+    b.thumbnail_max_px = procheiro_core.THUMBNAIL_MAX_PX_HARD + 1u64
+    assert bounds_error(b) == .Some(procheiro_core.ConfigError.InvalidThumbnailMaxPx)
+
+    let b = procheiro_core.Bounds.defaults()
+    b.blob_quota_bytes = 0u64
+    assert bounds_error(b) == .Some(procheiro_core.ConfigError.InvalidBlobQuota)
+}
+
+test "config validation rejects excerpt and app-id issues" {
+    let c = procheiro_core.Config.defaults()
+    c.search_excerpt_bytes = 0u64
+    assert config_error(c) == .Some(procheiro_core.ConfigError.InvalidSearchExcerptBytes)
+
+    let c = procheiro_core.Config.defaults()
+    c.search_excerpt_bytes = procheiro_core.SEARCH_EXCERPT_BYTES_HARD + 1u64
+    assert config_error(c) == .Some(procheiro_core.ConfigError.InvalidSearchExcerptBytes)
+
+    let c = procheiro_core.Config.defaults()
+    c.excluded_app_ids.push("  ")
+    assert config_error(c) == .Some(procheiro_core.ConfigError.EmptyExcludedAppId)
+
+    let c = procheiro_core.Config.defaults()
+    c.excluded_app_ids.push("keepassxc")
+    c.capture_primary = true
+    assert config_error(c) is .None
+}
+
+test "paths resolve under XDG state and runtime directories" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_STATE_HOME", "/var/lib/alice")
+        std.sys.Env.Test.set("XDG_RUNTIME_DIR", "/run/user/1000")
+        let p = procheiro_core.Paths.resolve()?
+        assert p.state_dir == "/var/lib/alice/procheiro"
+        assert p.runtime_dir == "/run/user/1000/procheiro"
+        assert p.db_path == "/var/lib/alice/procheiro/history.db"
+        assert p.blobs_dir == "/var/lib/alice/procheiro/blobs"
+        assert p.thumbs_dir == "/var/lib/alice/procheiro/thumbs"
+        assert p.socket_path == "/run/user/1000/procheiro/procheiro.sock"
+        assert p.lock_path == "/run/user/1000/procheiro/procheiro.lock"
+    }
+}
+
+test "paths fail cleanly on missing or relative runtime directory" {
+    provide { std.sys.Env.Test } {
+        assert path_error() == .Some(procheiro_core.PathError.MissingStateDir)
+
+        std.sys.Env.Test.set("HOME", "/home/alice")
+        assert path_error() == .Some(procheiro_core.PathError.MissingRuntimeDir)
+
+        std.sys.Env.Test.set("XDG_RUNTIME_DIR", "relative/run")
+        assert path_error() == .Some(procheiro_core.PathError.RelativeRuntimeDir)
+
+        std.sys.Env.Test.set("XDG_RUNTIME_DIR", "/run/user/1000")
+        let p = procheiro_core.Paths.resolve()?
+        assert p.state_dir == "/home/alice/.local/state/procheiro"
+    }
+}

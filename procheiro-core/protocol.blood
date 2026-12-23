@@ -1,0 +1,327 @@
+/// Bounded newline-delimited JSON protocol shared by the daemon, picker, and client.
+namespace procheiro_core
+
+/// Wire protocol version.
+pub const PROTOCOL_VERSION: u32 = 1u32
+/// Hard bound for one frame, including its trailing newline.
+pub const MAX_FRAME_BYTES: u64 = 1_048_576u64
+/// Hard bound for public error message text.
+pub const MAX_ERROR_MESSAGE_BYTES: u64 = 512u64
+
+/// Reasons a frame fails validation or decoding.
+@derive(Copy, std.Eq, std.Show)
+pub enum FrameError {
+    Empty,
+    MissingNewline,
+    EmbeddedNewline,
+    TooLarge { limit: u64 },
+    MalformedJson,
+    UnsupportedVersion { expected: u32, found: u32 },
+    InvalidResponse,
+    ErrorMessageTooLong { limit: u64 },
+}
+
+/// A request command.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum Command {
+    Status,
+    Search { query: str, limit: u64 = 50 },
+    Preview { id: u64 },
+    Copy { id: u64 },
+    Pin { id: u64, pinned: bool },
+    Delete { id: u64 },
+    Pause,
+    Resume,
+    Clear,
+    Doctor,
+    Subscribe,
+}
+
+/// One versioned request frame.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Request {
+    pub version: u32,
+    pub id: u64,
+    pub command: Command,
+}
+
+/// Constructs a request at the current protocol version.
+pub fn Request.new(id: u64, move command: Command) -> Request {
+    Request { version: PROTOCOL_VERSION, id, command }
+}
+
+/// Daemon status snapshot.
+@derive(std.Json, std.Eq, std.Show)
+pub struct StatusInfo {
+    pub paused: bool,
+    pub entries: u64,
+    pub pinned: u64,
+    pub bytes: u64,
+    pub protocol_version: u32 = PROTOCOL_VERSION,
+    pub daemon_version: str,
+}
+
+/// Search results plus any inline regex error.
+@derive(std.Json, std.Eq, std.Show)
+pub struct SearchResults {
+    pub entries: Vec<procheiro_core.Entry>,
+    pub regex_error: Option<str> = .None,
+}
+
+/// Preview data for one entry. Text entries carry text; image entries carry a base64 PNG
+/// thumbnail and its MIME type.
+@derive(std.Json, std.Eq, std.Show)
+pub struct PreviewInfo {
+    pub entry: procheiro_core.Entry,
+    pub text: Option<str> = .None,
+    pub thumbnail_base64: Option<str> = .None,
+    pub thumbnail_mime: Option<str> = .None,
+}
+
+/// Result of a copy/restore request.
+@derive(std.Json, Copy, std.Eq, std.Show)
+pub struct CopyResult {
+    pub id: u64,
+    pub copied: bool,
+}
+
+/// Result of pinning or unpinning an entry.
+@derive(std.Json, std.Eq, std.Show)
+pub struct EntryResult {
+    pub entry: procheiro_core.Entry,
+}
+
+/// Result of deleting an entry.
+@derive(std.Json, Copy, std.Eq, std.Show)
+pub struct DeleteResult {
+    pub id: u64,
+    pub deleted: bool,
+}
+
+/// Result of pause or resume.
+@derive(std.Json, Copy, std.Eq, std.Show)
+pub struct PauseResult {
+    pub paused: bool,
+}
+
+/// Result of clear: what was removed and what remains.
+@derive(std.Json, Copy, std.Eq, std.Show)
+pub struct ClearResult {
+    pub entries_removed: u64,
+    pub blobs_removed: u64,
+    pub thumbnails_removed: u64,
+    pub caches_removed: u64,
+    pub entries_remaining: u64,
+    pub bytes_remaining: u64,
+    pub selection_cleared: bool,
+}
+
+/// One diagnostic check.
+@derive(std.Json, std.Eq, std.Show)
+pub struct DoctorCheck {
+    pub name: str,
+    pub passed: bool,
+    pub detail: str,
+}
+
+/// Result of doctor.
+@derive(std.Json, std.Eq, std.Show)
+pub struct DoctorReport {
+    pub checks: Vec<DoctorCheck>,
+}
+
+/// Result of subscribing to change events.
+@derive(std.Json, Copy, std.Eq, std.Show)
+pub struct SubscribeResult {
+    pub subscribed: bool,
+}
+
+/// Typed result payload, externally tagged by command name.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum ResultBody {
+    Status(StatusInfo),
+    Search(SearchResults),
+    Preview(PreviewInfo),
+    Copy(CopyResult),
+    Pin(EntryResult),
+    Delete(DeleteResult),
+    Pause(PauseResult),
+    Resume(PauseResult),
+    Clear(ClearResult),
+    Doctor(DoctorReport),
+    Subscribe(SubscribeResult),
+}
+
+/// Stable protocol error codes.
+@derive(std.Json, Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum ErrorCode {
+    BadRequest,
+    UnsupportedVersion,
+    NotFound,
+    InvalidState,
+    TooLarge,
+    MalformedFrame,
+    Io,
+    Internal,
+    Unsupported,
+}
+
+/// Bounded error object carried by an error response.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ErrorObject {
+    pub code: ErrorCode,
+    pub message: str,
+}
+
+/// Shortens `text` to at most `limit` bytes without splitting UTF-8.
+pub fn bound_message(text: str, limit: u64 = MAX_ERROR_MESSAGE_BYTES) -> str {
+    if text.len() <= limit {
+        return text.clone()
+    }
+    let end: u64 = std.text.floor_char_boundary(text, limit)
+    text[0u64..end].clone()
+}
+
+/// Constructs an error object with a bounded message.
+pub fn ErrorObject.new(code: ErrorCode, message: str) -> ErrorObject {
+    ErrorObject { code, message: bound_message(message) }
+}
+
+/// One response frame. Exactly one of `result` or `error` is present.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Response {
+    pub version: u32,
+    pub id: u64,
+    @std.Json(omit_empty)
+    pub result: Option<ResultBody> = .None,
+    @std.Json(omit_empty)
+    pub error: Option<ErrorObject> = .None,
+}
+
+/// Constructs a successful response.
+pub fn Response.ok(id: u64, move result: ResultBody) -> Response {
+    Response { version: PROTOCOL_VERSION, id, result: .Some(result), error: .None }
+}
+
+/// Constructs an error response.
+pub fn Response.err(id: u64, move error: ErrorObject) -> Response {
+    Response { version: PROTOCOL_VERSION, id, result: .None, error: .Some(error) }
+}
+
+/// Validates that a response carries exactly one of result or error and a bounded error
+/// message.
+pub fn Response.validate(r: Response) -> () fails { FrameError } {
+    let has_result: bool = r.result is .Some(_)
+    let has_error: bool = r.error is .Some(_)
+    if has_result == has_error {
+        fail FrameError.InvalidResponse
+    }
+    if r.error is .Some(err) {
+        if err.message.len() > MAX_ERROR_MESSAGE_BYTES {
+            fail FrameError.ErrorMessageTooLong { limit: MAX_ERROR_MESSAGE_BYTES }
+        }
+    }
+}
+
+/// Change notification sent to subscribers.
+@derive(std.Json, Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum EventBody {
+    Changed { revision: u64 },
+}
+
+/// One versioned event frame.
+@derive(std.Json, Copy, std.Eq, std.Show)
+pub struct Event {
+    pub version: u32,
+    pub event: EventBody,
+}
+
+/// Constructs an event at the current protocol version.
+pub fn Event.new(move event: EventBody) -> Event {
+    Event { version: PROTOCOL_VERSION, event }
+}
+
+/// Encodes any JSON value as one bounded newline-terminated frame.
+pub fn encode_frame<T: std.Json>(value: T, max_bytes: u64 = MAX_FRAME_BYTES) -> str fails { FrameError } {
+    let json: str = std.json.encode(value)
+    let total: u64 = json.len() + 1u64
+    if total > max_bytes {
+        fail FrameError.TooLarge { limit: max_bytes }
+    }
+    let frame: str = json
+    frame.push("\n")
+    frame
+}
+
+/// Decodes one bounded newline-terminated JSON frame.
+pub fn decode_frame<T: std.Json>(frame: [u8], max_bytes: u64 = MAX_FRAME_BYTES) -> T fails { FrameError } {
+    if frame.len() == 0u64 {
+        fail FrameError.Empty
+    }
+    if frame.len() > max_bytes {
+        fail FrameError.TooLarge { limit: max_bytes }
+    }
+    if frame[frame.len() - 1u64] != 10u8 {
+        fail FrameError.MissingNewline
+    }
+    let body_len: u64 = frame.len() - 1u64
+    for i in 0..body_len {
+        let b: u8 = frame[i]
+        if b == 10u8 || b == 13u8 {
+            fail FrameError.EmbeddedNewline
+        }
+    }
+    try {
+        std.json.decode_bytes<T>(frame[0u64..body_len])?
+    } catch {
+        std.json.Bad { .. } => fail FrameError.MalformedJson,
+    }
+}
+
+/// Encodes a request frame.
+pub fn encode_request_frame(request: Request) -> str fails { FrameError } {
+    encode_frame<Request>(request)?
+}
+
+/// Decodes and version-checks a request frame.
+pub fn decode_request_frame(frame: [u8]) -> Request fails { FrameError } {
+    let request: Request = decode_frame<Request>(frame)?
+    if request.version != PROTOCOL_VERSION {
+        fail FrameError.UnsupportedVersion { expected: PROTOCOL_VERSION, found: request.version }
+    }
+    request
+}
+
+/// Validates and encodes a response frame.
+pub fn encode_response_frame(response: Response) -> str fails { FrameError } {
+    Response.validate(response)?
+    encode_frame<Response>(response)?
+}
+
+/// Decodes, version-checks, and shape-checks a response frame.
+pub fn decode_response_frame(frame: [u8]) -> Response fails { FrameError } {
+    let response: Response = decode_frame<Response>(frame)?
+    if response.version != PROTOCOL_VERSION {
+        fail FrameError.UnsupportedVersion { expected: PROTOCOL_VERSION, found: response.version }
+    }
+    Response.validate(response)?
+    response
+}
+
+/// Encodes an event frame.
+pub fn encode_event_frame(event: Event) -> str fails { FrameError } {
+    encode_frame<Event>(event)?
+}
+
+/// Decodes and version-checks an event frame.
+pub fn decode_event_frame(frame: [u8]) -> Event fails { FrameError } {
+    let event: Event = decode_frame<Event>(frame)?
+    if event.version != PROTOCOL_VERSION {
+        fail FrameError.UnsupportedVersion { expected: PROTOCOL_VERSION, found: event.version }
+    }
+    event
+}

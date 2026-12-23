@@ -1,0 +1,166 @@
+namespace procheiro_core_tests
+
+priv fn status_response(id: u64) -> procheiro_core.Response {
+    procheiro_core.Response.ok(id, procheiro_core.ResultBody.Status(procheiro_core.StatusInfo {
+        paused: false,
+        entries: 2u64,
+        pinned: 1u64,
+        bytes: 512u64,
+        daemon_version: "0.1.0",
+    }))
+}
+
+test "client transport connects to an owner-only socket and round-trips frames" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("prochtr")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let run_dir = std.path.join(std.r#test.TempDir.path(td), "run")
+        std.sys.Fs.create_dir_mode(run_dir, 0o700u32)?
+        let dir_stat = std.sys.Fs.stat(run_dir)?
+        assert (dir_stat.mode & 0o777u16) == 0o700u16
+
+        let sock_path = std.path.join(run_dir, "p.sock")
+        let listener = std.sys.Unix.listen(sock_path, 4)?
+        defer std.sys.Net.close_quiet(move listener)
+
+        let client = procheiro_core.connect(sock_path)?
+        defer std.sys.Net.close_quiet(move client)
+        let server = std.sys.Unix.accept(listener)?
+        defer std.sys.Net.close_quiet(move server)
+
+        let request = procheiro_core.Request.new(1u64, procheiro_core.Command.Status)
+        procheiro_core.send_request(client, request)?
+
+        let server_reader = procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
+        let frame = server_reader.read_frame(server)?
+        let received = procheiro_core.decode_request_frame(frame.view_of())?
+        assert received == request
+
+        let response = status_response(1u64)
+        let reply_line = procheiro_core.encode_response_frame(response)?
+        let reply_bytes: Vec<u8> = std.bytes.of_str(reply_line)
+        std.sys.Net.send(server, reply_bytes.view_of())?
+
+        let client_reader = procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
+        let got = procheiro_core.read_response(client, mut client_reader)?
+        assert got == response
+    }
+}
+
+test "frame reader keeps pipelined leftover bytes for the next frame" {
+    provide { std.sys.Host } {
+        let (client, server) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move client)
+        defer std.sys.Net.close_quiet(move server)
+
+        let response = status_response(4u64)
+        let event = procheiro_core.Event.new(procheiro_core.EventBody.Changed { revision: 9u64 })
+        let response_line = procheiro_core.encode_response_frame(response)?
+        let event_line = procheiro_core.encode_event_frame(event)?
+        let combined = std.bytes.Bytes.with_capacity(response_line.len() + event_line.len())
+        combined.push_str(response_line)
+        combined.push_str(event_line)
+        std.sys.Net.send(server, combined.view_of())?
+
+        let reader = procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
+        let got = procheiro_core.read_response(client, mut reader)?
+        assert got == response
+        let got_event = procheiro_core.read_event(client, mut reader)?
+        assert got_event == event
+    }
+}
+
+test "call sends one request and reads its response" {
+    provide { std.sys.Host } {
+        let (client, server) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move client)
+        defer std.sys.Net.close_quiet(move server)
+
+        let response = status_response(2u64)
+        let reply_line = procheiro_core.encode_response_frame(response)?
+        let reply_bytes: Vec<u8> = std.bytes.of_str(reply_line)
+        std.sys.Net.send(server, reply_bytes.view_of())?
+
+        let got = procheiro_core.call(client, 2u64, procheiro_core.Command.Status)?
+        assert got == response
+
+        let reader = procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
+        let request_frame = reader.read_frame(server)?
+        let request = procheiro_core.decode_request_frame(request_frame.view_of())?
+        assert request.id == 2u64
+        assert request.command == procheiro_core.Command.Status
+    }
+}
+
+test "transport reports bounded connect errors" {
+    provide { std.sys.Host } {
+        let got: Option<procheiro_core.TransportError> = try {
+            let fd = procheiro_core.connect("/tmp/procheiro-missing-socket-for-tests.sock")?
+            std.sys.Net.close_quiet(move fd)
+            .None
+        } catch {
+            e => .Some(e),
+        }
+        let message: Option<str> = match got {
+            .Some(procheiro_core.TransportError.Connect { message }) => .Some(message),
+            _ => .None,
+        }
+        let text: str = message ?? ""
+        assert !text.is_empty()
+        assert text.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES
+    }
+}
+
+test "transport rejects oversized and malformed frames and clean EOF" {
+    provide { std.sys.Host } {
+        let (client, server) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move client)
+        defer std.sys.Net.close_quiet(move server)
+
+        let flood = std.bytes.Bytes.with_capacity(64u64)
+        for _ in 0..64u64 {
+            flood.push_byte(97u8)
+        }
+        std.sys.Net.send(server, flood.view_of())?
+
+        let small_reader = procheiro_core.FrameReader.new(16u64)
+        let oversized: Option<procheiro_core.TransportError> = try {
+            let _ = small_reader.read_frame(client)?
+            .None
+        } catch {
+            e => .Some(e),
+        }
+        assert oversized == .Some(procheiro_core.TransportError.Frame {
+            error: procheiro_core.FrameError.TooLarge { limit: 16u64 },
+        })
+
+        let (client2, server2) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move client2)
+        defer std.sys.Net.close_quiet(move server2)
+        let bad_line: Vec<u8> = std.bytes.of_str("not json\n")
+        std.sys.Net.send(server2, bad_line.view_of())?
+
+        let reader2 = procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
+        let malformed: Option<procheiro_core.TransportError> = try {
+            let _ = procheiro_core.read_response(client2, mut reader2)?
+            .None
+        } catch {
+            e => .Some(e),
+        }
+        assert malformed == .Some(procheiro_core.TransportError.Frame {
+            error: procheiro_core.FrameError.MalformedJson,
+        })
+
+        let (client3, server3) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move client3)
+        std.sys.Net.close_quiet(move server3)
+        let reader3 = procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
+        let closed: Option<procheiro_core.TransportError> = try {
+            let _ = reader3.read_frame(client3)?
+            .None
+        } catch {
+            e => .Some(e),
+        }
+        assert closed == .Some(procheiro_core.TransportError.Closed)
+    }
+}

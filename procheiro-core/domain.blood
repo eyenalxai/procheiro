@@ -1,0 +1,100 @@
+/// Shared clipboard domain model: entry kinds, metadata, capture drafts, and dedup
+/// fingerprints. Storage, policy, search, and IPC all use these types.
+namespace procheiro_core
+
+/// MIME type that marks an offer as sensitive. Any offer carrying it is skipped before
+/// persistence, failing closed.
+pub const SENSITIVE_MIME: str = "x-kde-passwordManagerHint"
+
+/// Kinds of clipboard entries captured by Procheiro.
+@derive(std.Json, Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum EntryKind {
+    Text,
+    Url,
+    File,
+    Image,
+}
+
+/// Number of clipboard entry kinds.
+pub const ENTRY_KIND_COUNT: u64 = 4u64
+
+/// Metadata for a stored raster image and its thumbnail.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ImageInfo {
+    pub format: str,
+    pub mime: str,
+    pub width: u64,
+    pub height: u64,
+    pub has_alpha: bool,
+    pub animated: bool,
+    pub thumbnail_width: u64,
+    pub thumbnail_height: u64,
+}
+
+/// Canonical URL metadata for a URL entry. `canonical` keeps the full URL (including any
+/// fragment) for restore; `dedup_key` is the fragment-stripped form used for deduplication
+/// and future metadata lookup.
+@derive(std.Json, std.Eq, std.Show)
+pub struct UrlInfo {
+    pub canonical: str,
+    pub dedup_key: str,
+    pub display: str,
+    pub title: Option<str> = .None,
+}
+
+/// Entry metadata shared over the IPC protocol and returned by the store.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Entry {
+    pub id: u64,
+    pub kind: EntryKind,
+    pub mime: str,
+    pub preview: str,
+    pub fingerprint: str,
+    pub byte_size: u64,
+    pub created_at: u64,
+    pub last_seen_at: u64,
+    pub last_used_at: u64,
+    pub seen_count: u64,
+    pub use_count: u64,
+    pub pinned: bool,
+    pub app_id: Option<str> = .None,
+    pub image: Option<ImageInfo> = .None,
+    pub url: Option<UrlInfo> = .None,
+}
+
+/// Normalized content ready to be persisted by the history store.
+@derive(std.Eq, std.Show)
+pub struct EntryDraft {
+    pub kind: EntryKind,
+    pub mime: str,
+    pub preview: str,
+    pub payload: Vec<u8>,
+    pub search_text: str,
+    pub fingerprint: str,
+    pub byte_size: u64,
+    pub app_id: Option<str> = .None,
+    pub image: Option<ImageInfo> = .None,
+    pub url: Option<UrlInfo> = .None,
+    pub thumbnail: Option<Vec<u8>> = .None,
+}
+
+/// One MIME payload captured from a clipboard offer.
+@derive(std.Eq, std.Show)
+pub struct MimePayload {
+    pub mime: str,
+    pub bytes: Vec<u8>,
+}
+
+/// Non-cryptographic content fingerprint for deduplication only. It is not a security or
+/// integrity claim.
+pub fn dedup_fingerprint(bytes: [u8]) -> str {
+    let lo: u64 = std.hash.xxh64(bytes, 0u64)
+    let hi: u64 = std.hash.xxh64(bytes, 0x9e37_79b9_7f4a_7c15u64)
+    let packed: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16u64)
+    packed.push_u64_be(lo)
+    packed.push_u64_be(hi)
+    let hx: str = ""
+    std.enc.push_hex(mut hx, packed.view_of(), packed.len())
+    hx
+}

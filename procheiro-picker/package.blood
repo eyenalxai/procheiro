@@ -1,0 +1,8 @@
+/// Procheiro picker entry point. The layer-shell UI lands in a later work item.
+Package {
+    name: "procheiro-picker"
+    version: "0.1.0"
+    src: "."
+    entry: "procheiro_picker.main"
+    deps: [Dep { name: "procheiro-core", source: .Path { path: "../procheiro-core" } }]
+}

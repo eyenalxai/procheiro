@@ -1,0 +1,7 @@
+/// Procheiro client binary stub.
+namespace procheiro_client
+
+pub fn main() -> u8 {
+    let _ = procheiro_core.ENTRY_KIND_COUNT
+    0u8
+}
