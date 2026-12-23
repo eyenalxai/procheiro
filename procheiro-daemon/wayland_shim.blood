@@ -1,0 +1,109 @@
+/// Thin FFI boundary for the libwayland-client data-control shim.
+/// Shim event, kind, preference, protocol, and readiness constants are generated
+/// from `shim.h` into `wayland_constants.blood`.
+namespace procheiro_daemon.wayland
+
+/// C shim owning Wayland proxies, listeners, the event queue, and fd helpers.
+pub extern service Shim {
+    fn connect(prefer: i32) -> u64 = "proch_wl_connect"
+    fn destroy(handle: u64) = "proch_wl_destroy"
+    fn protocol(handle: u64) -> i32 = "proch_wl_protocol"
+    fn wlr_version(handle: u64) -> i32 = "proch_wl_wlr_version"
+    fn seat_count(handle: u64) -> i32 = "proch_wl_seat_count"
+    fn seat_name(handle: u64, seat: i32, mut out: [u8]) -> i32 = "proch_wl_seat_name"
+    fn error(handle: u64, mut out: [u8]) -> i32 = "proch_wl_error"
+
+    fn wait(handle: u64, timeout_ms: i32, watch_fd: i32) -> i32 = "proch_wl_wait"
+    fn pending(handle: u64) -> i32 = "proch_wl_pending"
+    fn next(handle: u64) -> i32 = "proch_wl_next"
+    fn ev_selection_kind(handle: u64) -> i32 = "proch_wl_ev_selection_kind"
+    fn ev_seat(handle: u64) -> i32 = "proch_wl_ev_seat"
+    fn ev_offer(handle: u64) -> u64 = "proch_wl_ev_offer"
+    fn ev_source(handle: u64) -> u64 = "proch_wl_ev_source"
+    fn ev_fd(handle: u64) -> i32 = "proch_wl_ev_fd"
+    fn ev_mime(handle: u64, mut out: [u8]) -> i32 = "proch_wl_ev_mime"
+    fn ev_code(handle: u64) -> i32 = "proch_wl_ev_code"
+
+    fn offer_destroy(handle: u64, offer: u64) -> i32 = "proch_wl_offer_destroy"
+    fn receive(handle: u64, offer: u64, mime: [u8]) -> i32 = "proch_wl_receive"
+
+    fn source_new(handle: u64, seat: i32, kind: i32, source: u64) -> i32 = "proch_wl_source_new"
+    fn source_offer(handle: u64, source: u64, mime: [u8]) -> i32 = "proch_wl_source_offer"
+    fn source_commit(handle: u64, source: u64) -> i32 = "proch_wl_source_commit"
+    fn source_destroy(handle: u64, source: u64) -> i32 = "proch_wl_source_destroy"
+
+    fn try_read(fd: i32, mut buf: [u8]) -> i32 = "proch_wl_try_read"
+    fn try_write(fd: i32, data: [u8]) -> i32 = "proch_wl_try_write"
+    fn close_fd(fd: i32) = "proch_wl_close_fd"
+    fn now_ms() -> u64 = "proch_wl_now_ms"
+}
+
+/// Human-readable selected protocol name.
+pub fn protocol_name(protocol: i32) -> str {
+    if protocol == PROTO_EXT {
+        "ext-data-control-v1"
+    } else if protocol == PROTO_WLR {
+        "wlr-data-control-unstable-v1"
+    } else {
+        "none"
+    }
+}
+
+priv const NO_WATCH_FD: i32 = -1i32
+
+priv fn buf_text(buf: [u8], n: i32) -> Option<str> {
+    if n <= 0i32 {
+        return .None
+    }
+    let len: u64 = if n.to_u64() > buf.len() { buf.len() } else { n.to_u64() }
+    try {
+        .Some(std.text.from_utf8_slice(buf[0..len])?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// Waits for Wayland events or an optional watched descriptor. Returns shim
+/// readiness bits, or `-1` on backend failure.
+pub fn wait_for(handle: u64, timeout_ms: i32, watch_fd: Option<i32>) -> i32 needs { Shim } {
+    match watch_fd {
+        .Some(fd) => Shim.wait(handle, timeout_ms, fd),
+        .None => Shim.wait(handle, timeout_ms, NO_WATCH_FD),
+    }
+}
+
+/// Last shim error text, bounded. Pass handle `0` for connect errors.
+pub fn error_message(handle: u64) -> str needs { Shim } {
+    let buf: [u8; 512] = [0u8; 512]
+    let n: i32 = Shim.error(handle, mut buf)
+    if buf_text(buf, n) is .Some(text) {
+        return text
+    }
+    "unknown error"
+}
+
+/// MIME type carried by the current shim event.
+pub fn event_mime(handle: u64) -> str needs { Shim } {
+    let buf: [u8; 512] = [0u8; 512]
+    let n: i32 = Shim.ev_mime(handle, mut buf)
+    if n <= 0i32 {
+        return ""
+    }
+    if buf_text(buf, n) is .Some(text) {
+        return text
+    }
+    "invalid-mime"
+}
+
+/// Name reported for a seat index, or `""` when unavailable.
+pub fn seat_label(handle: u64, seat: i32) -> str needs { Shim } {
+    let buf: [u8; 64] = [0u8; 64]
+    let n: i32 = Shim.seat_name(handle, seat, mut buf)
+    if n <= 0i32 {
+        return ""
+    }
+    if buf_text(buf, n) is .Some(text) {
+        return text
+    }
+    "?"
+}

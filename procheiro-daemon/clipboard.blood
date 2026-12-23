@@ -1,0 +1,992 @@
+/// Pure clipboard state machine: offers, bounded capture jobs, async restore sends,
+/// self-echo suppression, source cancellation, and device removal. Backend I/O lives
+/// in the session adapter; this module consumes events and emits actions and outcomes.
+namespace procheiro_daemon.clipboard
+
+/// Bounds applied to untrusted MIME lists and strings. `MAX_MIME_BYTES` is the
+/// maximum MIME payload length and must match `MAX_MIME_BYTES` in `shim.c`.
+pub const MAX_MIME_BYTES: u64 = 256u64
+pub const MAX_MIMES_PER_OFFER: u64 = 64u64
+pub const MAX_TRACKED_OFFERS: u64 = 256u64
+/// Maximum payload bytes carried by one async send action.
+pub const SEND_CHUNK_BYTES: u64 = 16384u64
+
+/// Regular clipboard selection or primary selection.
+@derive(Copy, std.Eq, std.Show)
+pub enum SelectionKind {
+    Regular,
+    Primary,
+}
+
+/// One capture preference rule: the first offered MIME in `mimes` is captured up to
+/// `max_bytes`. Rules are ordered most-preferred first. MIME allowlists are supplied
+/// by the caller (content policy); the state machine only applies the match.
+@derive(std.Eq, std.Show)
+pub struct CaptureRule {
+    pub mimes: Vec<str>,
+    pub max_bytes: u64,
+}
+
+/// State machine configuration. Capture rules and optional blocked MIME types are
+/// supplied by the caller (content policy); the state machine itself implements no
+/// MIME allowlist or preference policy.
+@derive(std.Eq, std.Show)
+pub struct Config {
+    pub capture_rules: Vec<CaptureRule>,
+    pub blocked_mimes: Vec<str>,
+    pub capture_primary: bool = false,
+    pub capture_timeout_ms: u64 = 2000u64,
+}
+
+/// Default config: capture nothing and block no MIME types until the caller supplies rules.
+pub fn Config.defaults() -> Config {
+    Config {
+        capture_rules: Vec.new<CaptureRule>(),
+        blocked_mimes: Vec.new<str>(),
+    }
+}
+
+/// Builds a config with capture rules and no blocked MIME types.
+pub fn Config.with_rules(move rules: Vec<CaptureRule>) -> Config {
+    let cfg = Config.defaults()
+    cfg.capture_rules = move rules
+    cfg
+}
+
+/// One payload offered by a fresh restore data source. Every offer is issued before
+/// `set_selection`, and `send` requests for `mime` are served from `bytes`.
+@derive(std.Eq, std.Show)
+pub struct RestoreOffer {
+    pub mime: str,
+    pub bytes: Vec<u8>,
+}
+
+/// Backend stage that failed while creating or committing a restore source.
+@derive(Copy, std.Eq, std.Show)
+pub enum SourceStage {
+    Create,
+    Offer,
+    Commit,
+}
+
+/// Inputs consumed by the state machine.
+pub enum Input {
+    SeatAdded { seat: i32 },
+    Offer { seat: i32, offer: u64 },
+    OfferMime { offer: u64, mime: str },
+    Selection { seat: i32, kind: SelectionKind, offer: u64 },
+    SourceSend { source: u64, mime: str, fd: i32 },
+    SourceCancelled { source: u64 },
+    DeviceRemoved { seat: i32 },
+    CaptureOpened { job: u64, fd: i32 },
+    CaptureChunk { job: u64, bytes: Vec<u8> },
+    CaptureEof { job: u64 },
+    CaptureFailed { job: u64 },
+    SendWrote { outbound: u64, written: u64 },
+    SendBlocked { outbound: u64 },
+    SendFailed { outbound: u64 },
+    Pump,
+    Tick { now_ms: u64 },
+    SnapshotDrained,
+    Restore { seat: i32, offers: Vec<RestoreOffer> },
+    SourceFailed { source: u64, stage: SourceStage },
+    Shutdown,
+}
+
+/// Why an offer was not captured.
+@derive(Copy, std.Eq, std.Show)
+pub enum SkipReason {
+    BlockedMime,
+    NoMatchingMime,
+    EmptyOffer,
+    OfferUnknown,
+}
+
+/// Why an in-flight capture was cancelled without a payload.
+@derive(Copy, std.Eq, std.Show)
+pub enum CancelReason {
+    StaleSelection,
+    DeviceRemoved,
+    Shutdown,
+}
+
+/// Why a capture job failed.
+@derive(Copy, std.Eq, std.Show)
+pub enum CaptureError {
+    CapExceeded { limit: u64, got: u64 },
+    ReceiveFailed,
+    ReadFailed,
+    Timeout,
+}
+
+/// Why a restore request was rejected.
+@derive(Copy, std.Eq, std.Show)
+pub enum RestoreError {
+    SnapshotNotDrained,
+    NoDevice,
+    EmptyOffers,
+    DuplicateMime,
+    InvalidMime,
+    SourceFailed { stage: SourceStage },
+}
+
+/// Observable results emitted for the daemon and tests.
+@derive(std.Eq, std.Show)
+pub enum Outcome {
+    SeatAdded { seat: i32 },
+    Captured { seat: i32, offer: u64, mime: str, bytes: Vec<u8> },
+    CaptureSkipped { seat: i32, offer: u64, reason: SkipReason },
+    CaptureCancelled { job: u64, reason: CancelReason },
+    CaptureFailed { job: u64, seat: i32, offer: u64, mime: str, reason: CaptureError },
+    SelfEchoSuppressed { seat: i32, offer: u64 },
+    PrimaryIgnored { seat: i32, offer: u64 },
+    SelectionCleared { seat: i32, kind: SelectionKind },
+    RestoreStarted { source: u64, seat: i32 },
+    RestoreFailed { reason: RestoreError },
+    SendServed { source: u64, mime: str, fd: i32, bytes: u64 },
+    SendFailed { source: u64, mime: str, fd: i32 },
+    SourceCancelled { source: u64 },
+    DeviceRemoved { seat: i32 },
+}
+
+/// Side effects the session adapter executes against the Wayland shim.
+@derive(std.Eq, std.Show)
+pub enum Action {
+    DestroyOffer { offer: u64 },
+    Receive { job: u64, offer: u64, mime: str },
+    CloseFd { fd: i32 },
+    CreateSource { source: u64, seat: i32, primary: bool },
+    SourceOffer { source: u64, mime: str },
+    CommitSource { source: u64 },
+    DestroySource { source: u64 },
+    WriteSend { outbound: u64, fd: i32, bytes: Vec<u8> },
+}
+
+/// Result of one state machine step.
+@derive(std.Eq, std.Show)
+pub struct Step {
+    pub actions: Vec<Action>,
+    pub outcomes: Vec<Outcome>,
+}
+
+priv struct OfferRecord {
+    seat: i32,
+    mimes: Vec<str>,
+}
+
+priv struct CaptureJob {
+    id: u64,
+    seat: i32,
+    kind: SelectionKind,
+    offer: u64,
+    mime: str,
+    max_bytes: u64,
+    fd: Option<i32>,
+    data: Vec<u8>,
+    deadline_ms: u64,
+}
+
+priv struct SourceRecord {
+    id: u64,
+    seat: i32,
+    primary: bool,
+    offers: Vec<RestoreOffer>,
+    echo_pending: bool,
+}
+
+priv struct Outbound {
+    id: u64,
+    fd: i32,
+    source: u64,
+    mime: str,
+    offer_index: u64,
+    offset: u64,
+    in_flight: bool,
+    blocked: bool,
+}
+
+priv struct Chosen {
+    mime: str,
+    max_bytes: u64,
+}
+
+@derive(Copy)
+priv struct PayloadLookup {
+    offer_index: u64,
+    payload_len: u64,
+}
+
+/// Clipboard capture, restore, and async send state machine.
+pub struct Machine {
+    priv config: Config,
+    priv now_ms: u64,
+    priv snapshot_drained: bool,
+    priv offers: Map<u64, OfferRecord>,
+    priv removed_seats: Set<i32>,
+    priv current: Map<u64, u64>,
+    priv capture_jobs: Map<u64, CaptureJob>,
+    priv slot_job: Map<u64, u64>,
+    priv next_job: u64,
+    priv sources: Map<u64, SourceRecord>,
+    priv next_source: u64,
+    priv echo_count: Map<u64, u64>,
+    priv outbounds: Map<u64, Outbound>,
+    priv next_outbound: u64,
+}
+
+pub fn Machine.new(move config: Config) -> Machine {
+    Machine {
+        config,
+        now_ms: 0u64,
+        snapshot_drained: false,
+        offers: Map.new<u64, OfferRecord>(),
+        removed_seats: Set.new<i32>(),
+        current: Map.new<u64, u64>(),
+        capture_jobs: Map.new<u64, CaptureJob>(),
+        slot_job: Map.new<u64, u64>(),
+        next_job: 1u64,
+        sources: Map.new<u64, SourceRecord>(),
+        next_source: 1u64,
+        echo_count: Map.new<u64, u64>(),
+        outbounds: Map.new<u64, Outbound>(),
+        next_outbound: 1u64,
+    }
+}
+
+/// True while an async send still has bytes or a fd to finish.
+pub fn Machine.has_pending_sends(m: Machine) -> bool {
+    !m.outbounds.is_empty()
+}
+
+/// True once the adapter has drained the initial Wayland selection snapshot.
+pub fn Machine.is_snapshot_drained(m: Machine) -> bool {
+    m.snapshot_drained
+}
+
+priv fn slot_key(seat: i32, kind: SelectionKind) -> u64 {
+    let kind_bit: u64 = if kind == SelectionKind.Primary { 1u64 } else { 0u64 }
+    (seat.to_u64() * 2u64) + kind_bit
+}
+
+priv fn contains_str(xs: [str], needle: str) -> bool {
+    for x in xs {
+        if x == needle {
+            return true
+        }
+    }
+    false
+}
+
+priv fn mime_valid(mime: str) -> bool {
+    if mime.is_empty() || mime.len() > MAX_MIME_BYTES {
+        return false
+    }
+    for i in 0..mime.len() {
+        if mime.byte(i) == 0u8 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn has_blocked_mime(config: Config, mimes: [str]) -> bool {
+    for blocked in config.blocked_mimes {
+        if contains_str(mimes, blocked) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn choose_capture(config: Config, mimes: [str]) -> Option<Chosen> {
+    for rule in config.capture_rules {
+        for candidate in rule.mimes {
+            if contains_str(mimes, candidate) {
+                return .Some(Chosen { mime: candidate.clone(), max_bytes: rule.max_bytes })
+            }
+        }
+    }
+    .None
+}
+
+priv fn action_destroy_offer(mut actions: Vec<Action>, offer: u64) {
+    if offer != 0u64 {
+        actions.push(Action.DestroyOffer { offer })
+    }
+}
+
+priv fn destroy_offer(mut m: Machine, mut actions: Vec<Action>, offer: u64) {
+    if offer == 0u64 {
+        return
+    }
+    let _ = m.offers.remove(offer)
+    action_destroy_offer(mut actions, offer)
+}
+
+priv fn decrement_echo(mut m: Machine, seat: i32, primary: bool) {
+    let kind = if primary { SelectionKind.Primary } else { SelectionKind.Regular }
+    let key = slot_key(seat, kind)
+    let count = m.echo_count.get_cloned(key) ?? 0u64
+    if count > 1u64 {
+        m.echo_count.insert(key, count - 1u64)
+    } else {
+        let _ = m.echo_count.remove(key)
+    }
+}
+
+priv fn increment_echo(mut m: Machine, seat: i32, primary: bool) {
+    let kind = if primary { SelectionKind.Primary } else { SelectionKind.Regular }
+    let key = slot_key(seat, kind)
+    let count = m.echo_count.get_cloned(key) ?? 0u64
+    m.echo_count.insert(key, count + 1u64)
+}
+
+priv fn consume_echo_source(mut m: Machine, seat: i32) {
+    let ids = m.sources.keys()
+    for id in ids {
+        let rec_opt = m.sources.remove(id)
+        if rec_opt is .Some(rec) {
+            if rec.echo_pending && rec.seat == seat && !rec.primary {
+                rec.echo_pending = false
+                m.sources.insert(id, rec)
+                return
+            }
+            m.sources.insert(id, rec)
+        }
+    }
+}
+
+priv fn cancel_slot_capture(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, key: u64, reason: CancelReason) -> Option<u64> {
+    let job_opt = m.slot_job.remove(key)
+    let .Some(job_id) = job_opt else {
+        return .None
+    }
+    let removed = m.capture_jobs.remove(job_id)
+    let .Some(job) = removed else {
+        return .None
+    }
+    let actual_job = job.id
+    let offer = job.offer
+    let fd_opt = job.fd
+    if fd_opt is .Some(fd) {
+        actions.push(Action.CloseFd { fd })
+    }
+    outcomes.push(Outcome.CaptureCancelled { job: actual_job, reason })
+    .Some(offer)
+}
+
+priv fn invalidate_slot(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, seat: i32, kind: SelectionKind, reason: CancelReason) {
+    let key = slot_key(seat, kind)
+    let job_offer = cancel_slot_capture(mut m, mut actions, mut outcomes, key, reason)
+    let cur_opt = m.current.remove(key)
+    if cur_opt is .Some(old_offer) {
+        destroy_offer(mut m, mut actions, old_offer)
+        if job_offer is .Some(from_job) && from_job != old_offer {
+            destroy_offer(mut m, mut actions, from_job)
+        }
+    } else if job_offer is .Some(from_job) {
+        destroy_offer(mut m, mut actions, from_job)
+    }
+}
+
+priv fn detach_job_target(mut m: Machine, mut actions: Vec<Action>, job: CaptureJob) {
+    let key = slot_key(job.seat, job.kind)
+    if m.slot_job.lookup(key) is .Some(cur_job) && cur_job == job.id {
+        let _ = m.slot_job.remove(key)
+    }
+    if job.fd is .Some(fd) {
+        actions.push(Action.CloseFd { fd })
+    }
+    let _ = m.offers.remove(job.offer)
+    action_destroy_offer(mut actions, job.offer)
+    if m.current.lookup(key) is .Some(cur) && cur == job.offer {
+        let _ = m.current.remove(key)
+    }
+}
+
+priv fn fail_job_record(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, move job: CaptureJob, move reason: CaptureError) {
+    let job_id = job.id
+    let seat = job.seat
+    let offer = job.offer
+    detach_job_target(mut m, mut actions, job)
+    outcomes.push(Outcome.CaptureFailed {
+        job: job_id,
+        seat,
+        offer,
+        mime: job.mime,
+        reason,
+    })
+}
+
+priv fn complete_job_record(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, move job: CaptureJob) {
+    let seat = job.seat
+    let offer = job.offer
+    detach_job_target(mut m, mut actions, job)
+    let mime = job.mime
+    let bytes = job.data
+    outcomes.push(Outcome.Captured { seat, offer, mime, bytes })
+}
+
+priv fn fail_job(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, job_id: u64, move reason: CaptureError) {
+    let removed = m.capture_jobs.remove(job_id)
+    if removed is .Some(job) {
+        fail_job_record(mut m, mut actions, mut outcomes, job, move reason)
+    }
+}
+
+priv fn close_outbounds_for_source(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, source: u64) {
+    let ids = m.outbounds.keys()
+    for id in ids {
+        let rec_opt = m.outbounds.remove(id)
+        if rec_opt is .Some(ob) {
+            if ob.source == source {
+                actions.push(Action.CloseFd { fd: ob.fd })
+                outcomes.push(Outcome.SendFailed { source: ob.source, mime: ob.mime, fd: ob.fd })
+            } else {
+                m.outbounds.insert(id, ob)
+            }
+        }
+    }
+}
+
+priv fn source_payload_len(m: Machine, source: u64, offer_index: u64) -> Option<u64> {
+    match m.sources.get_view(source) {
+        .None => .None,
+        .Some(src) => match src.offers.get_view(offer_index) {
+            .None => .None,
+            .Some(offer) => .Some(offer.bytes.len()),
+        },
+    }
+}
+
+priv fn send_chunk_bytes(m: Machine, source: u64, offer_index: u64, offset: u64) -> Option<Vec<u8>> {
+    match m.sources.get_view(source) {
+        .None => .None,
+        .Some(src) => match src.offers.get_view(offer_index) {
+            .None => .None,
+            .Some(offer) => {
+                let total = offer.bytes.len()
+                if offset >= total {
+                    .None
+                } else {
+                    let remaining = total - offset
+                    let take = if remaining > SEND_CHUNK_BYTES { SEND_CHUNK_BYTES } else { remaining }
+                    .Some(offer.bytes.slice(offset, offset + take))
+                }
+            },
+        },
+    }
+}
+
+priv fn next_chunk_for(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, move ob: Outbound, move chunk_opt: Option<Vec<u8>>) {
+    if chunk_opt is .Some(chunk) {
+        let out_id = ob.id
+        let fd = ob.fd
+        ob.in_flight = true
+        ob.blocked = false
+        m.outbounds.insert(out_id, ob)
+        actions.push(Action.WriteSend { outbound: out_id, fd, bytes: chunk })
+    } else {
+        actions.push(Action.CloseFd { fd: ob.fd })
+        outcomes.push(Outcome.SendFailed { source: ob.source, mime: ob.mime, fd: ob.fd })
+    }
+}
+
+priv fn lookup_payload(m: Machine, source: u64, mime: str) -> Option<PayloadLookup> {
+    let .Some(src) = m.sources.get_view(source) else {
+        return .None
+    }
+    let index_opt = src.offers.find_index { offer => offer.mime == mime }
+    let .Some(offer_index) = index_opt else {
+        return .None
+    }
+    let .Some(offer) = src.offers.get_view(offer_index) else {
+        return .None
+    }
+    .Some(PayloadLookup { offer_index, payload_len: offer.bytes.len() })
+}
+
+priv fn handle_seat_added(mut m: Machine, mut outcomes: Vec<Outcome>, seat: i32) {
+    if seat < 0i32 {
+        return
+    }
+    let _ = m.removed_seats.remove(seat)
+    outcomes.push(Outcome.SeatAdded { seat })
+}
+
+priv fn handle_offer(mut m: Machine, mut actions: Vec<Action>, seat: i32, offer: u64) {
+    if offer == 0u64 || seat < 0i32 {
+        return
+    }
+    if m.removed_seats.contains(seat) {
+        actions.push(Action.DestroyOffer { offer })
+        return
+    }
+    if m.offers.len() >= MAX_TRACKED_OFFERS {
+        actions.push(Action.DestroyOffer { offer })
+        return
+    }
+    m.offers.insert(offer, OfferRecord { seat, mimes: Vec.new<str>() })
+}
+
+priv fn handle_offer_mime(mut m: Machine, offer: u64, move mime: str) {
+    if !mime_valid(mime) {
+        return
+    }
+    let rec_opt = m.offers.remove(offer)
+    let .Some(rec) = rec_opt else {
+        return
+    }
+    if rec.mimes.len() >= MAX_MIMES_PER_OFFER {
+        m.offers.insert(offer, rec)
+        return
+    }
+    if contains_str(rec.mimes.view_of(), mime) {
+        m.offers.insert(offer, rec)
+        return
+    }
+    rec.mimes.push(move mime)
+    m.offers.insert(offer, rec)
+}
+
+priv fn suppress_echo_selection(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, seat: i32, offer: u64) -> bool {
+    let key = slot_key(seat, SelectionKind.Regular)
+    let echo = m.echo_count.get_cloned(key) ?? 0u64
+    if echo == 0u64 {
+        return false
+    }
+    decrement_echo(mut m, seat, false)
+    consume_echo_source(mut m, seat)
+    destroy_offer(mut m, mut actions, offer)
+    outcomes.push(Outcome.SelfEchoSuppressed { seat, offer })
+    true
+}
+
+priv fn begin_capture_for_offer(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, seat: i32, kind: SelectionKind, offer: u64) {
+    let rec_opt = m.offers.remove(offer)
+    let .Some(rec) = rec_opt else {
+        action_destroy_offer(mut actions, offer)
+        outcomes.push(Outcome.CaptureSkipped { seat, offer, reason: SkipReason.OfferUnknown })
+        return
+    }
+
+    if rec.mimes.is_empty() {
+        action_destroy_offer(mut actions, offer)
+        outcomes.push(Outcome.CaptureSkipped { seat, offer, reason: SkipReason.EmptyOffer })
+        return
+    }
+    if has_blocked_mime(m.config, rec.mimes.view_of()) {
+        action_destroy_offer(mut actions, offer)
+        outcomes.push(Outcome.CaptureSkipped { seat, offer, reason: SkipReason.BlockedMime })
+        return
+    }
+    let chosen_opt = choose_capture(m.config, rec.mimes.view_of())
+    let .Some(chosen) = chosen_opt else {
+        action_destroy_offer(mut actions, offer)
+        outcomes.push(Outcome.CaptureSkipped { seat, offer, reason: SkipReason.NoMatchingMime })
+        return
+    }
+
+    m.offers.insert(offer, rec)
+    let job_id = m.next_job
+    m.next_job += 1u64
+    let action_mime = chosen.mime
+    let job_mime = action_mime.clone()
+    let job = CaptureJob {
+        id: job_id,
+        seat,
+        kind,
+        offer,
+        mime: job_mime,
+        max_bytes: chosen.max_bytes,
+        fd: .None,
+        data: Vec.new<u8>(),
+        deadline_ms: m.now_ms + m.config.capture_timeout_ms,
+    }
+    let key = slot_key(seat, kind)
+    m.capture_jobs.insert(job_id, job)
+    m.slot_job.insert(key, job_id)
+    m.current.insert(key, offer)
+    actions.push(Action.Receive { job: job_id, offer, mime: action_mime })
+}
+
+priv fn handle_selection(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, seat: i32, kind: SelectionKind, offer: u64) {
+    if seat < 0i32 {
+        destroy_offer(mut m, mut actions, offer)
+        return
+    }
+    if m.removed_seats.contains(seat) {
+        destroy_offer(mut m, mut actions, offer)
+        return
+    }
+    if kind == SelectionKind.Regular && suppress_echo_selection(mut m, mut actions, mut outcomes, seat, offer) {
+        return
+    }
+
+    invalidate_slot(mut m, mut actions, mut outcomes, seat, kind, CancelReason.StaleSelection)
+
+    if offer == 0u64 {
+        outcomes.push(Outcome.SelectionCleared { seat, kind })
+        return
+    }
+
+    if kind == SelectionKind.Primary && !m.config.capture_primary {
+        destroy_offer(mut m, mut actions, offer)
+        outcomes.push(Outcome.PrimaryIgnored { seat, offer })
+        return
+    }
+
+    begin_capture_for_offer(mut m, mut actions, mut outcomes, seat, kind, offer)
+}
+
+priv fn handle_capture_opened(mut m: Machine, mut actions: Vec<Action>, job_id: u64, fd: i32) {
+    let removed = m.capture_jobs.remove(job_id)
+    if removed is .Some(job) {
+        job.fd = .Some(fd)
+        m.capture_jobs.insert(job_id, job)
+    } else {
+        actions.push(Action.CloseFd { fd })
+    }
+}
+
+priv fn handle_capture_chunk(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, job_id: u64, move bytes: Vec<u8>) {
+    let limit = match m.capture_jobs.get_view(job_id) {
+        .Some(job) => job.max_bytes,
+        .None => return,
+    }
+    let current = match m.capture_jobs.get_view(job_id) {
+        .Some(job) => job.data.len(),
+        .None => return,
+    }
+    let removed = m.capture_jobs.remove(job_id)
+    if removed is .Some(job) {
+        let got = current + bytes.len()
+        if got > limit {
+            fail_job_record(mut m, mut actions, mut outcomes, job, move CaptureError.CapExceeded { limit, got })
+        } else {
+            job.data.push_bytes(bytes.view_of())
+            m.capture_jobs.insert(job_id, job)
+        }
+    }
+}
+
+priv fn handle_capture_eof(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, job_id: u64) {
+    let removed = m.capture_jobs.remove(job_id)
+    if removed is .Some(job) {
+        complete_job_record(mut m, mut actions, mut outcomes, job)
+    }
+}
+
+priv fn handle_tick(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, now_ms: u64) {
+    m.now_ms = now_ms
+    let ids = m.capture_jobs.keys()
+    for job_id in ids {
+        let expired = match m.capture_jobs.get_view(job_id) {
+            .Some(job) => now_ms >= job.deadline_ms,
+            .None => false,
+        }
+        if expired {
+            let removed = m.capture_jobs.remove(job_id)
+            if removed is .Some(job) {
+                fail_job_record(mut m, mut actions, mut outcomes, job, move CaptureError.Timeout)
+            }
+        }
+    }
+}
+
+priv fn handle_source_send(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, source: u64, move mime: str, fd: i32) {
+    if !m.sources.contains(source) {
+        actions.push(Action.CloseFd { fd })
+        outcomes.push(Outcome.SendFailed { source, mime, fd })
+        return
+    }
+    let lookup_opt = lookup_payload(m, source, mime)
+    let .Some(lookup) = lookup_opt else {
+        actions.push(Action.CloseFd { fd })
+        outcomes.push(Outcome.SendFailed { source, mime, fd })
+        return
+    }
+    if lookup.payload_len == 0u64 {
+        actions.push(Action.CloseFd { fd })
+        outcomes.push(Outcome.SendServed { source, mime, fd, bytes: 0u64 })
+        return
+    }
+    let out_id = m.next_outbound
+    m.next_outbound += 1u64
+    let outbound = Outbound {
+        id: out_id,
+        fd,
+        source,
+        mime,
+        offer_index: lookup.offer_index,
+        offset: 0u64,
+        in_flight: false,
+        blocked: false,
+    }
+    let chunk_opt = send_chunk_bytes(m, source, lookup.offer_index, 0u64)
+    next_chunk_for(mut m, mut actions, mut outcomes, outbound, chunk_opt)
+}
+
+priv fn handle_send_wrote(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, outbound_id: u64, written: u64) {
+    let removed = m.outbounds.remove(outbound_id)
+    let .Some(ob) = removed else {
+        return
+    }
+    if ob.in_flight == false {
+        m.outbounds.insert(outbound_id, ob)
+        return
+    }
+    let total_opt = source_payload_len(m, ob.source, ob.offer_index)
+    let .Some(total) = total_opt else {
+        actions.push(Action.CloseFd { fd: ob.fd })
+        outcomes.push(Outcome.SendFailed { source: ob.source, mime: ob.mime, fd: ob.fd })
+        return
+    }
+    if written == 0u64 {
+        actions.push(Action.CloseFd { fd: ob.fd })
+        outcomes.push(Outcome.SendFailed { source: ob.source, mime: ob.mime, fd: ob.fd })
+        return
+    }
+    let next_offset = ob.offset + written
+    if next_offset >= total {
+        actions.push(Action.CloseFd { fd: ob.fd })
+        outcomes.push(Outcome.SendServed { source: ob.source, mime: ob.mime, fd: ob.fd, bytes: total })
+        return
+    }
+    let next_ob = ob
+    next_ob.offset = next_offset
+    next_ob.in_flight = false
+    next_ob.blocked = false
+    let chunk_opt = send_chunk_bytes(m, next_ob.source, next_ob.offer_index, next_offset)
+    next_chunk_for(mut m, mut actions, mut outcomes, next_ob, chunk_opt)
+}
+
+priv fn handle_send_blocked(mut m: Machine, outbound_id: u64) {
+    let removed = m.outbounds.remove(outbound_id)
+    if removed is .Some(ob) {
+        ob.in_flight = false
+        ob.blocked = true
+        m.outbounds.insert(outbound_id, ob)
+    }
+}
+
+priv fn handle_send_failed(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, outbound_id: u64) {
+    let removed = m.outbounds.remove(outbound_id)
+    if removed is .Some(ob) {
+        actions.push(Action.CloseFd { fd: ob.fd })
+        outcomes.push(Outcome.SendFailed { source: ob.source, mime: ob.mime, fd: ob.fd })
+    }
+}
+
+priv fn handle_pump(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>) {
+    let ids = m.outbounds.keys()
+    for outbound_id in ids {
+        let removed = m.outbounds.remove(outbound_id)
+        if removed is .Some(ob) {
+            if ob.blocked && !ob.in_flight {
+                let chunk_opt = send_chunk_bytes(m, ob.source, ob.offer_index, ob.offset)
+                next_chunk_for(mut m, mut actions, mut outcomes, ob, chunk_opt)
+            } else {
+                m.outbounds.insert(outbound_id, ob)
+            }
+        }
+    }
+}
+
+priv fn validate_restore(offers: [RestoreOffer]) -> Option<RestoreError> {
+    if offers.len() == 0u64 {
+        return .Some(RestoreError.EmptyOffers)
+    }
+    for i in 0..offers.len() {
+        let mime = offers[i].mime
+        if !mime_valid(mime) {
+            return .Some(RestoreError.InvalidMime)
+        }
+        for j in 0..i {
+            if offers[j].mime == mime {
+                return .Some(RestoreError.DuplicateMime)
+            }
+        }
+    }
+    .None
+}
+
+priv fn handle_restore(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, seat: i32, move offers: Vec<RestoreOffer>) {
+    if !m.snapshot_drained {
+        outcomes.push(Outcome.RestoreFailed { reason: RestoreError.SnapshotNotDrained })
+        return
+    }
+    if seat < 0i32 || m.removed_seats.contains(seat) {
+        outcomes.push(Outcome.RestoreFailed { reason: RestoreError.NoDevice })
+        return
+    }
+    let invalid = validate_restore(offers.view_of())
+    if invalid is .Some(err) {
+        outcomes.push(Outcome.RestoreFailed { reason: err })
+        return
+    }
+
+    invalidate_slot(mut m, mut actions, mut outcomes, seat, SelectionKind.Regular, CancelReason.StaleSelection)
+
+    let source_id = m.next_source
+    m.next_source += 1u64
+    actions.push(Action.CreateSource { source: source_id, seat, primary: false })
+    for i in 0..offers.len() {
+        actions.push(Action.SourceOffer { source: source_id, mime: offers[i].mime.clone() })
+    }
+    actions.push(Action.CommitSource { source: source_id })
+
+    let record = SourceRecord {
+        id: source_id,
+        seat,
+        primary: false,
+        offers,
+        echo_pending: true,
+    }
+    m.sources.insert(source_id, record)
+    increment_echo(mut m, seat, false)
+    outcomes.push(Outcome.RestoreStarted { source: source_id, seat })
+}
+
+priv fn forget_source(mut m: Machine, source: u64) -> bool {
+    let removed = m.sources.remove(source)
+    let .Some(rec) = removed else {
+        return false
+    }
+    if rec.echo_pending {
+        decrement_echo(mut m, rec.seat, rec.primary)
+    }
+    true
+}
+
+priv fn handle_source_failed(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, source: u64, stage: SourceStage) {
+    if !forget_source(mut m, source) {
+        return
+    }
+    close_outbounds_for_source(mut m, mut actions, mut outcomes, source)
+    if stage != SourceStage.Create {
+        actions.push(Action.DestroySource { source })
+    }
+    outcomes.push(Outcome.RestoreFailed { reason: RestoreError.SourceFailed { stage } })
+}
+
+priv fn handle_source_cancelled(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, source: u64) {
+    if !forget_source(mut m, source) {
+        return
+    }
+    close_outbounds_for_source(mut m, mut actions, mut outcomes, source)
+    actions.push(Action.DestroySource { source })
+    outcomes.push(Outcome.SourceCancelled { source })
+}
+
+priv fn handle_device_removed(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, seat: i32) {
+    if seat < 0i32 {
+        return
+    }
+    if m.removed_seats.contains(seat) {
+        return
+    }
+    let _ = m.removed_seats.insert(seat)
+
+    invalidate_slot(mut m, mut actions, mut outcomes, seat, SelectionKind.Regular, CancelReason.DeviceRemoved)
+    invalidate_slot(mut m, mut actions, mut outcomes, seat, SelectionKind.Primary, CancelReason.DeviceRemoved)
+    let _ = m.echo_count.remove(slot_key(seat, SelectionKind.Regular))
+    let _ = m.echo_count.remove(slot_key(seat, SelectionKind.Primary))
+
+    let source_ids = m.sources.keys()
+    for source_id in source_ids {
+        let removed = m.sources.remove(source_id)
+        if removed is .Some(rec) {
+            if rec.seat == seat {
+                close_outbounds_for_source(mut m, mut actions, mut outcomes, source_id)
+                actions.push(Action.DestroySource { source: source_id })
+                outcomes.push(Outcome.SourceCancelled { source: source_id })
+            } else {
+                m.sources.insert(source_id, rec)
+            }
+        }
+    }
+
+    let offer_ids = m.offers.keys()
+    for offer_id in offer_ids {
+        let removed = m.offers.remove(offer_id)
+        if removed is .Some(rec) {
+            if rec.seat == seat {
+                actions.push(Action.DestroyOffer { offer: offer_id })
+            } else {
+                m.offers.insert(offer_id, rec)
+            }
+        }
+    }
+
+    outcomes.push(Outcome.DeviceRemoved { seat })
+}
+
+priv fn handle_shutdown(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>) {
+    let job_ids = m.capture_jobs.keys()
+    for job_id in job_ids {
+        let removed = m.capture_jobs.remove(job_id)
+        if removed is .Some(job) {
+            let id = job.id
+            let fd_opt = job.fd
+            if fd_opt is .Some(fd) {
+                actions.push(Action.CloseFd { fd })
+            }
+            outcomes.push(Outcome.CaptureCancelled { job: id, reason: CancelReason.Shutdown })
+        }
+    }
+    m.slot_job.clear()
+    m.current.clear()
+    m.echo_count.clear()
+
+    let offer_ids = m.offers.keys()
+    for offer_id in offer_ids {
+        let _ = m.offers.remove(offer_id)
+        actions.push(Action.DestroyOffer { offer: offer_id })
+    }
+
+    let outbound_ids = m.outbounds.keys()
+    for outbound_id in outbound_ids {
+        let removed = m.outbounds.remove(outbound_id)
+        if removed is .Some(ob) {
+            actions.push(Action.CloseFd { fd: ob.fd })
+        }
+    }
+
+    let source_ids = m.sources.keys()
+    for source_id in source_ids {
+        let _ = m.sources.remove(source_id)
+        actions.push(Action.DestroySource { source: source_id })
+    }
+}
+
+/// Processes one input event and returns the resulting backend actions and outcomes.
+pub fn Machine.handle(mut m: Machine, move input: Input) -> Step {
+    let actions: Vec<Action> = Vec.new<Action>()
+    let outcomes: Vec<Outcome> = Vec.new<Outcome>()
+    match move input {
+        .SeatAdded { seat } => handle_seat_added(mut m, mut outcomes, seat),
+        .Offer { seat, offer } => handle_offer(mut m, mut actions, seat, offer),
+        .OfferMime { offer, mime } => handle_offer_mime(mut m, offer, move mime),
+        .Selection { seat, kind, offer } => handle_selection(mut m, mut actions, mut outcomes, seat, kind, offer),
+        .SourceSend { source, mime, fd } => handle_source_send(mut m, mut actions, mut outcomes, source, move mime, fd),
+        .SourceCancelled { source } => handle_source_cancelled(mut m, mut actions, mut outcomes, source),
+        .DeviceRemoved { seat } => handle_device_removed(mut m, mut actions, mut outcomes, seat),
+        .CaptureOpened { job, fd } => handle_capture_opened(mut m, mut actions, job, fd),
+        .CaptureChunk { job, bytes } => handle_capture_chunk(mut m, mut actions, mut outcomes, job, move bytes),
+        .CaptureEof { job } => handle_capture_eof(mut m, mut actions, mut outcomes, job),
+        .CaptureFailed { job } => fail_job(mut m, mut actions, mut outcomes, job, move CaptureError.ReadFailed),
+        .SendWrote { outbound, written } => handle_send_wrote(mut m, mut actions, mut outcomes, outbound, written),
+        .SendBlocked { outbound } => handle_send_blocked(mut m, outbound),
+        .SendFailed { outbound } => handle_send_failed(mut m, mut actions, mut outcomes, outbound),
+        .Pump => handle_pump(mut m, mut actions, mut outcomes),
+        .Tick { now_ms } => handle_tick(mut m, mut actions, mut outcomes, now_ms),
+        .SnapshotDrained => {
+            m.snapshot_drained = true
+        },
+        .Restore { seat, offers } => handle_restore(mut m, mut actions, mut outcomes, seat, move offers),
+        .SourceFailed { source, stage } => handle_source_failed(mut m, mut actions, mut outcomes, source, stage),
+        .Shutdown => handle_shutdown(mut m, mut actions, mut outcomes),
+    }
+    Step { actions, outcomes }
+}

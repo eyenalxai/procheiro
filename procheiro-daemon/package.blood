@@ -5,4 +5,17 @@ Package {
     src: "."
     entry: "procheiro_daemon.main"
     deps: [Dep { name: "procheiro-core", source: .Path { path: "../procheiro-core" }, caps: [.Clock, .Fs, .Stdio] }]
+    ffi: Ffi {
+        symbols: ["proch_wl_*"]
+        linux: Link {
+            c_sources: [
+                "shim.c",
+                "ext-data-control-v1-protocol.c",
+                "wlr-data-control-unstable-v1-protocol.c",
+            ]
+            include_dirs: ["."]
+            c_flags: ["-std=c23"]
+            libs: ["wayland-client"]
+        }
+    }
 }
