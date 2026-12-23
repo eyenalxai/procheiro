@@ -5,17 +5,17 @@ namespace procheiro_core
 @derive(Copy, std.Eq, std.Show)
 pub enum PermissionError {
     InvalidPath,
-    Failed,
+    ChmodFailed,
 }
 
 priv extern service PosixChmod {
-    fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod";
+    fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod"
 }
 
 /// Sets exact permission bits on a filesystem path. Root entries wire [[FilePermissions.Live]]
 /// alongside `std.mem.Arena`.
 pub service FilePermissions {
-    fn set_mode(path: str, mode: u32) -> () fails { PermissionError };
+    fn set_mode(path: str, mode: u32) -> () fails { PermissionError }
 }
 
 /// POSIX implementation over libc `chmod`.
@@ -25,11 +25,11 @@ pub layer FilePermissions.Live: FilePermissions needs { std.mem.Arena, PosixChmo
             std.ffi.CStr.from_str(path)?
         } catch {
             std.Malformed { .. } => fail PermissionError.InvalidPath,
-        };
+        }
         try {
             let _ = PosixChmod.chmod(c_path, mode)?
         } catch {
-            std.os.Errno { .. } => fail PermissionError.Failed,
+            std.os.Errno { .. } => fail PermissionError.ChmodFailed,
         }
     }
 }

@@ -19,6 +19,13 @@ priv fn mode_of(path: str) -> u16 needs { std.sys.Fs } fails { std.sys.IoError }
     stat.mode & 0o777u16
 }
 
+priv fn require_uid() -> u32 fails { std.NotFound } {
+    match std.os.current_euid() {
+        .Some(uid) => uid,
+        .None => fail std.NotFound {},
+    }
+}
+
 priv layer ServerTestRouter: procheiro_core.Router {
     fn status(request_id: u64) -> Option<procheiro_core.Response> {
         .Some(procheiro_core.Response.ok(
@@ -34,27 +41,27 @@ priv layer ServerTestRouter: procheiro_core.Router {
     }
 }
 
-priv fn attempt_start(paths: procheiro_core.Paths) -> Option<procheiro_core.ServerError> needs { std.sys.Fs, std.sys.Unix, procheiro_core.FilePermissions } {
+priv fn attempt_bind(paths: procheiro_core.Paths) -> Option<procheiro_core.ServerError> needs { std.sys.Fs, std.sys.Unix, procheiro_core.FilePermissions } {
     try {
-        let server = procheiro_core.Server.start(paths)?
-        procheiro_core.Server.close(move server)
+        let server = procheiro_core.Server.bind(paths)?
+        procheiro_core.Server.shutdown(move server)
         .None
     } catch {
         error => .Some(error),
     }
 }
 
-test "server creates owner-only paths and round-trips a request" {
+test "server bind creates owner-only paths and round-trips a request" {
     provide { std.sys.Host, std.mem.Arena, procheiro_core.FilePermissions.Live, ServerTestRouter } {
         let td = std.r#test.TempDir.with_prefix("prochsrv")?
         defer std.r#test.TempDir.close_quiet(move td)
         let paths = temp_paths(td)
-        let server = procheiro_core.Server.start(paths)?
-        defer procheiro_core.Server.close(move server)
+        let server = procheiro_core.Server.bind(paths)?
+        defer procheiro_core.Server.shutdown(move server)
         assert mode_of(paths.runtime_dir)? == 0o700u16
         assert mode_of(paths.socket_path)? == 0o600u16
         assert mode_of(paths.lock_path)? == 0o600u16
-        let uid: u32 = std.os.current_euid() ?? 0u32
+        let uid: u32 = require_uid()?
         assert server.expected_uid() == uid
 
         let subscribers = procheiro_core.Subscribers.new()
@@ -78,20 +85,20 @@ test "server creates owner-only paths and round-trips a request" {
     }
 }
 
-test "server close removes socket path and releases the lock" {
+test "server shutdown removes socket path and releases the lock" {
     provide { std.sys.Host, std.mem.Arena, procheiro_core.FilePermissions.Live, ServerTestRouter } {
         let td = std.r#test.TempDir.with_prefix("prochclose")?
         defer std.r#test.TempDir.close_quiet(move td)
         let paths = temp_paths(td)
-        let first = procheiro_core.Server.start(paths)?
-        procheiro_core.Server.close(move first)
+        let first = procheiro_core.Server.bind(paths)?
+        procheiro_core.Server.shutdown(move first)
         assert !std.sys.Fs.exists(paths.socket_path)?
         assert std.sys.Fs.exists(paths.lock_path)?
         assert mode_of(paths.lock_path)? == 0o600u16
 
-        let second = procheiro_core.Server.start(paths)?
+        let second = procheiro_core.Server.bind(paths)?
         let second_mode: Option<u16> = try { .Some(mode_of(paths.socket_path)?) } catch { std.sys.IoError { .. } => .None }
-        procheiro_core.Server.close(move second)
+        procheiro_core.Server.shutdown(move second)
         assert second_mode == .Some(0o600u16)
         assert !std.sys.Fs.exists(paths.socket_path)?
     }
@@ -107,11 +114,11 @@ test "server takes a single-daemon lock and cleans a stale socket" {
         std.sys.Net.close_quiet(move stale)
         assert std.sys.Fs.exists(paths.socket_path)?
 
-        let server = procheiro_core.Server.start(paths)?
-        defer procheiro_core.Server.close(move server)
+        let server = procheiro_core.Server.bind(paths)?
+        defer procheiro_core.Server.shutdown(move server)
         assert mode_of(paths.socket_path)? == 0o600u16
         assert mode_of(paths.lock_path)? == 0o600u16
-        assert attempt_start(paths) == .Some(procheiro_core.ServerError.Locked)
+        assert attempt_bind(paths) == .Some(procheiro_core.ServerError.Locked)
 
         let subscribers = procheiro_core.Subscribers.new()
         let client = std.sys.Unix.connect(paths.socket_path)?
@@ -135,7 +142,7 @@ test "server leaves an active socket alone and rejects non-socket paths" {
         std.sys.Fs.create_dir_mode(paths.runtime_dir, 0o700u32)?
         let live = std.sys.Unix.listen(paths.socket_path, 1)?
         defer std.sys.Net.close_quiet(move live)
-        assert attempt_start(paths) == .Some(procheiro_core.ServerError.SocketInUse)
+        assert attempt_bind(paths) == .Some(procheiro_core.ServerError.SocketInUse)
         let probe = std.sys.Unix.connect(paths.socket_path)?
         std.sys.Net.close_quiet(move probe)
 
@@ -144,7 +151,7 @@ test "server leaves an active socket alone and rejects non-socket paths" {
         let paths2 = temp_paths(td2)
         std.sys.Fs.create_dir_mode(paths2.runtime_dir, 0o700u32)?
         std.sys.write_text(paths2.socket_path, "not a socket")?
-        assert attempt_start(paths2) == .Some(procheiro_core.ServerError.SocketPathUnsafe)
+        assert attempt_bind(paths2) == .Some(procheiro_core.ServerError.SocketPathUnsafe)
         assert std.sys.Fs.exists(paths2.socket_path)?
     }
 }
@@ -154,7 +161,7 @@ test "peer verification uses real Unix peer credentials" {
         let (client, server) = std.sys.Unix.pair()?
         defer std.sys.Net.close_quiet(move client)
         defer std.sys.Net.close_quiet(move server)
-        let uid: u32 = std.os.current_euid() ?? 0u32
+        let uid: u32 = require_uid()?
         assert procheiro_core.peer_uid(server)? == uid
         assert procheiro_core.verify_peer(server, uid)? == uid
         let wrong: u32 = if uid == 0u32 { 1u32 } else { uid - 1u32 }
@@ -174,8 +181,8 @@ test "server rejects oversized, malformed, and wrong-version frames without leak
         defer std.r#test.TempDir.close_quiet(move td)
         let paths = temp_paths(td)
         let options = procheiro_core.ServerOptions { backlog: 4i32, max_frame_bytes: 64u64 }
-        let server = procheiro_core.Server.start_with(paths, options)?
-        defer procheiro_core.Server.close(move server)
+        let server = procheiro_core.Server.bind_with(paths, options)?
+        defer procheiro_core.Server.shutdown(move server)
         let client = procheiro_core.connect(paths.socket_path)?
         defer std.sys.Net.close_quiet(move client)
         let subscribers_1 = procheiro_core.Subscribers.new()
@@ -259,8 +266,8 @@ test "server delivers subscribed events over a real socket" {
         let td = std.r#test.TempDir.with_prefix("prochsub")?
         defer std.r#test.TempDir.close_quiet(move td)
         let paths = temp_paths(td)
-        let server = procheiro_core.Server.start(paths)?
-        defer procheiro_core.Server.close(move server)
+        let server = procheiro_core.Server.bind(paths)?
+        defer procheiro_core.Server.shutdown(move server)
         let subscribers = procheiro_core.Subscribers.new()
         let client1 = procheiro_core.connect(paths.socket_path)?
         defer std.sys.Net.close_quiet(move client1)
@@ -310,8 +317,8 @@ test "server repairs a pre-existing runtime directory to owner-only mode" {
         defer std.r#test.TempDir.close_quiet(move td)
         let paths = temp_paths(td)
         std.sys.Fs.create_dir_mode(paths.runtime_dir, 0o755u32)?
-        let server = procheiro_core.Server.start(paths)?
-        defer procheiro_core.Server.close(move server)
+        let server = procheiro_core.Server.bind(paths)?
+        defer procheiro_core.Server.shutdown(move server)
         assert mode_of(paths.runtime_dir)? == 0o700u16
         assert mode_of(paths.socket_path)? == 0o600u16
     }
@@ -322,8 +329,8 @@ test "closing a subscribed connection unsubscribes it and later broadcasts skip 
         let td = std.r#test.TempDir.with_prefix("prochunsub")?
         defer std.r#test.TempDir.close_quiet(move td)
         let paths = temp_paths(td)
-        let server = procheiro_core.Server.start(paths)?
-        defer procheiro_core.Server.close(move server)
+        let server = procheiro_core.Server.bind(paths)?
+        defer procheiro_core.Server.shutdown(move server)
         let subscribers = procheiro_core.Subscribers.new()
         let client1 = procheiro_core.connect(paths.socket_path)?
         defer std.sys.Net.close_quiet(move client1)

@@ -1,10 +1,11 @@
 /// Request routing and subscriber event delivery for the daemon IPC server.
 namespace procheiro_core
 
-/// Whether the connection remains open after a routed reply.
+/// What happens to the connection after a routed reply.
 @derive(Copy, std.Eq, std.Show)
 pub enum RouteDisposition {
     KeepOpen,
+    Subscribe,
     Close,
 }
 
@@ -12,7 +13,6 @@ pub enum RouteDisposition {
 @derive(std.Eq, std.Show)
 pub struct RouteOutcome {
     pub response: procheiro_core.Response,
-    pub subscribe: bool,
     pub disposition: RouteDisposition,
 }
 
@@ -61,7 +61,6 @@ priv fn route_reply(move reply: Option<procheiro_core.Response>, id: u64) -> Rou
     }
     RouteOutcome {
         response: bounded_response(move response, id),
-        subscribe: false,
         disposition: RouteDisposition.KeepOpen,
     }
 }
@@ -72,7 +71,6 @@ pub fn route_request(move request: procheiro_core.Request) -> RouteOutcome needs
     if request.version != procheiro_core.PROTOCOL_VERSION {
         return RouteOutcome {
             response: version_error_response(id, procheiro_core.PROTOCOL_VERSION, request.version),
-            subscribe: false,
             disposition: RouteDisposition.Close,
         }
     }
@@ -92,8 +90,7 @@ pub fn route_request(move request: procheiro_core.Request) -> RouteOutcome needs
                 id,
                 procheiro_core.ResultBody.Subscribe(procheiro_core.SubscribeResult { subscribed: true }),
             ),
-            subscribe: true,
-            disposition: RouteDisposition.KeepOpen,
+            disposition: RouteDisposition.Subscribe,
         },
     }
 }
@@ -156,7 +153,7 @@ pub fn Subscribers.broadcast(mut s: Subscribers, event: procheiro_core.Event) ->
     let encoded: Option<str> = encode_event_for_send(event)
     let .Some(line) = encoded else {
         return BroadcastReport { delivered: 0u64, dropped: 0u64 }
-    };
+    }
     let bytes: Vec<u8> = std.bytes.of_str(line)
     let delivered: u64 = 0u64
     let dropped: u64 = 0u64

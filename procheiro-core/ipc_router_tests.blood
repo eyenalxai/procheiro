@@ -40,7 +40,6 @@ priv layer BasicRouter: procheiro_core.Router {
 test "router dispatches requests to overridden command handlers" {
     provide { BasicRouter } {
         let status_out = procheiro_core.route_request(procheiro_core.Request.new(7u64, procheiro_core.Command.Status))
-        assert !status_out.subscribe
         assert status_out.disposition == procheiro_core.RouteDisposition.KeepOpen
         assert status_out.response.version == procheiro_core.PROTOCOL_VERSION
         assert status_out.response.id == 7u64
@@ -51,7 +50,6 @@ test "router dispatches requests to overridden command handlers" {
             8u64,
             procheiro_core.Command.Search { query: "needle", limit: 3u64 },
         ))
-        assert !search_out.subscribe
         assert search_out.response.id == 8u64
         assert search_out.response.result is .Some(procheiro_core.ResultBody.Search(results))
             && results.regex_error is .Some(text)
@@ -62,7 +60,6 @@ test "router dispatches requests to overridden command handlers" {
 test "router reports unknown commands and bounded handler errors" {
     provide { BasicRouter } {
         let unknown = procheiro_core.route_request(procheiro_core.Request.new(9u64, procheiro_core.Command.Pause))
-        assert !unknown.subscribe
         assert unknown.disposition == procheiro_core.RouteDisposition.KeepOpen
         assert unknown.response.id == 9u64
         assert unknown.response.result is .None
@@ -85,7 +82,6 @@ test "router rejects unsupported request versions and builds subscribe results" 
             id: 88u64,
             command: procheiro_core.Command.Status,
         })
-        assert !old.subscribe
         assert old.disposition == procheiro_core.RouteDisposition.Close
         assert old.response.id == 88u64
         assert old.response.result is .None
@@ -93,8 +89,7 @@ test "router rejects unsupported request versions and builds subscribe results" 
         assert old.response.error is .Some(error) && error.message.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES
 
         let subscribed = procheiro_core.route_request(procheiro_core.Request.new(11u64, procheiro_core.Command.Subscribe))
-        assert subscribed.subscribe
-        assert subscribed.disposition == procheiro_core.RouteDisposition.KeepOpen
+        assert subscribed.disposition == procheiro_core.RouteDisposition.Subscribe
         assert subscribed.response.id == 11u64
         assert subscribed.response.error is .None
         assert subscribed.response.result is .Some(procheiro_core.ResultBody.Subscribe(result)) && result.subscribed
@@ -102,7 +97,7 @@ test "router rejects unsupported request versions and builds subscribe results" 
 }
 
 priv service TestBackend {
-    fn label() -> str;
+    fn label() -> str
 }
 
 priv layer TestBackend.Fixed: TestBackend {
@@ -112,7 +107,7 @@ priv layer TestBackend.Fixed: TestBackend {
 }
 
 priv service RouterProbe {
-    fn calls() -> u64;
+    fn calls() -> u64
 }
 
 priv layer CountingRouter: procheiro_core.Router, RouterProbe needs { TestBackend } {

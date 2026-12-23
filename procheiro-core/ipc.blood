@@ -10,9 +10,11 @@
 ///
 /// In the root entry, wire the router and permission layer alongside host services:
 /// `provide { std.sys.Host, std.mem.Arena, procheiro_core.FilePermissions.Live, DaemonRouter }`.
+/// Bind the server with `Server.bind(paths)` (or `bind_with` / `bind_default`) and release it
+/// with `Server.shutdown(move server)`.
 /// Drive a connection with `Connection.process_request(mut subscribers)` (it needs the ambient
-/// `Router`), close it with `Connection.close(move connection, mut subscribers)` so its
-/// subscription is removed before the descriptor closes, and publish changes with
+/// `Router`), close it with `Connection.close(move conn, mut subscribers)` so its subscription
+/// is removed before the descriptor closes, and publish changes with
 /// `Subscribers.broadcast(event)`.
 namespace procheiro_core
 
@@ -49,34 +51,36 @@ priv fn frame_error_response(id: u64, error: procheiro_core.FrameError) -> proch
     }
 }
 
-priv fn encode_response_for_send(response: procheiro_core.Response) -> Option<str> {
+priv fn encode_frame_or_absent<T: std.Json>(value: T) -> Option<str> {
     try {
-        .Some(procheiro_core.encode_response_frame(response)?)
+        .Some(procheiro_core.encode_frame<T>(value)?)
     } catch {
         procheiro_core.FrameError.Empty
         | procheiro_core.FrameError.MissingNewline
         | procheiro_core.FrameError.EmbeddedNewline
-        | procheiro_core.FrameError.MalformedJson
-        | procheiro_core.FrameError.InvalidResponse
         | procheiro_core.FrameError.TooLarge { .. }
+        | procheiro_core.FrameError.MalformedJson
         | procheiro_core.FrameError.UnsupportedVersion { .. }
+        | procheiro_core.FrameError.InvalidResponse
         | procheiro_core.FrameError.ErrorMessageTooLong { .. } => .None,
     }
 }
 
-priv fn encode_event_for_send(event: procheiro_core.Event) -> Option<str> {
-    try {
-        .Some(procheiro_core.encode_event_frame(event)?)
+priv fn encode_response_for_send(response: procheiro_core.Response) -> Option<str> {
+    let validated: std.Result<(), procheiro_core.FrameError> = try {
+        procheiro_core.Response.validate(response)?
+        .Ok(())
     } catch {
-        procheiro_core.FrameError.Empty
-        | procheiro_core.FrameError.MissingNewline
-        | procheiro_core.FrameError.EmbeddedNewline
-        | procheiro_core.FrameError.MalformedJson
-        | procheiro_core.FrameError.InvalidResponse
-        | procheiro_core.FrameError.TooLarge { .. }
-        | procheiro_core.FrameError.UnsupportedVersion { .. }
-        | procheiro_core.FrameError.ErrorMessageTooLong { .. } => .None,
+        error => .Err(error),
     }
+    if validated is .Err(_) {
+        return .None
+    }
+    encode_frame_or_absent<procheiro_core.Response>(response)
+}
+
+priv fn encode_event_for_send(event: procheiro_core.Event) -> Option<str> {
+    encode_frame_or_absent<procheiro_core.Event>(event)
 }
 
 priv fn send_bytes_raw(raw_fd: i32, bytes: [u8]) -> bool needs { std.sys.Net } {
@@ -90,3 +94,9 @@ priv fn send_bytes_raw(raw_fd: i32, bytes: [u8]) -> bool needs { std.sys.Net } {
     let _ = std.os.into_raw(move owned)
     sent
 }
+
+priv fn send_frame_text(raw_fd: i32, frame: str) -> bool needs { std.sys.Net } {
+    let bytes: Vec<u8> = std.bytes.of_str(frame)
+    send_bytes_raw(raw_fd, bytes.view_of())
+}
+
