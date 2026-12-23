@@ -1,0 +1,140 @@
+/// Shared-transport picker client over one persistent Unix stream socket, matching
+/// responses by request id and collecting `Changed` frames from subscribed servers.
+namespace procheiro_picker
+
+priv enum FrameKind {
+    Response(procheiro_core.Response)
+    Event(procheiro_core.Event)
+}
+
+priv fn decode_any(frame: [u8]) -> Result<FrameKind, procheiro_core.FrameError> {
+    let response_result: Result<procheiro_core.Response, procheiro_core.FrameError> = try {
+        .Ok(procheiro_core.decode_response_frame(frame)?)
+    } catch {
+        e => .Err(e)
+    }
+    match response_result {
+        .Ok(response) => .Ok(FrameKind.Response(move response)),
+        .Err(first) => {
+            let event_result: Result<procheiro_core.Event, procheiro_core.FrameError> = try {
+                .Ok(procheiro_core.decode_event_frame(frame)?)
+            } catch {
+                e => .Err(e)
+            }
+            match event_result {
+                .Ok(event) => .Ok(FrameKind.Event(event)),
+                .Err(_) => .Err(first),
+            }
+        }
+    }
+}
+
+pub struct Client {
+    priv fd: Option<std.os.Fd>
+    priv reader: procheiro_core.FrameReader
+    priv next_id: u64
+    priv events: Vec<procheiro_core.Event>
+}
+
+pub fn Client.disconnected() -> Client {
+    Client {
+        fd: .None
+        reader: procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
+        next_id: 1u64
+        events: Vec.new<procheiro_core.Event>()
+    }
+}
+
+pub fn Client.open(path: str) -> Result<Client, procheiro_core.TransportError> needs { std.sys.Unix, std.sys.Net } {
+    let fd = try { procheiro_core.connect(path)? } catch { e => return .Err(e) }
+    .Ok(Client {
+        fd: .Some(fd)
+        reader: procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
+        next_id: 1u64
+        events: Vec.new<procheiro_core.Event>()
+    })
+}
+
+pub fn Client.is_connected(c: Client) -> bool {
+    c.fd is .Some(_)
+}
+
+priv fn io_message(e: std.sys.IoError) -> str {
+    procheiro_core.bound_message(std.text.show(e), 128u64)
+}
+
+priv fn Client.take_events(mut c: Client) -> Vec<procheiro_core.Event> {
+    let out = move c.events
+    c.events = Vec.new<procheiro_core.Event>()
+    out
+}
+
+priv fn Client.read_frame(mut c: Client) -> Result<std.bytes.Bytes, procheiro_core.TransportError> needs { std.sys.Net } {
+    let .Some(fd) = c.fd else { return .Err(procheiro_core.TransportError.Closed) }
+    try {
+        .Ok(c.reader.read_frame(fd)?)
+    } catch {
+        e => .Err(e)
+    }
+}
+
+pub fn Client.call(mut c: Client, move command: procheiro_core.Command) -> Result<procheiro_core.Response, procheiro_core.TransportError> needs { std.sys.Net } {
+    let .Some(fd) = c.fd else { return .Err(procheiro_core.TransportError.Closed) }
+    let id = c.next_id
+    c.next_id += 1u64
+    let request = procheiro_core.Request.new(id, move command)
+    try { procheiro_core.send_request(fd, request)? } catch { e => return .Err(e) }
+    loop {
+        let bytes = match Client.read_frame(mut c) {
+            .Ok(v) => v,
+            .Err(e) => return .Err(e),
+        }
+        match decode_any(bytes.view_of()) {
+            .Ok(kind) => match kind {
+                FrameKind.Response(response) => {
+                    if response.id != id {
+                        return .Err(procheiro_core.TransportError.Protocol { message: "unexpected response id" })
+                    }
+                    return .Ok(response)
+                }
+                FrameKind.Event(event) => c.events.push(move event),
+            },
+            .Err(error) => return .Err(procheiro_core.TransportError.Frame { error }),
+        }
+    }
+}
+
+pub fn Client.poll_events(mut c: Client) -> Result<Vec<procheiro_core.Event>, procheiro_core.TransportError> needs { std.sys.Net } {
+    let out = Client.take_events(mut c)
+    let .Some(fd) = c.fd else { return .Ok(out) }
+    loop {
+        let has_buffered = procheiro_core.FrameReader.has_buffered_frame(c.reader)
+        let readable: u64 = try {
+            std.sys.Net.readable(fd)?
+        } catch {
+            e => return .Err(procheiro_core.TransportError.Io { message: io_message(e) })
+        }
+        if !has_buffered && readable == 0u64 { break }
+        let frame = match Client.read_frame(mut c) {
+            .Ok(bytes) => bytes,
+            .Err(e) => return .Err(e),
+        }
+        match decode_any(frame.view_of()) {
+            .Ok(kind) => match kind {
+                FrameKind.Event(event) => out.push(move event),
+                FrameKind.Response(_) => {
+                    return .Err(procheiro_core.TransportError.Protocol { message: "unexpected response frame" })
+                }
+            },
+            .Err(error) => return .Err(procheiro_core.TransportError.Frame { error }),
+        }
+    }
+    .Ok(out)
+}
+
+pub fn Client.close(move c: Client) needs { std.sys.Net } {
+    match move c.fd {
+        .Some(fd) => std.sys.Net.close_quiet(move fd),
+        .None => (),
+    }
+}

@@ -21,12 +21,36 @@ pub enum FrameError {
     ErrorMessageTooLong { limit: u64 },
 }
 
+/// Case-folding mode for search commands. Mirrors the picker's case-cycle control.
+@derive(std.Json, Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum SearchCaseMode {
+    Smart,
+    Sensitive,
+    Insensitive,
+}
+
+/// Pattern-matching mode for search commands. Named separately from PROCH-17's
+/// `SearchMode` to avoid colliding when search policy lands in core. Defaults to
+/// fuzzy so frames predating these options keep their old behavior.
+@derive(std.Json, Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum SearchPatternMode {
+    Fuzzy,
+    Regex,
+}
+
 /// A request command.
 @derive(std.Json, std.Eq, std.Show)
 @std.Json(rename_all: "snake_case")
 pub enum Command {
     Status,
-    Search { query: str, limit: u64 = 50 },
+    Search {
+        query: str,
+        limit: u64 = 50,
+        pattern_mode: SearchPatternMode = SearchPatternMode.Fuzzy,
+        case_mode: SearchCaseMode = SearchCaseMode.Smart,
+    },
     Preview { id: u64 },
     Copy { id: u64 },
     Pin { id: u64, pinned: bool },

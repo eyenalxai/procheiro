@@ -70,6 +70,32 @@ test "frame reader keeps pipelined leftover bytes for the next frame" {
     }
 }
 
+test "frame reader reports a buffered pipelined frame" {
+    provide { std.sys.Host } {
+        let (client, server) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move client)
+        defer std.sys.Net.close_quiet(move server)
+
+        let response = status_response(5u64)
+        let event = procheiro_core.Event.new(procheiro_core.EventBody.Changed { revision: 3u64 })
+        let response_line = procheiro_core.encode_response_frame(response)?
+        let event_line = procheiro_core.encode_event_frame(event)?
+        let combined = std.bytes.Bytes.with_capacity(response_line.len() + event_line.len())
+        combined.push_str(response_line)
+        combined.push_str(event_line)
+        std.sys.Net.send(server, combined.view_of())?
+
+        let reader = procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
+        assert !procheiro_core.FrameReader.has_buffered_frame(reader)
+        let got = procheiro_core.read_response(client, mut reader)?
+        assert got == response
+        assert procheiro_core.FrameReader.has_buffered_frame(reader)
+        let got_event = procheiro_core.read_event(client, mut reader)?
+        assert got_event == event
+        assert !procheiro_core.FrameReader.has_buffered_frame(reader)
+    }
+}
+
 test "call sends one request and reads its response" {
     provide { std.sys.Host } {
         let (client, server) = std.sys.Unix.pair()?
