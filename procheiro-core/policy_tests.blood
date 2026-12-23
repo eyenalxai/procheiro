@@ -1,6 +1,6 @@
 namespace procheiro_core_tests
 
-priv fn cfg_default() -> procheiro_core.Config {
+priv fn config_default() -> procheiro_core.Config {
     procheiro_core.Config.defaults()
 }
 
@@ -61,17 +61,25 @@ priv fn utf16le_bytes(s: str) -> Vec<u8> {
 }
 
 test "MIME preference chooses images, URI lists, and UTF-8 text aliases in order" {
-    let c: procheiro_core.Config = cfg_default()
-    assert procheiro_core.mime_rank("image/png") == .Some(0u64)
-    assert procheiro_core.mime_rank("image/jpeg") == .Some(2u64)
-    assert procheiro_core.mime_rank("image/jpg") == .Some(2u64)
-    assert procheiro_core.mime_rank("text/uri-list") == .Some(7u64)
-    assert procheiro_core.mime_rank("text/x-moz-url") == .Some(8u64)
-    assert procheiro_core.mime_rank("TEXT") == .Some(12u64)
-    assert procheiro_core.mime_rank("STRING") == .Some(13u64)
+    let c: procheiro_core.Config = config_default()
+    let png_rank = procheiro_core.mime_rank("image/png") ?? std.u64.MAX
+    let jpeg_rank = procheiro_core.mime_rank("image/jpeg") ?? std.u64.MAX
+    let jpg_rank = procheiro_core.mime_rank("image/jpg") ?? std.u64.MAX
+    let uri_rank = procheiro_core.mime_rank("text/uri-list") ?? std.u64.MAX
+    let moz_rank = procheiro_core.mime_rank("text/x-moz-url") ?? std.u64.MAX
+    let text_rank = procheiro_core.mime_rank("TEXT") ?? std.u64.MAX
+    let string_rank = procheiro_core.mime_rank("STRING") ?? std.u64.MAX
+    assert png_rank < jpeg_rank
+    assert jpeg_rank < jpg_rank
+    assert jpeg_rank < uri_rank && uri_rank < moz_rank && moz_rank < text_rank && text_rank < string_rank
+    assert procheiro_core.mime_rank("image/x-portable-pixmap") is .Some(_)
+    assert procheiro_core.mime_rank("image/x-portable-anymap") is .None
     assert procheiro_core.mime_rank("text/html") is .None
     assert procheiro_core.mime_rank("text/rtf") is .None
     assert procheiro_core.mime_rank("application/x-kde-cutselection") is .None
+    let images = procheiro_core.raster_image_mimes()
+    assert images.contains("image/png")
+    assert !images.contains("image/x-portable-anymap")
     assert !procheiro_core.is_allowlisted_mime("text/html")
 
     assert procheiro_core.choose_mime(["text/plain", "UTF8_STRING"]) == .Some("UTF8_STRING")
@@ -89,7 +97,7 @@ test "MIME preference chooses images, URI lists, and UTF-8 text aliases in order
 }
 
 test "sensitive offers fail closed before content is read" {
-    let c: procheiro_core.Config = cfg_default()
+    let c: procheiro_core.Config = config_default()
     assert procheiro_core.is_sensitive_mime("x-kde-passwordManagerHint")
     assert procheiro_core.is_sensitive_mime("X-KDE-PasswordManagerHint")
     assert procheiro_core.is_sensitive_mime("x-kde-passwordManagerHint;foo=1")
@@ -106,10 +114,12 @@ test "sensitive offers fail closed before content is read" {
 }
 
 test "text aliases preserve raw bytes while preview and search text normalize line endings" {
-    let c: procheiro_core.Config = cfg_default()
+    let c: procheiro_core.Config = config_default()
     let raw_text: str = "Hello\r\n\tWORLD  again\r\n"
     let raw: Vec<u8> = std.bytes.of_str(raw_text)
-    for alias in procheiro_core.TEXT_MIME_ALIASES {
+    let aliases = procheiro_core.text_mime_aliases()
+    assert aliases.len() == 5u64
+    for alias in aliases {
         let draft = build_bytes(alias, raw.view_of(), c)?
         assert draft.kind == procheiro_core.EntryKind.Text
         assert draft.mime == "text/plain"
@@ -143,14 +153,14 @@ test "excerpt normalization flattens and caps at a UTF-8 boundary" {
     assert cut.len() <= 5u64
     assert cut == "éé"
 
-    let c: procheiro_core.Config = cfg_default()
+    let c: procheiro_core.Config = config_default()
     c.search_excerpt_bytes = 8u64
     let long: Vec<u8> = std.bytes.of_str("abcdefghijklmnopqrstuvwxyz")
     let draft = build_bytes("text/plain", long.view_of(), c)?
     assert draft.search_text == "abcdefgh"
     assert draft.preview == "abcdefgh"
 
-    let c2: procheiro_core.Config = cfg_default()
+    let c2: procheiro_core.Config = config_default()
     let big: Vec<u8> = Vec.new<u8>()
     for _ in 0..20_000u64 {
         big.push_byte('a')
@@ -160,7 +170,7 @@ test "excerpt normalization flattens and caps at a UTF-8 boundary" {
 }
 
 test "URL-only text canonicalizes with query order preserved and fragment-stripped dedup key" {
-    let c: procheiro_core.Config = cfg_default()
+    let c: procheiro_core.Config = config_default()
     let raw_text: str = "  HTTPS://Example.COM:443/a/./b?b=2&a=1#Frag  "
     let raw: Vec<u8> = std.bytes.of_str(raw_text)
     let draft = build_bytes("text/plain", raw.view_of(), c)?
@@ -170,9 +180,12 @@ test "URL-only text canonicalizes with query order preserved and fragment-stripp
     let info = draft.url ?? procheiro_core.UrlInfo { canonical: "", dedup_key: "", display: "" }
     assert info.canonical == "https://example.com/a/b?b=2&a=1#Frag"
     assert info.dedup_key == "https://example.com/a/b?b=2&a=1"
-    assert info.display == "example.com/a/b?b=2&a=1"
+    assert info.display == "example.com/a/b"
     assert info.title is .None
-    assert draft.preview == "example.com/a/b?b=2&a=1"
+    assert draft.preview == "example.com/a/b"
+    assert draft.search_text == "example.com/a/b"
+    assert !draft.search_text.contains("b=2")
+    assert !draft.search_text.contains("Frag")
     assert draft.fingerprint == procheiro_core.dedup_fingerprint(std.bytes.of_str(info.dedup_key).view_of())
 
     let other_raw: Vec<u8> = std.bytes.of_str("https://example.com/a/b?b=2&a=1#Other")
@@ -199,7 +212,7 @@ test "URL-only text canonicalizes with query order preserved and fragment-stripp
 }
 
 test "URI lists classify URLs and file lists and preserve raw payload bytes" {
-    let c: procheiro_core.Config = cfg_default()
+    let c: procheiro_core.Config = config_default()
     let url_raw: Vec<u8> = std.bytes.of_str("# comment\r\nhttps://Example.com/x?b=2&a=1\r\n")
     let url_draft = build_bytes("text/uri-list", url_raw.view_of(), c)?
     assert url_draft.kind == procheiro_core.EntryKind.Url
@@ -208,7 +221,9 @@ test "URI lists classify URLs and file lists and preserve raw payload bytes" {
     let info = url_draft.url ?? procheiro_core.UrlInfo { canonical: "", dedup_key: "", display: "" }
     assert info.canonical == "https://example.com/x?b=2&a=1"
     assert info.dedup_key == "https://example.com/x?b=2&a=1"
-    assert info.display == "example.com/x?b=2&a=1"
+    assert info.display == "example.com/x"
+    assert url_draft.preview == "example.com/x"
+    assert !url_draft.search_text.contains("b=2")
 
     let files_raw: Vec<u8> = std.bytes.of_str("file:///tmp/hello%20world.txt\r\nfile:///tmp/other.txt\r\n")
     let files_draft = build_bytes("text/uri-list", files_raw.view_of(), c)?
@@ -219,6 +234,19 @@ test "URI lists classify URLs and file lists and preserve raw payload bytes" {
     assert files_draft.search_text == "/tmp/hello world.txt /tmp/other.txt"
     assert files_draft.url is .None
     assert files_draft.fingerprint == procheiro_core.dedup_fingerprint(files_raw.view_of())
+
+    let sensitive_raw: Vec<u8> = std.bytes.of_str(
+        "file:///tmp/secret.txt?token=abc#frag\r\nfile://files.example/share?x=1#f\r\n",
+    )
+    let sensitive_draft = build_bytes("text/uri-list", sensitive_raw.view_of(), c)?
+    assert sensitive_draft.kind == procheiro_core.EntryKind.File
+    assert sensitive_draft.preview == "/tmp/secret.txt /share"
+    assert sensitive_draft.search_text == "/tmp/secret.txt /share"
+    assert !sensitive_draft.preview.contains("token")
+    assert !sensitive_draft.search_text.contains("token")
+    assert !sensitive_draft.search_text.contains("abc")
+    assert !sensitive_draft.search_text.contains("x=1")
+    assert !sensitive_draft.search_text.contains("frag")
 
     let multi_raw: Vec<u8> = std.bytes.of_str("https://a.example/1\nhttps://b.example/2\n")
     let multi_draft = build_bytes("text/uri-list", multi_raw.view_of(), c)?
@@ -232,7 +260,7 @@ test "URI lists classify URLs and file lists and preserve raw payload bytes" {
 }
 
 test "text/x-moz-url parses UTF-16LE URL and title pairs" {
-    let c: procheiro_core.Config = cfg_default()
+    let c: procheiro_core.Config = config_default()
     let raw: Vec<u8> = utf16le_bytes("https://Example.com/a?x=1&y=2\nExample Title")
     let draft = build_bytes("text/x-moz-url", raw.view_of(), c)?
     assert draft.kind == procheiro_core.EntryKind.Url
@@ -241,19 +269,93 @@ test "text/x-moz-url parses UTF-16LE URL and title pairs" {
     let info = draft.url ?? procheiro_core.UrlInfo { canonical: "", dedup_key: "", display: "" }
     assert info.canonical == "https://example.com/a?x=1&y=2"
     assert info.dedup_key == "https://example.com/a?x=1&y=2"
+    assert info.display == "example.com/a"
     assert info.title == .Some("Example Title")
+    assert draft.preview == "example.com/a"
     assert draft.search_text.contains("Example Title")
+    assert draft.search_text.contains("example.com/a")
+    assert !draft.search_text.contains("x=1")
 
     let utf8_raw: Vec<u8> = std.bytes.of_str("https://example.com/path#frag\nTitle")
     let utf8_draft = build_bytes("text/x-moz-url", utf8_raw.view_of(), c)?
     let utf8_info = utf8_draft.url ?? procheiro_core.UrlInfo { canonical: "", dedup_key: "", display: "" }
     assert utf8_info.canonical == "https://example.com/path#frag"
     assert utf8_info.dedup_key == "https://example.com/path"
+    assert utf8_info.display == "example.com/path"
     assert utf8_info.title == .Some("Title")
+    assert !utf8_draft.search_text.contains("frag")
+}
+
+test "text/x-moz-url parses multi-pair URL and title lists" {
+    let c: procheiro_core.Config = config_default()
+    let raw_text: str = "https://Example.com/a?token=secret\nFirst Title\nhttps://second.example/path?q=hidden#frag\nSecond Title\n"
+    let raw: Vec<u8> = std.bytes.of_str(raw_text)
+    let draft = build_bytes("text/x-moz-url", raw.view_of(), c)?
+    assert draft.kind == procheiro_core.EntryKind.Url
+    assert draft.mime == "text/x-moz-url"
+    assert draft.payload == raw
+    let info = draft.url ?? procheiro_core.UrlInfo { canonical: "", dedup_key: "", display: "" }
+    assert info.canonical == "https://example.com/a?token=secret\nhttps://second.example/path?q=hidden#frag"
+    assert info.dedup_key == "https://example.com/a?token=secret\nhttps://second.example/path?q=hidden"
+    assert info.display == "example.com/a | second.example/path"
+    assert info.title == .Some("First Title | Second Title")
+    assert draft.preview == "example.com/a | second.example/path"
+    assert draft.search_text.contains("First Title")
+    assert draft.search_text.contains("Second Title")
+    assert draft.search_text.contains("example.com/a")
+    assert draft.search_text.contains("second.example/path")
+    assert !draft.search_text.contains("token")
+    assert !draft.search_text.contains("secret")
+    assert !draft.search_text.contains("hidden")
+    assert !draft.search_text.contains("frag")
+    assert draft.fingerprint == procheiro_core.dedup_fingerprint(std.bytes.of_str(info.dedup_key).view_of())
+
+    let le_raw: Vec<u8> = utf16le_bytes("https://example.com/one?x=1\nOne\nhttps://example.com/two#f\nTwo")
+    let le_draft = build_bytes("text/x-moz-url", le_raw.view_of(), c)?
+    assert le_draft.kind == procheiro_core.EntryKind.Url
+    let le_info = le_draft.url ?? procheiro_core.UrlInfo { canonical: "", dedup_key: "", display: "" }
+    assert le_info.canonical == "https://example.com/one?x=1\nhttps://example.com/two#f"
+    assert le_info.dedup_key == "https://example.com/one?x=1\nhttps://example.com/two"
+    assert le_info.display == "example.com/one | example.com/two"
+    assert le_info.title == .Some("One | Two")
+
+    let mixed_raw: Vec<u8> = std.bytes.of_str("https://example.com/a\nTitle\nnot a url\nBad Title\n")
+    let mixed = build_bytes("text/x-moz-url", mixed_raw.view_of(), c)?
+    assert mixed.kind == procheiro_core.EntryKind.Text
+    assert mixed.mime == "text/x-moz-url"
+}
+
+test "URL display and preview redact userinfo, query, and fragment" {
+    let c: procheiro_core.Config = config_default()
+    let raw_text: str = "https://alice:s3cret@Example.com:8443/private/path?token=abc&b=2#frag"
+    let raw: Vec<u8> = std.bytes.of_str(raw_text)
+    let draft = build_bytes("text/plain", raw.view_of(), c)?
+    assert draft.kind == procheiro_core.EntryKind.Url
+    assert draft.payload == raw
+    let info = draft.url ?? procheiro_core.UrlInfo { canonical: "", dedup_key: "", display: "" }
+    assert info.canonical == "https://alice:s3cret@example.com:8443/private/path?token=abc&b=2#frag"
+    assert info.dedup_key == "https://alice:s3cret@example.com:8443/private/path?token=abc&b=2"
+    assert info.display == "example.com:8443/private/path"
+    assert draft.preview == "example.com:8443/private/path"
+    assert draft.search_text == "example.com:8443/private/path"
+    assert !draft.preview.contains("alice")
+    assert !draft.preview.contains("s3cret")
+    assert !draft.preview.contains("token")
+    assert !draft.search_text.contains("alice")
+    assert !draft.search_text.contains("s3cret")
+    assert !draft.search_text.contains("token")
+    assert !draft.search_text.contains("abc")
+    assert !draft.search_text.contains("frag")
+
+    assert procheiro_core.url_display("https://user:pass@example.com:8443/p?q=1#f") == "example.com:8443/p"
+    assert procheiro_core.url_display("https://example.com/search?q=secret") == "example.com/search"
+    assert procheiro_core.url_display("file:///home/user/secret?token=x#frag") == "/home/user/secret"
+    assert procheiro_core.url_display("file://alice:pw@files.example/share?token=x#f") == "files.example/share"
+    assert procheiro_core.strip_url_fragment("https://example.com/a?b=2&a=1#frag") == "https://example.com/a?b=2&a=1"
 }
 
 test "image sniffing overrides mislabeled MIME and builds metadata and a PNG thumbnail" {
-    let c: procheiro_core.Config = cfg_default()
+    let c: procheiro_core.Config = config_default()
     let ppm: Vec<u8> = ppm_2x2()
     let draft = build_bytes("image/png", ppm.view_of(), c)?
     assert draft.kind == procheiro_core.EntryKind.Image
@@ -279,7 +381,7 @@ test "image sniffing overrides mislabeled MIME and builds metadata and a PNG thu
     let th = image.inspect(thumb.view_of(), image.Caps.default())?
     assert th.w == 2u32 && th.h == 2u32
 
-    let c_small: procheiro_core.Config = cfg_default()
+    let c_small: procheiro_core.Config = config_default()
     c_small.bounds.thumbnail_max_px = 2u64
     let png: Vec<u8> = png_4x2()
     let png_draft = build_bytes("image/png", png.view_of(), c_small)?
@@ -309,29 +411,29 @@ test "image sniffing overrides mislabeled MIME and builds metadata and a PNG thu
 }
 
 test "byte and decoded-pixel caps come from config bounds" {
-    let c: procheiro_core.Config = cfg_default()
+    let c: procheiro_core.Config = config_default()
     c.bounds.max_text_bytes = 5u64
     let six: Vec<u8> = std.bytes.of_str("hello!")
     assert build_error("text/plain", six.view_of(), c) == .Some(procheiro_core.PolicyError.TooLarge { limit: 5u64 })
 
-    let c_url: procheiro_core.Config = cfg_default()
+    let c_url: procheiro_core.Config = config_default()
     c_url.bounds.max_url_bytes = 10u64
     let url: Vec<u8> = std.bytes.of_str("https://example.com/")
     assert build_error("text/plain", url.view_of(), c_url) == .Some(procheiro_core.PolicyError.TooLarge { limit: 10u64 })
 
-    let c_img: procheiro_core.Config = cfg_default()
+    let c_img: procheiro_core.Config = config_default()
     c_img.bounds.max_image_bytes = 10u64
     let ppm: Vec<u8> = ppm_2x2()
     assert build_error("image/png", ppm.view_of(), c_img) == .Some(procheiro_core.PolicyError.TooLarge { limit: 10u64 })
 
-    let c_px: procheiro_core.Config = cfg_default()
+    let c_px: procheiro_core.Config = config_default()
     c_px.bounds.max_decoded_pixels = 3u64
     let png: Vec<u8> = png_2x2()
     assert build_error("image/png", png.view_of(), c_px) == .Some(procheiro_core.PolicyError.TooManyPixels { limit: 3u64 })
 }
 
 test "draft builder skips disallowed and failed candidates and reports rejects" {
-    let c: procheiro_core.Config = cfg_default()
+    let c: procheiro_core.Config = config_default()
     let text_bytes: Vec<u8> = std.bytes.of_str("fallback text")
     let offers: Vec<procheiro_core.MimePayload> = [
         procheiro_core.MimePayload { mime: "text/html", bytes: std.bytes.of_str("<b>x</b>") },
@@ -357,7 +459,7 @@ test "draft builder skips disallowed and failed candidates and reports rejects" 
 }
 
 test "app exclusion matches configured app ids" {
-    let c: procheiro_core.Config = cfg_default()
+    let c: procheiro_core.Config = config_default()
     c.excluded_app_ids.push("keepassxc")
     assert procheiro_core.is_app_excluded(c, .Some("keepassxc"))
     assert !procheiro_core.is_app_excluded(c, .Some("foot"))
