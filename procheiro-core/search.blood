@@ -1,0 +1,856 @@
+/// In-memory search and ranking over fixed entries: typed filters with negation, smart case,
+/// fuzzy matching (`pkg/fuzzy`), regex mode (`pkg/regex`) with budgets and inline issues,
+/// duplicate collapse, top-K ranking, and empty-query ordering. Pure and capability-free.
+namespace procheiro_core
+
+/// Maximum regex pattern byte length accepted in regex mode, including any prepended flags.
+pub const REGEX_MAX_PATTERN_BYTES: u64 = 4096u64
+
+/// Base match score for regex matches (all regex hits share it; boosts order them).
+pub const REGEX_MATCH_SCORE: i64 = 100i64
+
+/// One searchable entry plus its normalized single-line excerpt. `multiline` records whether
+/// the original entry text contained a line break (the excerpt itself is single-line).
+@derive(std.Eq, std.Show)
+pub struct SearchDoc {
+    pub entry: Entry,
+    pub search_text: str,
+    pub multiline: bool = false,
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum SearchMode {
+    Fuzzy,
+    Regex,
+}
+
+/// Search controls. Entry timestamps and `now` are Unix epoch seconds.
+/// `utc_offset_seconds` is the caller's local offset east of UTC; calendar filters use local
+/// day boundaries with Monday week starts, including `before:`/`after:` date boundaries.
+@derive(Copy)
+pub struct SearchOptions {
+    pub case_mode: fuzzy.CaseMode = .Smart,
+    pub mode: SearchMode = .Fuzzy,
+    pub limit: u64 = 50u64,
+    pub now: u64 = 0u64,
+    pub utc_offset_seconds: i64 = 0i64,
+}
+
+/// Inline query failure from regex compilation or typed-filter parsing.
+@derive(std.Eq, std.Show)
+pub enum SearchIssue {
+    Regex { message: str },
+    Filter { message: str },
+}
+
+/// Search output. `issue` is `None` on success and carries the inline query error otherwise;
+/// `entries` is empty whenever `issue` is set.
+@derive(std.Eq, std.Show)
+pub struct SearchResult {
+    pub entries: Vec<Entry>,
+    pub issue: Option<SearchIssue> = .None,
+}
+
+pub fn SearchIssue.message(issue: SearchIssue) -> str {
+    match issue {
+        .Regex { message } => message.clone(),
+        .Filter { message } => message.clone(),
+    }
+}
+
+/// Protocol mapping helper: `SearchResults.regex_error` can carry either issue message.
+pub fn SearchResult.issue_message(result: SearchResult) -> Option<str> {
+    if result.issue is .Some(issue) {
+        .Some(issue.message())
+    } else {
+        .None
+    }
+}
+
+@derive(Copy, std.Eq, std.Show)
+priv enum FlagKind {
+    Pinned,
+    Duplicate,
+    Multiline,
+}
+
+@derive(Copy, std.Eq, std.Show)
+priv enum RelativeUnit {
+    Today,
+    Week,
+    Month,
+    Year,
+}
+
+priv enum Filter {
+    Kind { priv kind: EntryKind, priv negate: bool },
+    App { priv needle: str, priv negate: bool },
+    Flag { priv flag: FlagKind, priv want: bool, priv negate: bool },
+    Relative { priv unit: RelativeUnit, priv negate: bool },
+    SinceDay { priv day: i64, priv negate: bool },
+    BeforeDay { priv day: i64, priv negate: bool },
+}
+
+priv struct ParsedQuery {
+    priv filters: Vec<Filter>,
+    priv content: str,
+    priv issue: Option<SearchIssue>,
+}
+
+priv struct FilterParse {
+    priv matched: bool,
+    priv filter: Option<Filter>,
+    priv content: Option<str>,
+    priv error: Option<str>,
+}
+
+priv struct Candidate {
+    priv doc_index: u64,
+    priv score: i64,
+    priv pinned: bool,
+    priv last_seen_at: u64,
+    priv last_used_at: u64,
+    priv use_count: u64,
+    priv seen_count: u64,
+    priv search_len: u64,
+    priv id: u64,
+}
+
+priv struct DocKey {
+    priv key: str,
+    priv doc_index: u64,
+}
+
+priv fn find_colon(s: str) -> Option<u64> {
+    for i in 0..s.len() {
+        if s.byte(i) == 58u8 {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn split_query_tokens(query: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let n: u64 = query.len()
+    let i: u64 = 0u64
+    let start: u64 = 0u64
+    let have: bool = false
+    let in_quotes: bool = false
+    while i < n {
+        let b: u8 = query.byte(i)
+        if b == 92u8 && i + 1u64 < n {
+            if !have {
+                start = i
+                have = true
+            }
+            i += 2u64
+            continue
+        }
+        if b == 34u8 {
+            if !have {
+                start = i
+                have = true
+            }
+            in_quotes = !in_quotes
+            i += 1u64
+            continue
+        }
+        if !in_quotes && std.text.is_ascii_space(b) {
+            if have {
+                out.push(query[start..i].clone())
+                have = false
+            }
+            i += 1u64
+            continue
+        }
+        if !have {
+            start = i
+            have = true
+        }
+        i += 1u64
+    }
+    if have {
+        out.push(query[start..n].clone())
+    }
+    out
+}
+
+priv fn decode_filter_value(raw: str) -> str {
+    let s: str = raw.clone()
+    if s.len() >= 2u64 && s.byte(0u64) == 34u8 && s.byte(s.len() - 1u64) == 34u8 {
+        s = s[1u64..s.len() - 1u64].clone()
+    }
+    let out: str = ""
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) == 92u8 && i + 1u64 < s.len() {
+            let next: u8 = s.byte(i + 1u64)
+            if next == 32u8 || next == 34u8 || next == 92u8 {
+                if i > start {
+                    out.push(s[start..i])
+                }
+                if next == 32u8 {
+                    out.push(" ")
+                } else if next == 34u8 {
+                    out.push("\"")
+                } else {
+                    out.push("\\")
+                }
+                i += 2u64
+                start = i
+                continue
+            }
+        }
+        i += 1u64
+    }
+    if start < s.len() {
+        out.push(s[start..s.len()])
+    }
+    out
+}
+
+priv struct KindKeyword {
+    priv keyword: str,
+    priv kind: EntryKind,
+}
+
+priv const KIND_KEYWORDS: [KindKeyword; 9] = [
+    KindKeyword { keyword: "text", kind: EntryKind.Text },
+    KindKeyword { keyword: "url", kind: EntryKind.Url },
+    KindKeyword { keyword: "link", kind: EntryKind.Url },
+    KindKeyword { keyword: "links", kind: EntryKind.Url },
+    KindKeyword { keyword: "file", kind: EntryKind.File },
+    KindKeyword { keyword: "files", kind: EntryKind.File },
+    KindKeyword { keyword: "image", kind: EntryKind.Image },
+    KindKeyword { keyword: "img", kind: EntryKind.Image },
+    KindKeyword { keyword: "images", kind: EntryKind.Image },
+]
+
+priv struct FlagKeyword {
+    priv keyword: str,
+    priv flag: FlagKind,
+    priv want: bool,
+}
+
+priv const FLAG_KEYWORDS: [FlagKeyword; 5] = [
+    FlagKeyword { keyword: "pinned", flag: FlagKind.Pinned, want: true },
+    FlagKeyword { keyword: "unpinned", flag: FlagKind.Pinned, want: false },
+    FlagKeyword { keyword: "duplicate", flag: FlagKind.Duplicate, want: true },
+    FlagKeyword { keyword: "multiline", flag: FlagKind.Multiline, want: true },
+    FlagKeyword { keyword: "singleline", flag: FlagKind.Multiline, want: false },
+]
+
+priv struct RelativeKeyword {
+    priv keyword: str,
+    priv unit: RelativeUnit,
+}
+
+priv const RELATIVE_KEYWORDS: [RelativeKeyword; 4] = [
+    RelativeKeyword { keyword: "today", unit: RelativeUnit.Today },
+    RelativeKeyword { keyword: "week", unit: RelativeUnit.Week },
+    RelativeKeyword { keyword: "month", unit: RelativeUnit.Month },
+    RelativeKeyword { keyword: "year", unit: RelativeUnit.Year },
+]
+
+priv fn parse_kind_value(value: str) -> Option<EntryKind> {
+    let v: str = std.text.ascii_lower_str(value.trim())
+    for row in KIND_KEYWORDS {
+        if row.keyword == v {
+            return .Some(row.kind)
+        }
+    }
+    .None
+}
+
+priv fn lookup_flag_keyword(value_lower: str) -> Option<(FlagKind, bool)> {
+    for row in FLAG_KEYWORDS {
+        if row.keyword == value_lower {
+            return .Some((row.flag, row.want))
+        }
+    }
+    .None
+}
+
+priv fn lookup_relative_keyword(value_lower: str) -> Option<RelativeUnit> {
+    for row in RELATIVE_KEYWORDS {
+        if row.keyword == value_lower {
+            return .Some(row.unit)
+        }
+    }
+    .None
+}
+
+priv fn parse_bool_value(value: str) -> Option<bool> {
+    let v: str = std.text.ascii_lower_str(value.trim())
+    if v == "true" || v == "1" || v == "yes" || v == "on" {
+        return .Some(true)
+    }
+    if v == "false" || v == "0" || v == "no" || v == "off" {
+        return .Some(false)
+    }
+    .None
+}
+
+priv fn parse_date_day(value: str) -> Option<i64> {
+    let s: str = value.trim()
+    if s.len() != 10u64 {
+        return .None
+    }
+    let d: std.time.Date = try {
+        std.time.parse_date(s)?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    .Some(std.time.days_from_civil(d))
+}
+
+priv fn no_filter_match() -> FilterParse {
+    FilterParse { matched: false, filter: .None, content: .None, error: .None }
+}
+
+priv fn filter_only(filter: Filter) -> FilterParse {
+    FilterParse { matched: true, filter: .Some(filter.clone()), content: .None, error: .None }
+}
+
+priv fn filter_with_content(filter: Filter, content: str) -> FilterParse {
+    FilterParse { matched: true, filter: .Some(filter.clone()), content: .Some(content.clone()), error: .None }
+}
+
+priv fn filter_parse_error(message: str) -> FilterParse {
+    FilterParse {
+        matched: true,
+        filter: .None,
+        content: .None,
+        error: .Some(cap_utf8_bytes(message, MAX_ERROR_MESSAGE_BYTES)),
+    }
+}
+
+priv fn parse_filter_body(body: str, negate: bool) -> FilterParse {
+    let c: u64 = match find_colon(body) {
+        .Some(colon) => colon,
+        .None => return no_filter_match(),
+    }
+    let key_raw: str = body[0u64..c].clone()
+    let val_raw: str = body[c + 1u64..body.len()].clone()
+    let key: str = std.text.ascii_lower_str(key_raw)
+    let val: str = decode_filter_value(val_raw)
+    let val_trim: str = val.trim()
+    let val_lower: str = std.text.ascii_lower_str(val_trim)
+
+    if key == "kind" || key == "type" {
+        if val_trim.is_empty() {
+            return filter_parse_error("kind filter needs a value")
+        }
+        if parse_kind_value(val_trim) is .Some(kind) {
+            return filter_only(Filter.Kind { kind, negate })
+        }
+        return filter_parse_error("unknown kind filter: ${val_trim}")
+    }
+    if parse_kind_value(key) is .Some(kind) {
+        let filter: Filter = Filter.Kind { kind, negate }
+        if val.is_empty() {
+            return filter_only(filter)
+        }
+        return filter_with_content(filter, val)
+    }
+    if key == "app" {
+        if val_trim.is_empty() {
+            return filter_parse_error("app filter needs a value")
+        }
+        return filter_only(Filter.App { needle: std.text.ascii_lower_str(val_trim), negate })
+    }
+    if key == "is" {
+        match lookup_flag_keyword(val_lower) {
+            .Some((flag, want)) => return filter_only(Filter.Flag { flag, want, negate }),
+            .None => return filter_parse_error("unknown is: filter: ${val_trim}"),
+        }
+    }
+    if lookup_flag_keyword(key) is .Some((flag, default_want)) {
+        let want: bool = if val_trim.is_empty() {
+            default_want
+        } else {
+            match parse_bool_value(val_lower) {
+                .Some(parsed) => parsed,
+                .None => return filter_parse_error("invalid boolean filter: ${val_trim}"),
+            }
+        }
+        return filter_only(Filter.Flag { flag, want, negate })
+    }
+    if lookup_relative_keyword(key) is .Some(unit) {
+        if !val_trim.is_empty() {
+            return filter_parse_error("${key}: takes no value")
+        }
+        return filter_only(Filter.Relative { unit, negate })
+    }
+    if key == "before" || key == "after" {
+        if val_trim.is_empty() {
+            return filter_parse_error("${key}: needs a YYYY-MM-DD date")
+        }
+        let day: i64 = match parse_date_day(val_trim) {
+            .Some(day) => day,
+            .None => return filter_parse_error("invalid date: ${val_trim}"),
+        }
+        if key == "before" {
+            return filter_only(Filter.BeforeDay { day, negate })
+        }
+        return filter_only(Filter.SinceDay { day, negate })
+    }
+    no_filter_match()
+}
+
+priv fn parse_query(query: str) -> ParsedQuery {
+    let filters: Vec<Filter> = Vec.new<Filter>()
+    let content_parts: Vec<str> = Vec.new<str>()
+    let issue: Option<SearchIssue> = .None
+    for tok in split_query_tokens(query) {
+        let parsed: FilterParse = if tok.len() > 1u64 && tok.byte(0u64) == 45u8 {
+            let without: str = tok[1u64..tok.len()].clone()
+            let probe: FilterParse = parse_filter_body(without, true)
+            if probe.matched {
+                probe
+            } else {
+                parse_filter_body(tok, false)
+            }
+        } else {
+            parse_filter_body(tok, false)
+        }
+        if !parsed.matched {
+            content_parts.push(tok.clone())
+            continue
+        }
+        if parsed.filter is .Some(filter) {
+            filters.push(filter.clone())
+        }
+        if parsed.content is .Some(suffix) {
+            content_parts.push(suffix.clone())
+        }
+        if parsed.error is .Some(message) {
+            if issue is .None {
+                issue = .Some(SearchIssue.Filter { message: message.clone() })
+            }
+        }
+    }
+    let content: str = std.text.join(content_parts, " ")
+    ParsedQuery { filters, content: content.trim().clone(), issue }
+}
+
+priv fn collapse_key(doc: SearchDoc) -> str {
+    if doc.entry.kind == EntryKind.Url {
+        if doc.entry.url is .Some(info) {
+            if !info.dedup_key.is_empty() {
+                return "u:${info.dedup_key}"
+            }
+        }
+    }
+    if !doc.entry.fingerprint.is_empty() {
+        return "f:${doc.entry.fingerprint}"
+    }
+    "i:${doc.entry.id}"
+}
+
+priv fn merge_docs(a: SearchDoc, b: SearchDoc) -> SearchDoc {
+    let take_b: bool = b.entry.last_seen_at > a.entry.last_seen_at ||
+        (b.entry.last_seen_at == a.entry.last_seen_at && b.entry.id > a.entry.id)
+    let merged: SearchDoc = if take_b { b.clone() } else { a.clone() }
+    merged.entry.id = std.num.max(a.entry.id, b.entry.id)
+    merged.entry.pinned = a.entry.pinned || b.entry.pinned
+    merged.entry.seen_count = a.entry.seen_count + b.entry.seen_count
+    merged.entry.use_count = a.entry.use_count + b.entry.use_count
+    merged.entry.created_at = std.num.min(a.entry.created_at, b.entry.created_at)
+    merged.entry.last_seen_at = std.num.max(a.entry.last_seen_at, b.entry.last_seen_at)
+    merged.entry.last_used_at = std.num.max(a.entry.last_used_at, b.entry.last_used_at)
+    merged.multiline = a.multiline || b.multiline
+    if merged.search_text.is_empty() {
+        if !a.search_text.is_empty() {
+            merged.search_text = a.search_text.clone()
+        } else if !b.search_text.is_empty() {
+            merged.search_text = b.search_text.clone()
+        }
+    }
+    merged
+}
+
+priv fn collapse_docs(docs: [SearchDoc]) -> Vec<SearchDoc> {
+    let keyed: Vec<DocKey> = Vec.with_capacity<DocKey>(docs.len())
+    for i in 0..docs.len() {
+        keyed.push(DocKey { key: collapse_key(docs[i]), doc_index: i })
+    }
+    keyed.sort_by(|a: DocKey, b: DocKey| -> std.Ordering {
+        match std.text.cmp(a.key, b.key) {
+            .Less => return .Less,
+            .Greater => return .Greater,
+            .Equal => {},
+        }
+        if a.doc_index < b.doc_index { .Less } else if a.doc_index > b.doc_index { .Greater } else { .Equal }
+    })
+    let out: Vec<SearchDoc> = Vec.new<SearchDoc>()
+    let i: u64 = 0u64
+    while i < keyed.len() {
+        let current: SearchDoc = docs[keyed[i].doc_index].clone()
+        let j: u64 = i + 1u64
+        while j < keyed.len() && keyed[j].key == keyed[i].key {
+            current = merge_docs(current, docs[keyed[j].doc_index])
+            j += 1u64
+        }
+        out.push(current)
+        i = j
+    }
+    out
+}
+
+priv fn contains_ignore_ascii_case(haystack: str, lowered_needle: str) -> bool {
+    if lowered_needle.is_empty() {
+        return true
+    }
+    let lower: str = std.text.ascii_lower_str(haystack)
+    lower.contains(lowered_needle)
+}
+
+priv const SECONDS_PER_DAY: i64 = 86_400i64
+
+priv fn add_offset_clamped(now: u64, offset: i64) -> i64 {
+    let base: i64 = if now >= std.i64.MAX.to_u64() { std.i64.MAX } else { now.to_i64() }
+    if offset > 0i64 && base > std.i64.MAX - offset {
+        return std.i64.MAX
+    }
+    if offset < 0i64 && base < std.i64.MIN - offset {
+        return std.i64.MIN
+    }
+    base + offset
+}
+
+priv fn subtract_offset_clamped(local_seconds: i64, offset: i64) -> i64 {
+    if offset > 0i64 && local_seconds < std.i64.MIN + offset {
+        return std.i64.MIN
+    }
+    if offset < 0i64 && local_seconds > std.i64.MAX + offset {
+        return std.i64.MAX
+    }
+    local_seconds - offset
+}
+
+priv fn floor_div_i64(value: i64, divisor: i64) -> i64 {
+    let quotient: i64 = value / divisor
+    let remainder: i64 = value % divisor
+    if remainder < 0i64 {
+        return quotient - 1i64
+    }
+    quotient
+}
+
+priv fn clamp_civil_day(day: i64) -> i64 {
+    if day < std.time.CIVIL_MIN_DAY {
+        return std.time.CIVIL_MIN_DAY
+    }
+    if day > std.time.CIVIL_MAX_DAY {
+        return std.time.CIVIL_MAX_DAY
+    }
+    day
+}
+
+priv fn local_day_index(now: u64, offset: i64) -> i64 {
+    let local_seconds: i64 = add_offset_clamped(now, offset)
+    floor_div_i64(local_seconds, SECONDS_PER_DAY)
+}
+
+priv fn weekday_monday_index(day_index: i64) -> i64 {
+    let date: std.time.Date = std.time.civil_from_days(clamp_civil_day(day_index))
+    match std.time.weekday(date) {
+        .Mon => 0i64,
+        .Tue => 1i64,
+        .Wed => 2i64,
+        .Thu => 3i64,
+        .Fri => 4i64,
+        .Sat => 5i64,
+        .Sun => 6i64,
+    }
+}
+
+priv fn month_start_day(day_index: i64) -> i64 {
+    let date: std.time.Date = std.time.civil_from_days(clamp_civil_day(day_index))
+    std.time.days_from_civil(date) - (date.day.to_i64() - 1i64)
+}
+
+priv fn year_start_day(day_index: i64) -> i64 {
+    let date: std.time.Date = std.time.civil_from_days(clamp_civil_day(day_index))
+    let january: std.time.Date = std.time.add_months(date, 1i64 - date.month.to_i64())
+    std.time.days_from_civil(january) - (january.day.to_i64() - 1i64)
+}
+
+priv fn local_day_start_utc(day_index: i64, offset: i64) -> i64 {
+    let safe_day: i64 = clamp_civil_day(day_index)
+    let local_seconds: i64 = safe_day * SECONDS_PER_DAY
+    subtract_offset_clamped(local_seconds, offset)
+}
+
+/// Local calendar thresholds (Monday week start) converted to UTC epoch seconds.
+priv fn relative_threshold(unit: RelativeUnit, options: SearchOptions) -> i64 {
+    let day: i64 = clamp_civil_day(local_day_index(options.now, options.utc_offset_seconds))
+    let boundary_day: i64 = match unit {
+        .Today => day,
+        .Week => day - weekday_monday_index(day),
+        .Month => month_start_day(day),
+        .Year => year_start_day(day),
+    }
+    local_day_start_utc(boundary_day, options.utc_offset_seconds)
+}
+
+priv fn timestamp_at_or_after(timestamp: u64, threshold: i64) -> bool {
+    if threshold <= 0i64 {
+        return true
+    }
+    timestamp >= threshold.to_u64()
+}
+
+priv fn timestamp_before(timestamp: u64, threshold: i64) -> bool {
+    if threshold <= 0i64 {
+        return false
+    }
+    timestamp < threshold.to_u64()
+}
+
+priv fn filter_matches(f: Filter, doc: SearchDoc, options: SearchOptions) -> bool {
+    match f {
+        .Kind { kind, negate } => ((doc.entry.kind == kind) != negate),
+        .App { needle, negate } => {
+            let base: bool = if doc.entry.app_id is .Some(app) {
+                contains_ignore_ascii_case(app, needle)
+            } else {
+                false
+            }
+            base != negate
+        },
+        .Flag { flag, want, negate } => {
+            let actual: bool = match flag {
+                .Pinned => doc.entry.pinned,
+                .Duplicate => doc.entry.seen_count > 1u64,
+                .Multiline => doc.multiline,
+            }
+            (actual == want) != negate
+        },
+        .Relative { unit, negate } => {
+            let threshold: i64 = relative_threshold(unit, options)
+            timestamp_at_or_after(doc.entry.last_seen_at, threshold) != negate
+        },
+        .SinceDay { day, negate } => {
+            let threshold: i64 = local_day_start_utc(day, options.utc_offset_seconds)
+            timestamp_at_or_after(doc.entry.last_seen_at, threshold) != negate
+        },
+        .BeforeDay { day, negate } => {
+            let threshold: i64 = local_day_start_utc(day, options.utc_offset_seconds)
+            timestamp_before(doc.entry.last_seen_at, threshold) != negate
+        },
+    }
+}
+
+priv fn filters_match_all(filters: [Filter], doc: SearchDoc, options: SearchOptions) -> bool {
+    for f in filters {
+        if !filter_matches(f, doc, options) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn query_looks_like_url(content: str) -> bool {
+    let trimmed: str = content.trim()
+    if trimmed.is_empty() {
+        return false
+    }
+    let lower: str = std.text.ascii_lower_str(trimmed)
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("www.") {
+        return true
+    }
+    lower.contains("://")
+}
+
+priv fn boost(doc: SearchDoc, content: str, now: u64) -> i64 {
+    let total: i64 = 0i64
+    if doc.entry.pinned {
+        total += 24i64
+    }
+    let last: u64 = std.num.max(doc.entry.last_seen_at, doc.entry.last_used_at)
+    let age: u64 = if now > last { now - last } else { 0u64 }
+    let recency: i64 = 12i64
+    let remaining: u64 = age
+    while remaining >= 604800u64 && recency > 0i64 {
+        remaining -= 604800u64
+        recency /= 2i64
+    }
+    total += recency
+    let use_boost: i64 = if doc.entry.use_count >= 4u64 { 8i64 } else { (doc.entry.use_count * 2u64).to_i64() }
+    total += use_boost
+    let seen_extra: u64 = if doc.entry.seen_count > 1u64 { doc.entry.seen_count - 1u64 } else { 0u64 }
+    let seen_boost: i64 = if seen_extra >= 4u64 { 4i64 } else { seen_extra.to_i64() }
+    total += seen_boost
+    if doc.entry.kind == EntryKind.Url && query_looks_like_url(content) {
+        total += 6i64
+    }
+    let len_units: u64 = doc.search_text.len() / 256u64
+    let len_penalty: i64 = if len_units >= 8u64 { 8i64 } else { len_units.to_i64() }
+    total -= len_penalty
+    total
+}
+
+priv fn candidate_of(doc_index: u64, score: i64, doc: SearchDoc) -> Candidate {
+    Candidate {
+        doc_index,
+        score,
+        pinned: doc.entry.pinned,
+        last_seen_at: doc.entry.last_seen_at,
+        last_used_at: doc.entry.last_used_at,
+        use_count: doc.entry.use_count,
+        seen_count: doc.entry.seen_count,
+        search_len: doc.search_text.len(),
+        id: doc.entry.id,
+    }
+}
+
+priv fn compare_scored(a: Candidate, b: Candidate) -> std.Ordering {
+    if a.score > b.score { return .Less }
+    if a.score < b.score { return .Greater }
+    if a.last_used_at > b.last_used_at { return .Less }
+    if a.last_used_at < b.last_used_at { return .Greater }
+    if a.search_len < b.search_len { return .Less }
+    if a.search_len > b.search_len { return .Greater }
+    if a.last_seen_at > b.last_seen_at { return .Less }
+    if a.last_seen_at < b.last_seen_at { return .Greater }
+    if a.id > b.id { return .Less }
+    if a.id < b.id { return .Greater }
+    if a.doc_index < b.doc_index { return .Less }
+    if a.doc_index > b.doc_index { return .Greater }
+    .Equal
+}
+
+priv fn compare_empty(a: Candidate, b: Candidate) -> std.Ordering {
+    if a.pinned != b.pinned {
+        if a.pinned { return .Less }
+        return .Greater
+    }
+    if a.last_seen_at > b.last_seen_at { return .Less }
+    if a.last_seen_at < b.last_seen_at { return .Greater }
+    if a.use_count > b.use_count { return .Less }
+    if a.use_count < b.use_count { return .Greater }
+    if a.seen_count > b.seen_count { return .Less }
+    if a.seen_count < b.seen_count { return .Greater }
+    if a.id > b.id { return .Less }
+    if a.id < b.id { return .Greater }
+    if a.doc_index < b.doc_index { return .Less }
+    if a.doc_index > b.doc_index { return .Greater }
+    .Equal
+}
+
+priv fn take_entries(collapsed: [SearchDoc], candidates: [Candidate], options: SearchOptions) -> Vec<Entry> {
+    let entries: Vec<Entry> = Vec.new<Entry>()
+    for i in 0..candidates.len() {
+        if options.limit > 0u64 && entries.len() >= options.limit {
+            break
+        }
+        let doc = collapsed[candidates[i].doc_index]
+        entries.push(doc.entry.clone())
+    }
+    entries
+}
+
+priv fn results_from_candidates(collapsed: [SearchDoc], mut candidates: Vec<Candidate>, options: SearchOptions) -> SearchResult {
+    candidates.sort_by(|a: Candidate, b: Candidate| -> std.Ordering { compare_scored(a, b) })
+    let entries: Vec<Entry> = take_entries(collapsed, candidates.view_of(), options)
+    SearchResult { entries, issue: .None }
+}
+
+priv fn empty_query_search(collapsed: [SearchDoc], matching: [u64], options: SearchOptions) -> SearchResult {
+    let candidates: Vec<Candidate> = Vec.new<Candidate>()
+    for idx in matching {
+        let doc = collapsed[idx]
+        candidates.push(candidate_of(idx, 0i64, doc))
+    }
+    candidates.sort_by(|a: Candidate, b: Candidate| -> std.Ordering { compare_empty(a, b) })
+    let entries: Vec<Entry> = take_entries(collapsed, candidates.view_of(), options)
+    SearchResult { entries, issue: .None }
+}
+
+priv fn regex_fold(pattern: str, mode: fuzzy.CaseMode) -> bool {
+    match mode {
+        .Sensitive => false,
+        .Insensitive => true,
+        .Smart => std.text.lower(pattern) == pattern,
+    }
+}
+
+priv fn regex_search(collapsed: [SearchDoc], matching: [u64], content: str, options: SearchOptions) -> SearchResult {
+    let fold: bool = regex_fold(content, options.case_mode)
+    let pattern: str = if fold { "(?i)${content}" } else { content.clone() }
+    if pattern.len() > REGEX_MAX_PATTERN_BYTES {
+        return SearchResult {
+            entries: Vec.new<Entry>(),
+            issue: .Some(SearchIssue.Regex {
+                message: "regex pattern too long (limit ${REGEX_MAX_PATTERN_BYTES} bytes)",
+            }),
+        }
+    }
+    let matcher: regex.Matcher = try {
+        regex.Matcher.compile(pattern, regex.CompileOptions { budget: regex.BudgetMode.ConstBounded })?
+    } catch {
+        err => {
+            let msg: str = cap_utf8_bytes("regex error at byte ${err.from}: ${err.why}", MAX_ERROR_MESSAGE_BYTES)
+            return SearchResult {
+                entries: Vec.new<Entry>(),
+                issue: .Some(SearchIssue.Regex { message: msg }),
+            }
+        },
+    }
+    let candidates: Vec<Candidate> = Vec.new<Candidate>()
+    for idx in matching {
+        let doc = collapsed[idx]
+        if regex.is_match(matcher, doc.search_text) {
+            let total: i64 = REGEX_MATCH_SCORE + boost(doc, content, options.now)
+            candidates.push(candidate_of(idx, total, doc))
+        }
+    }
+    results_from_candidates(collapsed, mut candidates, options)
+}
+
+priv fn fuzzy_search(collapsed: [SearchDoc], matching: [u64], content: str, options: SearchOptions) -> SearchResult {
+    let lines: Vec<str> = Vec.with_capacity<str>(matching.len())
+    for idx in matching {
+        lines.push(collapsed[idx].search_text.clone())
+    }
+    let matcher: fuzzy.Matcher = fuzzy.Matcher.new(options.case_mode)
+    let ranked: Vec<fuzzy.Ranked> = matcher.rank_lines(content, lines.view_of(), 0u64, fuzzy.QueryMode.Fuzzy)
+    let candidates: Vec<Candidate> = Vec.new<Candidate>()
+    for hit in ranked {
+        let doc_index: u64 = matching[hit.index]
+        let doc = collapsed[doc_index]
+        let total: i64 = hit.score + boost(doc, content, options.now)
+        candidates.push(candidate_of(doc_index, total, doc))
+    }
+    results_from_candidates(collapsed, mut candidates, options)
+}
+
+/// Protocol mapping note: `SearchResults.regex_error` can carry `issue_message()`.
+pub fn search(docs: [SearchDoc], query: str, options: SearchOptions = SearchOptions {}) -> SearchResult {
+    let parsed: ParsedQuery = parse_query(query)
+    if parsed.issue is .Some(issue) {
+        return SearchResult {
+            entries: Vec.new<Entry>(),
+            issue: .Some(issue.clone()),
+        }
+    }
+    let collapsed: Vec<SearchDoc> = collapse_docs(docs)
+    let matching: Vec<u64> = Vec.new<u64>()
+    for idx in 0..collapsed.len() {
+        if filters_match_all(parsed.filters.view_of(), collapsed[idx], options) {
+            matching.push(idx)
+        }
+    }
+    let content: str = parsed.content.clone()
+    if content.is_empty() {
+        return empty_query_search(collapsed, matching.view_of(), options)
+    }
+    match options.mode {
+        .Regex => regex_search(collapsed, matching.view_of(), content, options),
+        .Fuzzy => fuzzy_search(collapsed, matching.view_of(), content, options),
+    }
+}
