@@ -470,6 +470,31 @@ test "duplicate entries collapse with counts preserved for fingerprints and URL 
     }).canonical == "https://example.com/x#two"
 }
 
+test "duplicate collapse is deterministic across input order" {
+    let a = make_doc(1u64, "same")
+    a.entry.fingerprint = "dup-fp"
+    a.entry.seen_count = 2u64
+    a.entry.use_count = 1u64
+    a.entry.last_seen_at = 100u64
+    let b = make_doc(2u64, "same")
+    b.entry.fingerprint = "dup-fp"
+    b.entry.seen_count = 3u64
+    b.entry.use_count = 2u64
+    b.entry.pinned = true
+    b.entry.last_seen_at = 200u64
+    let forward: Vec<procheiro_core.SearchDoc> = [a.clone(), b.clone()]
+    let reverse: Vec<procheiro_core.SearchDoc> = [b, a]
+    let forward_result = procheiro_core.search(forward, "same", options(1000u64))
+    let reverse_result = procheiro_core.search(reverse, "same", options(1000u64))
+    assert forward_result.entries.len() == 1u64
+    assert reverse_result.entries.len() == 1u64
+    assert forward_result.entries[0u64].id == reverse_result.entries[0u64].id
+    assert forward_result.entries[0u64].seen_count == 5u64
+    assert reverse_result.entries[0u64].seen_count == 5u64
+    assert forward_result.entries[0u64].use_count == 3u64
+    assert reverse_result.entries[0u64].use_count == 3u64
+}
+
 test "unknown prefixes remain literal content and typed filters combine with content" {
     let literal = make_doc(1u64, "foo:bar")
     let other = make_doc(2u64, "foo baz")

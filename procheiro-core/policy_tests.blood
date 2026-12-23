@@ -62,17 +62,16 @@ priv fn utf16le_bytes(s: str) -> Vec<u8> {
 
 test "MIME preference chooses images, URI lists, and UTF-8 text aliases in order" {
     let c: procheiro_core.Config = config_default()
-    let png_rank = procheiro_core.mime_rank("image/png") ?? std.u64.MAX
-    let jpeg_rank = procheiro_core.mime_rank("image/jpeg") ?? std.u64.MAX
-    let jpg_rank = procheiro_core.mime_rank("image/jpg") ?? std.u64.MAX
-    let uri_rank = procheiro_core.mime_rank("text/uri-list") ?? std.u64.MAX
-    let moz_rank = procheiro_core.mime_rank("text/x-moz-url") ?? std.u64.MAX
-    let text_rank = procheiro_core.mime_rank("TEXT") ?? std.u64.MAX
-    let string_rank = procheiro_core.mime_rank("STRING") ?? std.u64.MAX
-    assert png_rank < jpeg_rank
-    assert jpeg_rank < jpg_rank
-    assert jpeg_rank < uri_rank && uri_rank < moz_rank && moz_rank < text_rank && text_rank < string_rank
-    assert procheiro_core.mime_rank("image/x-portable-pixmap") is .Some(_)
+    assert procheiro_core.mime_rank("image/png") == .Some(0u64)
+    assert procheiro_core.mime_rank("image/webp") == .Some(2u64)
+    assert procheiro_core.mime_rank("image/jpeg") == .Some(3u64)
+    assert procheiro_core.mime_rank("image/jpg") == .Some(4u64)
+    assert procheiro_core.mime_rank("image/x-portable-pixmap") == .Some(11u64)
+    assert procheiro_core.mime_rank("text/uri-list") == .Some(12u64)
+    assert procheiro_core.mime_rank("text/x-moz-url") == .Some(13u64)
+    assert procheiro_core.mime_rank("text/plain;charset=utf-8") == .Some(14u64)
+    assert procheiro_core.mime_rank("TEXT") == .Some(17u64)
+    assert procheiro_core.mime_rank("STRING") == .Some(18u64)
     assert procheiro_core.mime_rank("image/x-portable-anymap") is .None
     assert procheiro_core.mime_rank("text/html") is .None
     assert procheiro_core.mime_rank("text/rtf") is .None

@@ -83,37 +83,42 @@ priv enum RelativeUnit {
 }
 
 priv enum Filter {
-    Kind { kind: EntryKind, negate: bool },
-    App { needle: str, negate: bool },
-    Flag { flag: FlagKind, want: bool, negate: bool },
-    Relative { unit: RelativeUnit, negate: bool },
-    SinceDay { day: i64, negate: bool },
-    BeforeDay { day: i64, negate: bool },
+    Kind { priv kind: EntryKind, priv negate: bool },
+    App { priv needle: str, priv negate: bool },
+    Flag { priv flag: FlagKind, priv want: bool, priv negate: bool },
+    Relative { priv unit: RelativeUnit, priv negate: bool },
+    SinceDay { priv day: i64, priv negate: bool },
+    BeforeDay { priv day: i64, priv negate: bool },
 }
 
 priv struct ParsedQuery {
-    filters: Vec<Filter>,
-    content: str,
-    issue: Option<SearchIssue>,
+    priv filters: Vec<Filter>,
+    priv content: str,
+    priv issue: Option<SearchIssue>,
 }
 
 priv struct FilterParse {
-    matched: bool,
-    filter: Option<Filter>,
-    content: Option<str>,
-    error: Option<str>,
+    priv matched: bool,
+    priv filter: Option<Filter>,
+    priv content: Option<str>,
+    priv error: Option<str>,
 }
 
 priv struct Candidate {
-    doc_index: u64,
-    score: i64,
-    pinned: bool,
-    last_seen_at: u64,
-    last_used_at: u64,
-    use_count: u64,
-    seen_count: u64,
-    search_len: u64,
-    id: u64,
+    priv doc_index: u64,
+    priv score: i64,
+    priv pinned: bool,
+    priv last_seen_at: u64,
+    priv last_used_at: u64,
+    priv use_count: u64,
+    priv seen_count: u64,
+    priv search_len: u64,
+    priv id: u64,
+}
+
+priv struct DocKey {
+    priv key: str,
+    priv doc_index: u64,
 }
 
 priv fn find_colon(s: str) -> Option<u64> {
@@ -206,26 +211,80 @@ priv fn decode_filter_value(raw: str) -> str {
     out
 }
 
+priv struct KindKeyword {
+    priv keyword: str,
+    priv kind: EntryKind,
+}
+
+priv const KIND_KEYWORDS: [KindKeyword; 9] = [
+    KindKeyword { keyword: "text", kind: EntryKind.Text },
+    KindKeyword { keyword: "url", kind: EntryKind.Url },
+    KindKeyword { keyword: "link", kind: EntryKind.Url },
+    KindKeyword { keyword: "links", kind: EntryKind.Url },
+    KindKeyword { keyword: "file", kind: EntryKind.File },
+    KindKeyword { keyword: "files", kind: EntryKind.File },
+    KindKeyword { keyword: "image", kind: EntryKind.Image },
+    KindKeyword { keyword: "img", kind: EntryKind.Image },
+    KindKeyword { keyword: "images", kind: EntryKind.Image },
+]
+
+priv struct FlagKeyword {
+    priv keyword: str,
+    priv flag: FlagKind,
+    priv want: bool,
+}
+
+priv const FLAG_KEYWORDS: [FlagKeyword; 5] = [
+    FlagKeyword { keyword: "pinned", flag: FlagKind.Pinned, want: true },
+    FlagKeyword { keyword: "unpinned", flag: FlagKind.Pinned, want: false },
+    FlagKeyword { keyword: "duplicate", flag: FlagKind.Duplicate, want: true },
+    FlagKeyword { keyword: "multiline", flag: FlagKind.Multiline, want: true },
+    FlagKeyword { keyword: "singleline", flag: FlagKind.Multiline, want: false },
+]
+
+priv struct RelativeKeyword {
+    priv keyword: str,
+    priv unit: RelativeUnit,
+}
+
+priv const RELATIVE_KEYWORDS: [RelativeKeyword; 4] = [
+    RelativeKeyword { keyword: "today", unit: RelativeUnit.Today },
+    RelativeKeyword { keyword: "week", unit: RelativeUnit.Week },
+    RelativeKeyword { keyword: "month", unit: RelativeUnit.Month },
+    RelativeKeyword { keyword: "year", unit: RelativeUnit.Year },
+]
+
 priv fn parse_kind_value(value: str) -> Option<EntryKind> {
     let v: str = std.text.ascii_lower_str(value.trim())
-    if v == "text" {
-        return .Some(EntryKind.Text)
+    for row in KIND_KEYWORDS {
+        if row.keyword == v {
+            return .Some(row.kind)
+        }
     }
-    if v == "url" || v == "link" || v == "links" {
-        return .Some(EntryKind.Url)
+    .None
+}
+
+priv fn lookup_flag_keyword(value_lower: str) -> Option<(FlagKind, bool)> {
+    for row in FLAG_KEYWORDS {
+        if row.keyword == value_lower {
+            return .Some((row.flag, row.want))
+        }
     }
-    if v == "file" || v == "files" {
-        return .Some(EntryKind.File)
-    }
-    if v == "image" || v == "img" || v == "images" {
-        return .Some(EntryKind.Image)
+    .None
+}
+
+priv fn lookup_relative_keyword(value_lower: str) -> Option<RelativeUnit> {
+    for row in RELATIVE_KEYWORDS {
+        if row.keyword == value_lower {
+            return .Some(row.unit)
+        }
     }
     .None
 }
 
 priv fn parse_bool_value(value: str) -> Option<bool> {
     let v: str = std.text.ascii_lower_str(value.trim())
-    if v.is_empty() || v == "true" || v == "1" || v == "yes" || v == "on" {
+    if v == "true" || v == "1" || v == "yes" || v == "on" {
         return .Some(true)
     }
     if v == "false" || v == "0" || v == "no" || v == "off" {
@@ -269,11 +328,10 @@ priv fn filter_parse_error(message: str) -> FilterParse {
 }
 
 priv fn parse_filter_body(body: str, negate: bool) -> FilterParse {
-    let colon: Option<u64> = find_colon(body)
-    if colon is .None {
-        return no_filter_match()
+    let c: u64 = match find_colon(body) {
+        .Some(colon) => colon,
+        .None => return no_filter_match(),
     }
-    let c: u64 = colon ?? 0u64
     let key_raw: str = body[0u64..c].clone()
     let val_raw: str = body[c + 1u64..body.len()].clone()
     let key: str = std.text.ascii_lower_str(key_raw)
@@ -290,16 +348,7 @@ priv fn parse_filter_body(body: str, negate: bool) -> FilterParse {
         }
         return filter_parse_error("unknown kind filter: ${val_trim}")
     }
-    if key == "text" || key == "url" || key == "file" || key == "image" || key == "img" {
-        let kind: EntryKind = if key == "text" {
-            EntryKind.Text
-        } else if key == "url" {
-            EntryKind.Url
-        } else if key == "file" {
-            EntryKind.File
-        } else {
-            EntryKind.Image
-        }
+    if parse_kind_value(key) is .Some(kind) {
         let filter: Filter = Filter.Kind { kind, negate }
         if val.is_empty() {
             return filter_only(filter)
@@ -313,50 +362,25 @@ priv fn parse_filter_body(body: str, negate: bool) -> FilterParse {
         return filter_only(Filter.App { needle: std.text.ascii_lower_str(val_trim), negate })
     }
     if key == "is" {
-        if val_lower == "pinned" {
-            return filter_only(Filter.Flag { flag: .Pinned, want: true, negate })
+        match lookup_flag_keyword(val_lower) {
+            .Some((flag, want)) => return filter_only(Filter.Flag { flag, want, negate }),
+            .None => return filter_parse_error("unknown is: filter: ${val_trim}"),
         }
-        if val_lower == "unpinned" {
-            return filter_only(Filter.Flag { flag: .Pinned, want: false, negate })
-        }
-        if val_lower == "duplicate" {
-            return filter_only(Filter.Flag { flag: .Duplicate, want: true, negate })
-        }
-        if val_lower == "multiline" {
-            return filter_only(Filter.Flag { flag: .Multiline, want: true, negate })
-        }
-        if val_lower == "singleline" {
-            return filter_only(Filter.Flag { flag: .Multiline, want: false, negate })
-        }
-        return filter_parse_error("unknown is: filter: ${val_trim}")
     }
-    if key == "pinned" || key == "duplicate" || key == "multiline" {
-        let want_opt: Option<bool> = parse_bool_value(val_lower)
-        if want_opt is .None {
-            return filter_parse_error("invalid boolean filter: ${val_trim}")
-        }
-        let want: bool = want_opt ?? true
-        let flag: FlagKind = if key == "pinned" {
-            FlagKind.Pinned
-        } else if key == "duplicate" {
-            FlagKind.Duplicate
+    if lookup_flag_keyword(key) is .Some((flag, default_want)) {
+        let want: bool = if val_trim.is_empty() {
+            default_want
         } else {
-            FlagKind.Multiline
+            match parse_bool_value(val_lower) {
+                .Some(parsed) => parsed,
+                .None => return filter_parse_error("invalid boolean filter: ${val_trim}"),
+            }
         }
         return filter_only(Filter.Flag { flag, want, negate })
     }
-    if key == "today" || key == "week" || key == "month" || key == "year" {
+    if lookup_relative_keyword(key) is .Some(unit) {
         if !val_trim.is_empty() {
             return filter_parse_error("${key}: takes no value")
-        }
-        let unit: RelativeUnit = if key == "today" {
-            RelativeUnit.Today
-        } else if key == "week" {
-            RelativeUnit.Week
-        } else if key == "month" {
-            RelativeUnit.Month
-        } else {
-            RelativeUnit.Year
         }
         return filter_only(Filter.Relative { unit, negate })
     }
@@ -364,11 +388,10 @@ priv fn parse_filter_body(body: str, negate: bool) -> FilterParse {
         if val_trim.is_empty() {
             return filter_parse_error("${key}: needs a YYYY-MM-DD date")
         }
-        let day_opt: Option<i64> = parse_date_day(val_trim)
-        if day_opt is .None {
-            return filter_parse_error("invalid date: ${val_trim}")
+        let day: i64 = match parse_date_day(val_trim) {
+            .Some(day) => day,
+            .None => return filter_parse_error("invalid date: ${val_trim}"),
         }
-        let day: i64 = day_opt ?? 0i64
         if key == "before" {
             return filter_only(Filter.BeforeDay { day, negate })
         }
@@ -382,20 +405,16 @@ priv fn parse_query(query: str) -> ParsedQuery {
     let content_parts: Vec<str> = Vec.new<str>()
     let issue: Option<SearchIssue> = .None
     for tok in split_query_tokens(query) {
-        let body: str = tok.clone()
-        let negate: bool = false
-        if tok.len() > 1u64 && tok.byte(0u64) == 45u8 {
+        let parsed: FilterParse = if tok.len() > 1u64 && tok.byte(0u64) == 45u8 {
             let without: str = tok[1u64..tok.len()].clone()
             let probe: FilterParse = parse_filter_body(without, true)
             if probe.matched {
-                body = without
-                negate = true
+                probe
+            } else {
+                parse_filter_body(tok, false)
             }
-        }
-        let parsed: FilterParse = if negate {
-            parse_filter_body(body, true)
         } else {
-            parse_filter_body(body, false)
+            parse_filter_body(tok, false)
         }
         if !parsed.matched {
             content_parts.push(tok.clone())
@@ -431,16 +450,6 @@ priv fn collapse_key(doc: SearchDoc) -> str {
     "i:${doc.entry.id}"
 }
 
-priv fn min_created(a: u64, b: u64) -> u64 {
-    if a == 0u64 {
-        return b
-    }
-    if b == 0u64 {
-        return a
-    }
-    std.num.min(a, b)
-}
-
 priv fn merge_docs(a: SearchDoc, b: SearchDoc) -> SearchDoc {
     let take_b: bool = b.entry.last_seen_at > a.entry.last_seen_at ||
         (b.entry.last_seen_at == a.entry.last_seen_at && b.entry.id > a.entry.id)
@@ -449,7 +458,7 @@ priv fn merge_docs(a: SearchDoc, b: SearchDoc) -> SearchDoc {
     merged.entry.pinned = a.entry.pinned || b.entry.pinned
     merged.entry.seen_count = a.entry.seen_count + b.entry.seen_count
     merged.entry.use_count = a.entry.use_count + b.entry.use_count
-    merged.entry.created_at = min_created(a.entry.created_at, b.entry.created_at)
+    merged.entry.created_at = std.num.min(a.entry.created_at, b.entry.created_at)
     merged.entry.last_seen_at = std.num.max(a.entry.last_seen_at, b.entry.last_seen_at)
     merged.entry.last_used_at = std.num.max(a.entry.last_used_at, b.entry.last_used_at)
     merged.multiline = a.multiline || b.multiline
@@ -464,17 +473,29 @@ priv fn merge_docs(a: SearchDoc, b: SearchDoc) -> SearchDoc {
 }
 
 priv fn collapse_docs(docs: [SearchDoc]) -> Vec<SearchDoc> {
-    let out: Vec<SearchDoc> = Vec.new<SearchDoc>()
-    let index: Map<str, u64> = Map.new<str, u64>()
-    for doc in docs {
-        let key: str = collapse_key(doc)
-        if index.lookup(key) is .Some(at) {
-            let merged: SearchDoc = merge_docs(out[at], doc)
-            out[at] = merged
-        } else {
-            index.insert(key.clone(), out.len())
-            out.push(doc.clone())
+    let keyed: Vec<DocKey> = Vec.with_capacity<DocKey>(docs.len())
+    for i in 0..docs.len() {
+        keyed.push(DocKey { key: collapse_key(docs[i]), doc_index: i })
+    }
+    keyed.sort_by(|a: DocKey, b: DocKey| -> std.Ordering {
+        match std.text.cmp(a.key, b.key) {
+            .Less => return .Less,
+            .Greater => return .Greater,
+            .Equal => {},
         }
+        if a.doc_index < b.doc_index { .Less } else if a.doc_index > b.doc_index { .Greater } else { .Equal }
+    })
+    let out: Vec<SearchDoc> = Vec.new<SearchDoc>()
+    let i: u64 = 0u64
+    while i < keyed.len() {
+        let current: SearchDoc = docs[keyed[i].doc_index].clone()
+        let j: u64 = i + 1u64
+        while j < keyed.len() && keyed[j].key == keyed[i].key {
+            current = merge_docs(current, docs[keyed[j].doc_index])
+            j += 1u64
+        }
+        out.push(current)
+        i = j
     }
     out
 }
@@ -488,7 +509,6 @@ priv fn contains_ignore_ascii_case(haystack: str, lowered_needle: str) -> bool {
 }
 
 priv const SECONDS_PER_DAY: i64 = 86_400i64
-priv const DAYS_PER_WEEK: i64 = 7i64
 
 priv fn add_offset_clamped(now: u64, offset: i64) -> i64 {
     let base: i64 = if now >= std.i64.MAX.to_u64() { std.i64.MAX } else { now.to_i64() }
@@ -535,36 +555,28 @@ priv fn local_day_index(now: u64, offset: i64) -> i64 {
     floor_div_i64(local_seconds, SECONDS_PER_DAY)
 }
 
-priv fn civil_year_month(day_index: i64) -> (i64, i64) {
-    let z: i64 = day_index + 719_468i64
-    let era: i64 = if z >= 0i64 { z } else { z - 146_096i64 } / 146_097i64
-    let doe: i64 = z - era * 146_097i64
-    let yoe: i64 = (doe - doe / 1_460i64 + doe / 36_524i64 - doe / 146_096i64) / 365i64
-    let y: i64 = yoe + era * 400i64
-    let doy: i64 = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
-    let mp: i64 = (5i64 * doy + 2i64) / 153i64
-    let month: i64 = mp + if mp < 10i64 { 3i64 } else { -9i64 }
-    let year: i64 = y + if month <= 2i64 { 1i64 } else { 0i64 }
-    (year, month)
-}
-
-priv fn days_from_civil_local(year: i64, month: i64, day: i64) -> i64 {
-    let y: i64 = if month <= 2i64 { year - 1i64 } else { year }
-    let era: i64 = if y >= 0i64 { y } else { y - 399i64 } / 400i64
-    let yoe: i64 = y - era * 400i64
-    let mp: i64 = if month > 2i64 { month - 3i64 } else { month + 9i64 }
-    let doy: i64 = (153i64 * mp + 2i64) / 5i64 + day - 1i64
-    let doe: i64 = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
-    era * 146_097i64 + doe - 719_468i64
-}
-
-priv fn monday_weekday_index(day_index: i64) -> i64 {
-    let weekday: i64 = (day_index + 3i64) % DAYS_PER_WEEK
-    if weekday < 0i64 {
-        weekday + DAYS_PER_WEEK
-    } else {
-        weekday
+priv fn weekday_monday_index(day_index: i64) -> i64 {
+    let date: std.time.Date = std.time.civil_from_days(clamp_civil_day(day_index))
+    match std.time.weekday(date) {
+        .Mon => 0i64,
+        .Tue => 1i64,
+        .Wed => 2i64,
+        .Thu => 3i64,
+        .Fri => 4i64,
+        .Sat => 5i64,
+        .Sun => 6i64,
     }
+}
+
+priv fn month_start_day(day_index: i64) -> i64 {
+    let date: std.time.Date = std.time.civil_from_days(clamp_civil_day(day_index))
+    std.time.days_from_civil(date) - (date.day.to_i64() - 1i64)
+}
+
+priv fn year_start_day(day_index: i64) -> i64 {
+    let date: std.time.Date = std.time.civil_from_days(clamp_civil_day(day_index))
+    let january: std.time.Date = std.time.add_months(date, 1i64 - date.month.to_i64())
+    std.time.days_from_civil(january) - (january.day.to_i64() - 1i64)
 }
 
 priv fn local_day_start_utc(day_index: i64, offset: i64) -> i64 {
@@ -578,15 +590,9 @@ priv fn relative_threshold(unit: RelativeUnit, options: SearchOptions) -> i64 {
     let day: i64 = clamp_civil_day(local_day_index(options.now, options.utc_offset_seconds))
     let boundary_day: i64 = match unit {
         .Today => day,
-        .Week => day - monday_weekday_index(day),
-        .Month => {
-            let year_month: (i64, i64) = civil_year_month(day)
-            days_from_civil_local(year_month.0, year_month.1, 1i64)
-        },
-        .Year => {
-            let year_month: (i64, i64) = civil_year_month(day)
-            days_from_civil_local(year_month.0, 1i64, 1i64)
-        },
+        .Week => day - weekday_monday_index(day),
+        .Month => month_start_day(day),
+        .Year => year_start_day(day),
     }
     local_day_start_utc(boundary_day, options.utc_offset_seconds)
 }
@@ -736,10 +742,7 @@ priv fn compare_empty(a: Candidate, b: Candidate) -> std.Ordering {
     .Equal
 }
 
-priv fn entries_from_candidates(
-    collapsed: [SearchDoc], mut candidates: Vec<Candidate>, options: SearchOptions,
-) -> Vec<Entry> {
-    candidates.sort_by(|a: Candidate, b: Candidate| -> std.Ordering { compare_scored(a, b) })
+priv fn take_entries(collapsed: [SearchDoc], candidates: [Candidate], options: SearchOptions) -> Vec<Entry> {
     let entries: Vec<Entry> = Vec.new<Entry>()
     for i in 0..candidates.len() {
         if options.limit > 0u64 && entries.len() >= options.limit {
@@ -752,7 +755,8 @@ priv fn entries_from_candidates(
 }
 
 priv fn results_from_candidates(collapsed: [SearchDoc], mut candidates: Vec<Candidate>, options: SearchOptions) -> SearchResult {
-    let entries: Vec<Entry> = entries_from_candidates(collapsed, mut candidates, options)
+    candidates.sort_by(|a: Candidate, b: Candidate| -> std.Ordering { compare_scored(a, b) })
+    let entries: Vec<Entry> = take_entries(collapsed, candidates.view_of(), options)
     SearchResult { entries, issue: .None }
 }
 
@@ -763,14 +767,7 @@ priv fn empty_query_search(collapsed: [SearchDoc], matching: [u64], options: Sea
         candidates.push(candidate_of(idx, 0i64, doc))
     }
     candidates.sort_by(|a: Candidate, b: Candidate| -> std.Ordering { compare_empty(a, b) })
-    let entries: Vec<Entry> = Vec.new<Entry>()
-    for i in 0..candidates.len() {
-        if options.limit > 0u64 && entries.len() >= options.limit {
-            break
-        }
-        let doc = collapsed[candidates[i].doc_index]
-        entries.push(doc.entry.clone())
-    }
+    let entries: Vec<Entry> = take_entries(collapsed, candidates.view_of(), options)
     SearchResult { entries, issue: .None }
 }
 

@@ -20,13 +20,13 @@ priv enum MimeClass {
 }
 
 priv struct MimePreference {
-    key: str,
-    class: MimeClass,
+    priv key: str,
+    priv class: MimeClass,
 }
 
 /// Single allowlist and preference order: lower array index wins. Aliases share a class but
 /// retain a stable order; parameterized UTF-8 `text/plain` normalizes to its canonical key.
-const MIME_PREFERENCES: [MimePreference; 19] = [
+priv const MIME_PREFERENCES: [MimePreference; 19] = [
     MimePreference { key: "image/png", class: .Image },
     MimePreference { key: "image/x-png", class: .Image },
     MimePreference { key: "image/webp", class: .Image },
@@ -201,17 +201,14 @@ pub fn choose_mime(offers: [str]) -> Option<str> {
     if is_sensitive_offer(offers) {
         return .None
     }
-    let best: Option<str> = .None
-    let best_rank: u64 = std.u64.MAX
-    for mime in offers {
-        if mime_rank(mime) is .Some(rank) {
-            if rank < best_rank {
-                best_rank = rank
-                best = .Some(mime.clone())
+    for rule in MIME_PREFERENCES {
+        for mime in offers {
+            if mime_key(mime) is .Some(key) && key == rule.key {
+                return .Some(mime.clone())
             }
         }
     }
-    best
+    .None
 }
 
 /// Whether a captured source app id is excluded by configuration.
@@ -394,7 +391,10 @@ pub fn url_display(canonical: str) -> str {
     } else {
         no_query.clone()
     }
-    let authority_end: u64 = find_byte_in_str(after_scheme, 47u8) ?? after_scheme.len()
+    let authority_end: u64 = match find_byte_in_str(after_scheme, 47u8) {
+        .Some(end) => end,
+        .None => after_scheme.len(),
+    }
     let at: Option<u64> = .None
     for i in 0..authority_end {
         if after_scheme.byte(i) == 64u8 {
@@ -606,6 +606,10 @@ priv fn file_uri_path(uri: str) -> str fails { PolicyError } {
     decoded
 }
 
+priv fn all_file_uris(uris: [str]) -> bool {
+    std.slice.all(uris, |uri: str| -> bool { is_file_uri(uri) })
+}
+
 priv fn uri_list_draft(raw: [u8], offered: str, config: Config, app_id: Option<str>) -> EntryDraft fails { PolicyError } {
     let limit: u64 = config.bounds.max_url_bytes
     if raw.len() > limit {
@@ -622,16 +626,12 @@ priv fn uri_list_draft(raw: [u8], offered: str, config: Config, app_id: Option<s
     if uris.is_empty() {
         fail PolicyError.EmptyContent
     }
-    let all_file: bool = true
     for uri in uris {
         if parse_uri_canonical(uri) is .None {
             fail PolicyError.InvalidUrl
         }
-        if !is_file_uri(uri) {
-            all_file = false
-        }
     }
-    if all_file {
+    if all_file_uris(uris.view_of()) {
         let joined: str = ""
         for i in 0..uris.len() {
             if i > 0u64 {
@@ -719,8 +719,11 @@ priv fn decode_moz_url_text(raw: [u8]) -> str fails { PolicyError } {
     decode_utf8(raw)?
 }
 
-priv fn join_url_field(parts: Vec<str>, separator: str) -> str {
-    std.text.join(parts, separator)
+priv struct MozPair {
+    priv canonical: str,
+    priv dedup_key: str,
+    priv display: str,
+    priv title: Option<str>,
 }
 
 priv fn moz_url_draft(raw: [u8], offered: str, config: Config, app_id: Option<str>) -> EntryDraft fails { PolicyError } {
@@ -737,48 +740,60 @@ priv fn moz_url_draft(raw: [u8], offered: str, config: Config, app_id: Option<st
     if lines.is_empty() {
         fail PolicyError.EmptyContent
     }
-    let canonical_parts: Vec<str> = Vec.new<str>()
-    let dedup_parts: Vec<str> = Vec.new<str>()
-    let display_parts: Vec<str> = Vec.new<str>()
-    let title_parts: Vec<str> = Vec.new<str>()
-    let valid_pairs: u64 = 0u64
-    let invalid_pair: bool = false
+    let mime: str = canonical_text_mime(offered)
+    let pairs: Vec<MozPair> = Vec.new<MozPair>()
     let i: u64 = 0u64
     while i < lines.len() {
         let url_text: str = lines[i].trim()
         if !url_text.is_empty() {
-            if parse_url_info(url_text) is .Some(info) {
-                canonical_parts.push(info.canonical.clone())
-                dedup_parts.push(info.dedup_key.clone())
-                display_parts.push(info.display.clone())
-                if i + 1u64 < lines.len() {
-                    let title: str = lines[i + 1u64].trim()
-                    if !title.is_empty() {
-                        title_parts.push(title.clone())
-                    }
-                }
-                valid_pairs += 1u64
-            } else {
-                invalid_pair = true
+            let info: UrlInfo = match parse_url_info(url_text) {
+                .Some(info) => info,
+                .None => return plain_text_draft(raw, EntryKind.Text, mime, normalized, config, app_id),
             }
+            let title: Option<str> = if i + 1u64 < lines.len() {
+                let line_title: str = lines[i + 1u64].trim()
+                if line_title.is_empty() { .None } else { .Some(line_title.clone()) }
+            } else {
+                .None
+            }
+            pairs.push(MozPair {
+                canonical: info.canonical.clone(),
+                dedup_key: info.dedup_key.clone(),
+                display: info.display.clone(),
+                title,
+            })
         }
         i += 2u64
     }
-    if valid_pairs > 0u64 && !invalid_pair {
-        let title: Option<str> = if title_parts.is_empty() {
-            .None
-        } else {
-            .Some(join_url_field(title_parts, " | "))
-        }
-        let info: UrlInfo = UrlInfo {
-            canonical: join_url_field(canonical_parts, "\n"),
-            dedup_key: join_url_field(dedup_parts, "\n"),
-            display: join_url_field(display_parts, " | "),
-            title,
-        }
-        return url_draft(info, raw.to_vec(), canonical_text_mime(offered), app_id, config.search_excerpt_bytes)
+    if pairs.is_empty() {
+        return plain_text_draft(raw, EntryKind.Text, mime, normalized, config, app_id)
     }
-    plain_text_draft(raw, EntryKind.Text, canonical_text_mime(offered), normalized, config, app_id)
+    let canonical: str = ""
+    let dedup_key: str = ""
+    let display: str = ""
+    let title: str = ""
+    let title_count: u64 = 0u64
+    for idx in 0..pairs.len() {
+        let pair = pairs[idx]
+        if idx > 0u64 {
+            canonical.push("\n")
+            dedup_key.push("\n")
+            display.push(" | ")
+        }
+        canonical.push(pair.canonical)
+        dedup_key.push(pair.dedup_key)
+        display.push(pair.display)
+        if pair.title is .Some(pair_title) {
+            if title_count > 0u64 {
+                title.push(" | ")
+            }
+            title.push(pair_title)
+            title_count += 1u64
+        }
+    }
+    let title_opt: Option<str> = if title_count == 0u64 { .None } else { .Some(title) }
+    let info: UrlInfo = UrlInfo { canonical, dedup_key, display, title: title_opt }
+    url_draft(info, raw.to_vec(), mime, app_id, config.search_excerpt_bytes)
 }
 
 priv fn image_format_name(format: image.Format) -> str {
@@ -925,28 +940,15 @@ pub fn build_draft(offers: Vec<MimePayload>, config: Config, app_id: Option<str>
         }
     }
     let order: Vec<u64> = Vec.new<u64>()
-    for i in 0..offers.len() {
-        if mime_rank(offers[i].mime) is .Some(_) {
-            order.push(i)
+    for rule in MIME_PREFERENCES {
+        for idx in 0..offers.len() {
+            if mime_key(offers[idx].mime) is .Some(key) && key == rule.key {
+                order.push(idx)
+            }
         }
     }
     if order.is_empty() {
         fail PolicyError.NoAllowlistedMime
-    }
-    let i: u64 = 0u64
-    while i < order.len() {
-        let j: u64 = i + 1u64
-        while j < order.len() {
-            let ri: u64 = mime_rank(offers[order[i]].mime) ?? std.u64.MAX
-            let rj: u64 = mime_rank(offers[order[j]].mime) ?? std.u64.MAX
-            if rj < ri {
-                let tmp: u64 = order[i]
-                order[i] = order[j]
-                order[j] = tmp
-            }
-            j += 1u64
-        }
-        i += 1u64
     }
     let first_error: Option<PolicyError> = .None
     for idx in order {
@@ -964,7 +966,10 @@ pub fn build_draft(offers: Vec<MimePayload>, config: Config, app_id: Option<str>
             },
         }
     }
-    fail first_error ?? PolicyError.NoAllowlistedMime
+    if first_error is .Some(err) {
+        fail err
+    }
+    fail PolicyError.NoAllowlistedMime
 }
 
 /// Builds a draft from one already-selected MIME payload.
