@@ -21,6 +21,8 @@ enum scenario {
     SCENARIO_DEVICE_FINISHED = 1,
     SCENARIO_SOURCE_CANCEL = 2,
     SCENARIO_GLOBAL_REMOVE = 3,
+    SCENARIO_MIME_256 = 4,
+    SCENARIO_MIME_257 = 5,
 };
 
 struct server;
@@ -73,6 +75,7 @@ struct server {
     struct source sources[8];
     struct offer offers[16];
     int dynamic_seat_added;
+    char boundary_mime[260];
 };
 
 static void log_line(const char *fmt, ...) {
@@ -357,7 +360,13 @@ static void manager_handle_get_data_device(struct wl_client *client, struct wl_r
     wl_resource_set_implementation(dev->res, impl, dev, device_resource_destroyed);
     log_line_proto("device_create", seat->index, ctx->is_ext);
     if (seat->index == 0) {
-        send_selection_null(dev);
+        if (srv->scenario == SCENARIO_MIME_256 || srv->scenario == SCENARIO_MIME_257) {
+            send_offer_selection(dev, srv->boundary_mime, "boundary-seat");
+            log_line_proto("selection", 0, ctx->is_ext);
+            log_line("boundary_mime_len=%zu", strlen(srv->boundary_mime));
+        } else {
+            send_selection_null(dev);
+        }
     } else if (srv->scenario == SCENARIO_DYNAMIC && seat->index == 1) {
         send_offer_selection(dev, "text/plain;charset=utf-8", "dynamic-seat");
         log_line_proto("selection", seat->index, ctx->is_ext);
@@ -457,7 +466,7 @@ static int timer_callback(void *data) {
 
 int main(int argc, char **argv) {
     if (argc != 3) {
-        fprintf(stderr, "usage: %s SOCKET_NAME dynamic|device-finished|source-cancel|global-remove\n", argv[0]);
+        fprintf(stderr, "usage: %s SOCKET_NAME dynamic|device-finished|source-cancel|global-remove|mime-256|mime-257\n", argv[0]);
         return 2;
     }
     struct server srv;
@@ -470,6 +479,10 @@ int main(int argc, char **argv) {
         srv.scenario = SCENARIO_SOURCE_CANCEL;
     } else if (strcmp(argv[2], "global-remove") == 0) {
         srv.scenario = SCENARIO_GLOBAL_REMOVE;
+    } else if (strcmp(argv[2], "mime-256") == 0) {
+        srv.scenario = SCENARIO_MIME_256;
+    } else if (strcmp(argv[2], "mime-257") == 0) {
+        srv.scenario = SCENARIO_MIME_257;
     } else {
         fprintf(stderr, "unknown scenario: %s\n", argv[2]);
         return 2;
@@ -482,6 +495,17 @@ int main(int argc, char **argv) {
         fprintf(stderr, "wl_display_add_socket failed\n");
         wl_display_destroy(srv.display);
         return 1;
+    }
+
+    if (srv.scenario == SCENARIO_MIME_256 || srv.scenario == SCENARIO_MIME_257) {
+        size_t target = srv.scenario == SCENARIO_MIME_256 ? 256u : 257u;
+        const char *prefix = "text/plain;x=";
+        size_t len = strlen(prefix);
+        memcpy(srv.boundary_mime, prefix, len);
+        while (len < target) {
+            srv.boundary_mime[len++] = 'a';
+        }
+        srv.boundary_mime[len] = '\0';
     }
 
     srv.seats[0].srv = &srv;

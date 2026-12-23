@@ -19,6 +19,20 @@ rm -rf "$TMP"
 mkdir -p "$RUNTIME" "$TMP/include"
 chmod 700 "$RUNTIME"
 printf 'dynamic-seat' > "$TMP/dynamic.expected"
+printf 'boundary-seat' > "$TMP/boundary.expected"
+
+mime_of_length() {
+    n="$1"
+    out="text/plain;x="
+    i=${#out}
+    while [ "$i" -lt "$n" ]; do
+        out="${out}a"
+        i=$((i + 1))
+    done
+    printf '%s' "$out"
+}
+MIME_256=$(mime_of_length 256)
+MIME_257=$(mime_of_length 257)
 
 cleanup() {
     if [ -n "$SRV_PID" ]; then
@@ -133,6 +147,32 @@ for proto in ext wlr; do
     grep -q "global_removed seat=0" "$TMP/srv.log" || fail "global remove $proto server event"
     grep -q "device_destroy seat=0 proto=$proto" "$TMP/srv.log" || fail "global remove $proto device destructor"
     grep -q "source_destroy proto=$proto" "$TMP/srv.log" || fail "global remove $proto source cleanup"
+
+    echo "--- MIME 256-byte capture ($proto)"
+    start_server mime-256
+    set +e
+    "$BIN" capture --protocol "$proto" --duration-ms 1000 --max-bytes 4096 --capture-mime "$MIME_256" --out "$TMP/out.bin" >"$TMP/client.log" 2>&1
+    rc=$?
+    set -e
+    stop_server
+    [ "$rc" -eq 0 ] || fail "MIME 256 $proto client exit $rc"
+    cmp -s "$TMP/out.bin" "$TMP/boundary.expected" || fail "MIME 256 $proto payload"
+    grep -q "boundary_mime_len=256" "$TMP/srv.log" || fail "MIME 256 $proto server length"
+    grep -q "offer_receive mime=$MIME_256" "$TMP/srv.log" || fail "MIME 256 $proto receive"
+
+    echo "--- MIME 257-byte rejection ($proto)"
+    rm -f "$TMP/out.bin"
+    start_server mime-257
+    set +e
+    "$BIN" capture --protocol "$proto" --duration-ms 1000 --max-bytes 4096 --capture-mime "$MIME_257" --out "$TMP/out.bin" >"$TMP/client.log" 2>&1
+    rc=$?
+    set -e
+    stop_server
+    [ "$rc" -eq 10 ] || fail "MIME 257 $proto expected skip exit, got $rc"
+    [ ! -e "$TMP/out.bin" ] || fail "MIME 257 $proto wrote payload"
+    grep -q "SkipReason.EmptyOffer" "$TMP/client.log" || fail "MIME 257 $proto skip reason"
+    grep -q "boundary_mime_len=257" "$TMP/srv.log" || fail "MIME 257 $proto server length"
+    grep -q "offer_receive" "$TMP/srv.log" && fail "MIME 257 $proto was received"
 done
 
-echo "scripted compositor harness passed (dynamic seats, cancellation, device removal on ext and wlr)"
+echo "scripted compositor harness passed (dynamic seats, cancellation, device removal, MIME bounds on ext and wlr)"

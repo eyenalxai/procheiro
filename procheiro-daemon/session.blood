@@ -17,7 +17,7 @@ pub struct Session {
     priv outcomes: Vec<procheiro_daemon.clipboard.Outcome>,
     priv capture_fds: Map<u64, i32>,
     priv closed: bool,
-    priv last_error: str,
+    priv last_error: Option<str>,
 }
 
 priv fn shim_event_input(handle: u64) -> Option<procheiro_daemon.clipboard.Input> needs { procheiro_daemon.wayland.Shim } {
@@ -102,11 +102,15 @@ pub fn ActionGate.allows(g: ActionGate, action: procheiro_daemon.clipboard.Actio
 priv fn remove_capture_fd(mut s: Session, fd: i32) {
     let jobs = s.capture_fds.keys()
     for job in jobs {
-        let mapped = s.capture_fds.get_cloned(job) ?? -1i32
-        if mapped == fd {
+        if s.capture_fds.get_cloned(job) is .Some(mapped) && mapped == fd {
             let _ = s.capture_fds.remove(job)
         }
     }
+}
+
+priv fn record_source_failure(mut gate: ActionGate, mut feedback: Vec<procheiro_daemon.clipboard.Input>, source: u64, stage: procheiro_daemon.clipboard.SourceStage) {
+    ActionGate.mark_failed(mut gate, source)
+    feedback.push(procheiro_daemon.clipboard.Input.SourceFailed { source, stage })
 }
 
 priv fn action_create_source(mut s: Session, source: u64, seat: i32, primary: bool, mut gate: ActionGate, mut feedback: Vec<procheiro_daemon.clipboard.Input>) needs { procheiro_daemon.wayland.Shim } {
@@ -117,11 +121,7 @@ priv fn action_create_source(mut s: Session, source: u64, seat: i32, primary: bo
     }
     let rc = procheiro_daemon.wayland.Shim.source_new(s.handle, seat, kind, source)
     if rc < 0i32 {
-        ActionGate.mark_failed(mut gate, source)
-        feedback.push(procheiro_daemon.clipboard.Input.SourceFailed {
-            source,
-            stage: procheiro_daemon.clipboard.SourceStage.Create,
-        })
+        record_source_failure(mut gate, mut feedback, source, procheiro_daemon.clipboard.SourceStage.Create)
     }
 }
 
@@ -129,22 +129,14 @@ priv fn action_source_offer(mut s: Session, source: u64, mime: str, mut gate: Ac
     let mime_bytes = std.bytes.of_str(mime)
     let rc = procheiro_daemon.wayland.Shim.source_offer(s.handle, source, mime_bytes.view_of())
     if rc < 0i32 {
-        ActionGate.mark_failed(mut gate, source)
-        feedback.push(procheiro_daemon.clipboard.Input.SourceFailed {
-            source,
-            stage: procheiro_daemon.clipboard.SourceStage.Offer,
-        })
+        record_source_failure(mut gate, mut feedback, source, procheiro_daemon.clipboard.SourceStage.Offer)
     }
 }
 
 priv fn action_commit_source(mut s: Session, source: u64, mut gate: ActionGate, mut feedback: Vec<procheiro_daemon.clipboard.Input>) needs { procheiro_daemon.wayland.Shim } {
     let rc = procheiro_daemon.wayland.Shim.source_commit(s.handle, source)
     if rc < 0i32 {
-        ActionGate.mark_failed(mut gate, source)
-        feedback.push(procheiro_daemon.clipboard.Input.SourceFailed {
-            source,
-            stage: procheiro_daemon.clipboard.SourceStage.Commit,
-        })
+        record_source_failure(mut gate, mut feedback, source, procheiro_daemon.clipboard.SourceStage.Commit)
     }
 }
 
@@ -241,15 +233,14 @@ priv fn drain_shim_queue(mut s: Session) needs { procheiro_daemon.wayland.Shim }
     }
 }
 
-priv fn first_capture_fd(s: Session) -> i32 {
+priv fn first_capture_fd(s: Session) -> Option<i32> {
     let jobs = s.capture_fds.keys()
     for job in jobs {
-        let mapped = s.capture_fds.get_cloned(job) ?? -1i32
-        if mapped >= 0i32 {
-            return mapped
+        if s.capture_fds.get_cloned(job) is .Some(fd) {
+            return .Some(fd)
         }
     }
-    -1i32
+    .None
 }
 
 priv fn read_captures(mut s: Session) needs { procheiro_daemon.wayland.Shim } {
@@ -262,9 +253,7 @@ priv fn read_captures(mut s: Session) needs { procheiro_daemon.wayland.Shim } {
             if n > 0i32 {
                 let len: u64 = if n.to_u64() > 16384u64 { 16384u64 } else { n.to_u64() }
                 let chunk: Vec<u8> = Vec.with_capacity(len)
-                for i in 0..len {
-                    chunk.push(buf[i])
-                }
+                chunk.push_bytes(buf[0..len])
                 let queue: Vec<procheiro_daemon.clipboard.Input> = Vec.new<procheiro_daemon.clipboard.Input>()
                 queue.push(procheiro_daemon.clipboard.Input.CaptureChunk { job, bytes: chunk })
                 run_inputs(mut s, move queue)
@@ -297,7 +286,7 @@ pub fn Session.connect(prefer: i32, move config: procheiro_daemon.clipboard.Conf
         outcomes: Vec.new<procheiro_daemon.clipboard.Outcome>(),
         capture_fds: Map.new<u64, i32>(),
         closed: false,
-        last_error: "",
+        last_error: .None,
     }
     let clock: Vec<procheiro_daemon.clipboard.Input> = Vec.new<procheiro_daemon.clipboard.Input>()
     clock.push(procheiro_daemon.clipboard.Input.Tick {
@@ -331,8 +320,8 @@ pub fn Session.seat_label(s: Session, seat: i32) -> str needs { procheiro_daemon
     procheiro_daemon.wayland.seat_label(s.handle, seat)
 }
 
-/// Last backend error text, empty if no error has occurred.
-pub fn Session.last_error(s: Session) -> str {
+/// Last backend error text, or `.None` if no backend error has occurred.
+pub fn Session.last_error(s: Session) -> Option<str> {
     s.last_error.clone()
 }
 
@@ -381,9 +370,9 @@ pub fn Session.poll(mut s: Session, timeout_ms: i32) -> bool needs { procheiro_d
     let capture_fds = s.capture_fds.len()
     let wait_for: i32 = if capture_fds > 0u64 && base_wait > 50i32 { 50i32 } else { base_wait }
     let watch_fd = first_capture_fd(s)
-    let ready = procheiro_daemon.wayland.Shim.wait(s.handle, wait_for, watch_fd)
+    let ready = procheiro_daemon.wayland.wait_for(s.handle, wait_for, watch_fd)
     if ready < 0i32 {
-        s.last_error = procheiro_daemon.wayland.error_message(s.handle)
+        s.last_error = .Some(procheiro_daemon.wayland.error_message(s.handle))
         return false
     }
     if (ready & procheiro_daemon.wayland.READY_WAYLAND) != 0i32 {

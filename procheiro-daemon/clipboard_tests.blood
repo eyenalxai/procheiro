@@ -14,6 +14,25 @@ priv fn text_rules(max_bytes: u64) -> Vec<procheiro_daemon.clipboard.CaptureRule
     rules
 }
 
+priv fn mime_with_length(length: u64) -> str {
+    let mime = "text/plain;x="
+    while mime.len() < length {
+        mime.push("a")
+    }
+    mime
+}
+
+priv fn single_mime_machine(move mime: str) -> procheiro_daemon.clipboard.Machine {
+    let mimes: Vec<str> = Vec.new<str>()
+    mimes.push(mime)
+    let rules: Vec<procheiro_daemon.clipboard.CaptureRule> = Vec.new<procheiro_daemon.clipboard.CaptureRule>()
+    rules.push(procheiro_daemon.clipboard.CaptureRule { mimes, max_bytes: 64u64 })
+    let config = procheiro_daemon.clipboard.Config.with_rules(move rules)
+    let m = procheiro_daemon.clipboard.Machine.new(move config)
+    let _ = step(mut m, procheiro_daemon.clipboard.Input.SnapshotDrained)
+    m
+}
+
 priv fn text_machine(max_bytes: u64) -> procheiro_daemon.clipboard.Machine {
     let config = procheiro_daemon.clipboard.Config.with_rules(text_rules(max_bytes))
     let m = procheiro_daemon.clipboard.Machine.new(move config)
@@ -33,11 +52,7 @@ priv fn nul_mime() -> str {
     raw.push_str("text/plain")
     raw.push_byte(0u8)
     raw.push_str("hidden")
-    try {
-        std.bytes.Bytes.from_vec(move raw).into_str()?
-    } catch {
-        std.Malformed { .. } => "invalid-mime",
-    }
+    std.text.from_utf8_lossy(raw.view_of())
 }
 
 priv fn offer_text(mut m: procheiro_daemon.clipboard.Machine, seat: i32, offer: u64, move mime: str) -> procheiro_daemon.clipboard.Step {
@@ -773,6 +788,40 @@ test "offer MIME count and MIME length are bounded" {
     assert invalid.outcomes[0] == procheiro_daemon.clipboard.Outcome.CaptureSkipped {
         seat: 0i32,
         offer: 202u64,
+        reason: procheiro_daemon.clipboard.SkipReason.EmptyOffer,
+    }
+}
+
+test "MIME byte length boundary accepts 256 bytes and rejects 257" {
+    let mime255 = mime_with_length(255u64)
+    let mime256 = mime_with_length(256u64)
+    let mime257 = mime_with_length(257u64)
+    assert mime255.len() == 255u64
+    assert mime256.len() == 256u64
+    assert mime257.len() == 257u64
+
+    let m255 = single_mime_machine(mime255.clone())
+    let sel255 = offer_text(mut m255, 0i32, 301u64, mime255.clone())
+    assert sel255.actions[0] == procheiro_daemon.clipboard.Action.Receive {
+        job: 1u64,
+        offer: 301u64,
+        mime: mime255,
+    }
+
+    let m256 = single_mime_machine(mime256.clone())
+    let sel256 = offer_text(mut m256, 0i32, 302u64, mime256.clone())
+    assert sel256.actions[0] == procheiro_daemon.clipboard.Action.Receive {
+        job: 1u64,
+        offer: 302u64,
+        mime: mime256,
+    }
+
+    let m257 = single_mime_machine(mime257.clone())
+    let sel257 = offer_text(mut m257, 0i32, 303u64, mime257)
+    assert sel257.actions[0] == procheiro_daemon.clipboard.Action.DestroyOffer { offer: 303u64 }
+    assert sel257.outcomes[0] == procheiro_daemon.clipboard.Outcome.CaptureSkipped {
+        seat: 0i32,
+        offer: 303u64,
         reason: procheiro_daemon.clipboard.SkipReason.EmptyOffer,
     }
 }

@@ -21,7 +21,8 @@
 #define MAX_OFFERS 128
 #define MAX_SOURCES 64
 #define MAX_EVENTS 512
-#define MAX_MIME 256
+#define MAX_MIME_BYTES 256
+#define MAX_MIME_BUFFER (MAX_MIME_BYTES + 1)
 #define MAX_ERROR 512
 #define FLUSH_BUDGET_MS 500u
 
@@ -74,7 +75,7 @@ struct proch_event {
     int32_t code;
     uint64_t offer;
     uint64_t source;
-    char mime[MAX_MIME];
+    char mime[MAX_MIME_BUFFER];
 };
 
 struct proch_shim {
@@ -263,7 +264,7 @@ static void remove_seat(struct proch_shim *s, int seat_idx) {
 
 static void on_offer_mime(struct proch_offer *o, const char *mime) {
     if (!o || !o->shim) return;
-    if (!mime || strlen(mime) >= MAX_MIME) return;
+    if (!mime || strlen(mime) > MAX_MIME_BYTES) return;
     push_simple(o->shim, PROCH_WL_EV_MIME, o->seat, 0, o->id, 0, -1, 0, mime);
 }
 
@@ -407,7 +408,7 @@ static void on_source_send(struct proch_source *src, const char *mime, int32_t f
         if (fd >= 0) close(fd);
         return;
     }
-    const char *safe_mime = (mime && strlen(mime) < MAX_MIME) ? mime : "";
+    const char *safe_mime = (mime && strlen(mime) <= MAX_MIME_BYTES) ? mime : "";
     push_simple(src->shim, PROCH_WL_EV_SOURCE_SEND, src->seat, src->kind, 0, src->id, fd, 0, safe_mime);
 }
 
@@ -942,7 +943,7 @@ int32_t proch_wl_receive(uint64_t handle, uint64_t offer_id, const uint8_t *mime
         set_error(s, "receive on missing or stale offer");
         return -1;
     }
-    char m[MAX_MIME];
+    char m[MAX_MIME_BUFFER];
     if (copy_mime(m, sizeof(m), mime, mime_len) != 0) {
         set_error(s, "bad MIME string");
         return -1;
@@ -1051,7 +1052,7 @@ int32_t proch_wl_source_offer(uint64_t handle, uint64_t source_id, const uint8_t
         set_error(s, "offer after commit refused by shim");
         return -1;
     }
-    char m[MAX_MIME];
+    char m[MAX_MIME_BUFFER];
     if (copy_mime(m, sizeof(m), mime, mime_len) != 0) {
         set_error(s, "source_offer: bad MIME string");
         return -1;

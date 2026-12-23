@@ -3,7 +3,8 @@
 /// in the session adapter; this module consumes events and emits actions and outcomes.
 namespace procheiro_daemon.clipboard
 
-/// Bounds applied to untrusted MIME lists and strings.
+/// Bounds applied to untrusted MIME lists and strings. `MAX_MIME_BYTES` is the
+/// maximum MIME payload length and must match `MAX_MIME_BYTES` in `shim.c`.
 pub const MAX_MIME_BYTES: u64 = 256u64
 pub const MAX_MIMES_PER_OFFER: u64 = 64u64
 pub const MAX_TRACKED_OFFERS: u64 = 256u64
@@ -209,6 +210,12 @@ priv struct Chosen {
     max_bytes: u64,
 }
 
+@derive(Copy)
+priv struct PayloadLookup {
+    offer_index: u64,
+    payload_len: u64,
+}
+
 /// Clipboard capture, restore, and async send state machine.
 pub struct Machine {
     priv config: Config,
@@ -382,25 +389,26 @@ priv fn invalidate_slot(mut m: Machine, mut actions: Vec<Action>, mut outcomes: 
     }
 }
 
+priv fn detach_job_target(mut m: Machine, mut actions: Vec<Action>, job: CaptureJob) {
+    let key = slot_key(job.seat, job.kind)
+    if m.slot_job.lookup(key) is .Some(cur_job) && cur_job == job.id {
+        let _ = m.slot_job.remove(key)
+    }
+    if job.fd is .Some(fd) {
+        actions.push(Action.CloseFd { fd })
+    }
+    let _ = m.offers.remove(job.offer)
+    action_destroy_offer(mut actions, job.offer)
+    if m.current.lookup(key) is .Some(cur) && cur == job.offer {
+        let _ = m.current.remove(key)
+    }
+}
+
 priv fn fail_job_record(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, move job: CaptureJob, move reason: CaptureError) {
     let job_id = job.id
     let seat = job.seat
-    let key = slot_key(seat, job.kind)
     let offer = job.offer
-    let fd_opt = job.fd
-    if m.slot_job.lookup(key) is .Some(cur_job) && cur_job == job_id {
-        let _ = m.slot_job.remove(key)
-    }
-    if fd_opt is .Some(fd) {
-        actions.push(Action.CloseFd { fd })
-    }
-    let _ = m.offers.remove(offer)
-    if offer != 0u64 {
-        actions.push(Action.DestroyOffer { offer })
-    }
-    if m.current.lookup(key) is .Some(cur) && cur == offer {
-        let _ = m.current.remove(key)
-    }
+    detach_job_target(mut m, mut actions, job)
     outcomes.push(Outcome.CaptureFailed {
         job: job_id,
         seat,
@@ -411,24 +419,9 @@ priv fn fail_job_record(mut m: Machine, mut actions: Vec<Action>, mut outcomes: 
 }
 
 priv fn complete_job_record(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, move job: CaptureJob) {
-    let job_id = job.id
     let seat = job.seat
-    let key = slot_key(seat, job.kind)
     let offer = job.offer
-    let fd_opt = job.fd
-    if m.slot_job.lookup(key) is .Some(cur_job) && cur_job == job_id {
-        let _ = m.slot_job.remove(key)
-    }
-    if fd_opt is .Some(fd) {
-        actions.push(Action.CloseFd { fd })
-    }
-    let _ = m.offers.remove(offer)
-    if offer != 0u64 {
-        actions.push(Action.DestroyOffer { offer })
-    }
-    if m.current.lookup(key) is .Some(cur) && cur == offer {
-        let _ = m.current.remove(key)
-    }
+    detach_job_target(mut m, mut actions, job)
     let mime = job.mime
     let bytes = job.data
     outcomes.push(Outcome.Captured { seat, offer, mime, bytes })
@@ -466,7 +459,7 @@ priv fn source_payload_len(m: Machine, source: u64, offer_index: u64) -> Option<
     }
 }
 
-priv fn send_chunk_bytes(m: Machine, source: u64, offer_index: u64, offset: u64) -> Option<(Vec<u8>, u64)> {
+priv fn send_chunk_bytes(m: Machine, source: u64, offer_index: u64, offset: u64) -> Option<Vec<u8>> {
     match m.sources.get_view(source) {
         .None => .None,
         .Some(src) => match src.offers.get_view(offer_index) {
@@ -478,17 +471,15 @@ priv fn send_chunk_bytes(m: Machine, source: u64, offer_index: u64, offset: u64)
                 } else {
                     let remaining = total - offset
                     let take = if remaining > SEND_CHUNK_BYTES { SEND_CHUNK_BYTES } else { remaining }
-                    let chunk = offer.bytes.slice(offset, offset + take)
-                    .Some((chunk, total))
+                    .Some(offer.bytes.slice(offset, offset + take))
                 }
             },
         },
     }
 }
 
-priv fn next_chunk_for(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, move ob: Outbound, move chunk_result: Option<(Vec<u8>, u64)>) {
-    if chunk_result is .Some(pair) {
-        let chunk = pair.0
+priv fn next_chunk_for(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, move ob: Outbound, move chunk_opt: Option<Vec<u8>>) {
+    if chunk_opt is .Some(chunk) {
         let out_id = ob.id
         let fd = ob.fd
         ob.in_flight = true
@@ -499,6 +490,20 @@ priv fn next_chunk_for(mut m: Machine, mut actions: Vec<Action>, mut outcomes: V
         actions.push(Action.CloseFd { fd: ob.fd })
         outcomes.push(Outcome.SendFailed { source: ob.source, mime: ob.mime, fd: ob.fd })
     }
+}
+
+priv fn lookup_payload(m: Machine, source: u64, mime: str) -> Option<PayloadLookup> {
+    let .Some(src) = m.sources.get_view(source) else {
+        return .None
+    }
+    let index_opt = src.offers.find_index { offer => offer.mime == mime }
+    let .Some(offer_index) = index_opt else {
+        return .None
+    }
+    let .Some(offer) = src.offers.get_view(offer_index) else {
+        return .None
+    }
+    .Some(PayloadLookup { offer_index, payload_len: offer.bytes.len() })
 }
 
 priv fn handle_seat_added(mut m: Machine, mut outcomes: Vec<Outcome>, seat: i32) {
@@ -695,31 +700,13 @@ priv fn handle_source_send(mut m: Machine, mut actions: Vec<Action>, mut outcome
         outcomes.push(Outcome.SendFailed { source, mime, fd })
         return
     }
-    let offer_index: u64 = 0u64
-    let found: bool = false
-    let total: u64 = 0u64
-    match m.sources.get_view(source) {
-        .None => {},
-        .Some(src) => {
-            let count = src.offers.len()
-            let i: u64 = 0u64
-            while i < count {
-                if src.offers[i].mime == mime {
-                    offer_index = i
-                    total = src.offers[i].bytes.len()
-                    found = true
-                    break
-                }
-                i += 1u64
-            }
-        },
-    }
-    if !found {
+    let lookup_opt = lookup_payload(m, source, mime)
+    let .Some(lookup) = lookup_opt else {
         actions.push(Action.CloseFd { fd })
         outcomes.push(Outcome.SendFailed { source, mime, fd })
         return
     }
-    if total == 0u64 {
+    if lookup.payload_len == 0u64 {
         actions.push(Action.CloseFd { fd })
         outcomes.push(Outcome.SendServed { source, mime, fd, bytes: 0u64 })
         return
@@ -731,12 +718,12 @@ priv fn handle_source_send(mut m: Machine, mut actions: Vec<Action>, mut outcome
         fd,
         source,
         mime,
-        offer_index,
+        offer_index: lookup.offer_index,
         offset: 0u64,
         in_flight: false,
         blocked: false,
     }
-    let chunk_opt = send_chunk_bytes(m, source, offer_index, 0u64)
+    let chunk_opt = send_chunk_bytes(m, source, lookup.offer_index, 0u64)
     next_chunk_for(mut m, mut actions, mut outcomes, outbound, chunk_opt)
 }
 
@@ -861,13 +848,20 @@ priv fn handle_restore(mut m: Machine, mut actions: Vec<Action>, mut outcomes: V
     outcomes.push(Outcome.RestoreStarted { source: source_id, seat })
 }
 
-priv fn handle_source_failed(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, source: u64, stage: SourceStage) {
+priv fn forget_source(mut m: Machine, source: u64) -> bool {
     let removed = m.sources.remove(source)
     let .Some(rec) = removed else {
-        return
+        return false
     }
     if rec.echo_pending {
         decrement_echo(mut m, rec.seat, rec.primary)
+    }
+    true
+}
+
+priv fn handle_source_failed(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, source: u64, stage: SourceStage) {
+    if !forget_source(mut m, source) {
+        return
     }
     close_outbounds_for_source(mut m, mut actions, mut outcomes, source)
     if stage != SourceStage.Create {
@@ -877,15 +871,8 @@ priv fn handle_source_failed(mut m: Machine, mut actions: Vec<Action>, mut outco
 }
 
 priv fn handle_source_cancelled(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, source: u64) {
-    let removed = m.sources.remove(source)
-    let .Some(rec) = removed else {
+    if !forget_source(mut m, source) {
         return
-    }
-    let seat = rec.seat
-    let primary = rec.primary
-    let echo_pending = rec.echo_pending
-    if echo_pending {
-        decrement_echo(mut m, seat, primary)
     }
     close_outbounds_for_source(mut m, mut actions, mut outcomes, source)
     actions.push(Action.DestroySource { source })

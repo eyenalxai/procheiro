@@ -122,6 +122,23 @@ priv fn print_connection(s: procheiro_daemon.session.Session) needs { procheiro_
     }
 }
 
+priv fn build_capture_rules(args: [std.bytes.Bytes], max_bytes: u64) -> Option<Vec<procheiro_daemon.clipboard.CaptureRule>> {
+    let values = collect_values(args, b"--capture-mime")
+    if values.len() == 0u64 {
+        return .Some(harness_rules(max_bytes))
+    }
+    let rules: Vec<procheiro_daemon.clipboard.CaptureRule> = Vec.new<procheiro_daemon.clipboard.CaptureRule>()
+    for raw in move values {
+        let .Some(mime) = bytes_str(raw) else {
+            return .None
+        }
+        let mimes: Vec<str> = Vec.new<str>()
+        mimes.push(mime)
+        rules.push(procheiro_daemon.clipboard.CaptureRule { mimes, max_bytes })
+    }
+    .Some(rules)
+}
+
 priv fn parse_blocked_mimes(args: [std.bytes.Bytes]) -> Option<Vec<str>> {
     let values = collect_values(args, b"--block")
     let blocked: Vec<str> = Vec.new<str>()
@@ -134,18 +151,76 @@ priv fn parse_blocked_mimes(args: [std.bytes.Bytes]) -> Option<Vec<str>> {
     .Some(blocked)
 }
 
+priv fn report_backend_error(session: procheiro_daemon.session.Session) needs { std.sys.Stdio } {
+    match procheiro_daemon.session.Session.last_error(session) {
+        .Some(message) => say("backend error: ${message}\n"),
+        .None => say("backend error\n"),
+    }
+}
+
+@derive(Copy)
+priv struct CaptureState {
+    done: bool,
+    result_code: u8,
+}
+
+priv fn apply_capture_outcome(mut state: CaptureState, move outcome: procheiro_daemon.clipboard.Outcome, out_path: Option<std.path.OsPath>) needs { std.sys.Stdio, std.sys.Fs } {
+    match move outcome {
+        .Captured { mime, bytes, .. } => {
+            let size = bytes.len()
+            if out_path is .Some(path) {
+                try {
+                    std.sys.Fs.write_atomic_os(path, bytes)?
+                } catch {
+                    std.sys.IoError { .. } => {
+                        say("write failed path=${std.path.OsPath.display_safe(path)}\n")
+                        state.result_code = 1u8
+                        state.done = true
+                        return
+                    },
+                }
+                say("captured mime=${mime} bytes=${size} path=${std.path.OsPath.display_safe(path)}\n")
+            } else {
+                say("captured mime=${mime} bytes=${size}\n")
+            }
+            state.result_code = 0u8
+            state.done = true
+        },
+        .CaptureSkipped { reason, .. } => {
+            say("capture skipped reason=${std.text.show(reason)}\n")
+            state.result_code = 10u8
+            state.done = true
+        },
+        .CaptureFailed { reason, .. } => {
+            say("capture failed reason=${std.text.show(reason)}\n")
+            state.result_code = 1u8
+            state.done = true
+        },
+        .DeviceRemoved { seat } => {
+            say("device removed seat=${seat}\n")
+            state.result_code = 2u8
+            state.done = true
+        },
+        .CaptureCancelled { .. } | .SelfEchoSuppressed { .. } | .PrimaryIgnored { .. } | .SelectionCleared { .. } | .RestoreStarted { .. } | .RestoreFailed { .. } | .SendServed { .. } | .SendFailed { .. } | .SourceCancelled { .. } | .SeatAdded { .. } => {},
+    }
+}
+
 priv fn capture_command(args: [std.bytes.Bytes]) -> u8 needs { procheiro_daemon.wayland.Shim, std.sys.Stdio, std.sys.Fs } {
     let prefer = parse_protocol(args)
     let duration_ms = parse_u64_arg(args, b"--duration-ms", 1500u64)
     let max_bytes = parse_u64_arg(args, b"--max-bytes", 4u64 * 1024u64 * 1024u64)
     let out_path = parse_os_path(args, b"--out")
+    let rules_opt = build_capture_rules(args, max_bytes)
+    let .Some(rules) = rules_opt else {
+        say("usage: --capture-mime requires a UTF-8 MIME string\n")
+        return 2u8
+    }
     let blocked_opt = parse_blocked_mimes(args)
     let .Some(blocked) = blocked_opt else {
         say("usage: --block requires a UTF-8 MIME string\n")
         return 2u8
     }
 
-    let rules = harness_rules(max_bytes)
     let config = procheiro_daemon.clipboard.Config.with_rules(move rules)
     config.blocked_mimes = move blocked
     let session = try {
@@ -158,68 +233,26 @@ priv fn capture_command(args: [std.bytes.Bytes]) -> u8 needs { procheiro_daemon.
     }
     print_connection(session)
     let deadline = procheiro_daemon.wayland.Shim.now_ms() + duration_ms
-    let done = false
-    let result_code: u8 = 1u8
-    while !done {
+    let state = CaptureState { done: false, result_code: 1u8 }
+    while !state.done {
         if !procheiro_daemon.session.Session.poll(mut session, 25i32) {
-            let message = procheiro_daemon.session.Session.last_error(session)
-            say("backend error: ${message}\n")
-            result_code = 2u8
-            done = true
+            report_backend_error(session)
+            state.result_code = 2u8
+            state.done = true
         } else {
             let outcomes = procheiro_daemon.session.Session.take_outcomes(mut session)
             for outcome in move outcomes {
-                match move outcome {
-                    .Captured { mime, bytes, .. } => {
-                        let size = bytes.len()
-                        if out_path is .Some(path) {
-                            try {
-                                std.sys.Fs.write_atomic_os(path, bytes)?
-                            } catch {
-                                std.sys.IoError { .. } => {
-                                    say("write failed path=${std.path.OsPath.display_safe(path)}\n")
-                                    result_code = 1u8
-                                    done = true
-                                },
-                            }
-                            if !done {
-                                say("captured mime=${mime} bytes=${size} path=${std.path.OsPath.display_safe(path)}\n")
-                                result_code = 0u8
-                                done = true
-                            }
-                        } else {
-                            say("captured mime=${mime} bytes=${size}\n")
-                            result_code = 0u8
-                            done = true
-                        }
-                    },
-                    .CaptureSkipped { reason, .. } => {
-                        say("capture skipped reason=${std.text.show(reason)}\n")
-                        result_code = 10u8
-                        done = true
-                    },
-                    .CaptureFailed { reason, .. } => {
-                        say("capture failed reason=${std.text.show(reason)}\n")
-                        result_code = 1u8
-                        done = true
-                    },
-                    .DeviceRemoved { seat } => {
-                        say("device removed seat=${seat}\n")
-                        result_code = 2u8
-                        done = true
-                    },
-                    .CaptureCancelled { .. } | .SelfEchoSuppressed { .. } | .PrimaryIgnored { .. } | .SelectionCleared { .. } | .RestoreStarted { .. } | .RestoreFailed { .. } | .SendServed { .. } | .SendFailed { .. } | .SourceCancelled { .. } | .SeatAdded { .. } => {},
-                }
+                apply_capture_outcome(mut state, move outcome, out_path)
             }
-            if !done && procheiro_daemon.wayland.Shim.now_ms() >= deadline {
+            if !state.done && procheiro_daemon.wayland.Shim.now_ms() >= deadline {
                 say("capture timed out with no selection\n")
-                result_code = 1u8
-                done = true
+                state.result_code = 1u8
+                state.done = true
             }
         }
     }
     procheiro_daemon.session.Session.close(mut session)
-    result_code
+    state.result_code
 }
 
 priv fn read_payload_file(path: std.path.OsPath) -> Option<Vec<u8>> needs { std.sys.Stdio, std.sys.Fs } {
@@ -231,6 +264,72 @@ priv fn read_payload_file(path: std.path.OsPath) -> Option<Vec<u8>> needs { std.
             .None
         },
     }
+}
+
+priv fn restore_started(move outcomes: Vec<procheiro_daemon.clipboard.Outcome>, mime: str, byte_count: u64) -> bool needs { std.sys.Stdio } {
+    let started = false
+    for outcome in move outcomes {
+        match move outcome {
+            .RestoreStarted { source, .. } => {
+                started = true
+                say("restoring source=${source} mime=${mime} bytes=${byte_count}\n")
+            },
+            .RestoreFailed { reason } => {
+                say("restore failed reason=${std.text.show(reason)}\n")
+            },
+            .SeatAdded { .. } | .Captured { .. } | .CaptureSkipped { .. } | .CaptureCancelled { .. } | .CaptureFailed { .. } | .SelfEchoSuppressed { .. } | .PrimaryIgnored { .. } | .SelectionCleared { .. } | .SendServed { .. } | .SendFailed { .. } | .SourceCancelled { .. } | .DeviceRemoved { .. } => {},
+        }
+    }
+    started
+}
+
+@derive(Copy)
+priv struct RestoreCounts {
+    self_echo: u64 = 0u64,
+    served: u64 = 0u64,
+    cancelled: u64 = 0u64,
+    failed: u64 = 0u64,
+}
+
+priv fn record_restore_outcome(mut counts: RestoreCounts, move outcome: procheiro_daemon.clipboard.Outcome) needs { std.sys.Stdio } {
+    match move outcome {
+        .SelfEchoSuppressed { seat, offer } => {
+            counts.self_echo += 1u64
+            say("self-echo suppressed seat=${seat} offer=${offer}\n")
+        },
+        .SendServed { source, mime, fd, bytes } => {
+            counts.served += 1u64
+            say("served source=${source} mime=${mime} fd=${fd} bytes=${bytes} rc=0\n")
+        },
+        .SendFailed { source, mime, fd } => {
+            counts.failed += 1u64
+            say("send failed source=${source} mime=${mime} fd=${fd}\n")
+        },
+        .SourceCancelled { source } => {
+            counts.cancelled += 1u64
+            say("source cancelled source=${source}\n")
+        },
+        .SeatAdded { .. } | .Captured { .. } | .CaptureSkipped { .. } | .CaptureCancelled { .. } | .CaptureFailed { .. } | .PrimaryIgnored { .. } | .SelectionCleared { .. } | .RestoreStarted { .. } | .RestoreFailed { .. } | .DeviceRemoved { .. } => {},
+    }
+}
+
+priv fn run_restore_loop(mut session: procheiro_daemon.session.Session, duration_ms: u64) -> bool needs { procheiro_daemon.wayland.Shim, std.sys.Stdio } {
+    let deadline = procheiro_daemon.wayland.Shim.now_ms() + duration_ms
+    let counts = RestoreCounts {}
+    let backend_ok = true
+    while procheiro_daemon.wayland.Shim.now_ms() < deadline {
+        if !procheiro_daemon.session.Session.poll(mut session, 25i32) {
+            report_backend_error(session)
+            backend_ok = false
+            break
+        }
+        let outcomes = procheiro_daemon.session.Session.take_outcomes(mut session)
+        for outcome in move outcomes {
+            record_restore_outcome(mut counts, move outcome)
+        }
+    }
+    say("restore summary self_echo=${counts.self_echo} served=${counts.served} cancelled=${counts.cancelled} failed=${counts.failed}\n")
+    backend_ok
 }
 
 priv fn restore_command(args: [std.bytes.Bytes]) -> u8 needs { procheiro_daemon.wayland.Shim, std.sys.Stdio, std.sys.Fs } {
@@ -313,68 +412,18 @@ priv fn restore_command(args: [std.bytes.Bytes]) -> u8 needs { procheiro_daemon.
 
     procheiro_daemon.session.Session.restore(mut session, 0i32, move offers)
     let after_restore = procheiro_daemon.session.Session.take_outcomes(mut session)
-    let started = false
-    for outcome in move after_restore {
-        match move outcome {
-            .RestoreStarted { source, .. } => {
-                started = true
-                say("restoring source=${source} mime=${mime} bytes=${byte_count}\n")
-            },
-            .RestoreFailed { reason } => {
-                say("restore failed reason=${std.text.show(reason)}\n")
-            },
-            .SeatAdded { .. } | .Captured { .. } | .CaptureSkipped { .. } | .CaptureCancelled { .. } | .CaptureFailed { .. } | .SelfEchoSuppressed { .. } | .PrimaryIgnored { .. } | .SelectionCleared { .. } | .SendServed { .. } | .SendFailed { .. } | .SourceCancelled { .. } | .DeviceRemoved { .. } => {},
-        }
-    }
-    if !started {
+    if !restore_started(move after_restore, mime, byte_count) {
         procheiro_daemon.session.Session.close(mut session)
         return 1u8
     }
-
-    let deadline = procheiro_daemon.wayland.Shim.now_ms() + duration_ms
-    let self_echo: u64 = 0u64
-    let served: u64 = 0u64
-    let cancelled: u64 = 0u64
-    let failed: u64 = 0u64
-    let backend_ok = true
-    while procheiro_daemon.wayland.Shim.now_ms() < deadline {
-        if !procheiro_daemon.session.Session.poll(mut session, 25i32) {
-            let message = procheiro_daemon.session.Session.last_error(session)
-            say("backend error: ${message}\n")
-            backend_ok = false
-            break
-        }
-        let outcomes = procheiro_daemon.session.Session.take_outcomes(mut session)
-        for outcome in move outcomes {
-            match move outcome {
-                .SelfEchoSuppressed { seat, offer } => {
-                    self_echo += 1u64
-                    say("self-echo suppressed seat=${seat} offer=${offer}\n")
-                },
-                .SendServed { source, mime: served_mime, fd, bytes } => {
-                    served += 1u64
-                    say("served source=${source} mime=${served_mime} fd=${fd} bytes=${bytes} rc=0\n")
-                },
-                .SendFailed { source, mime: failed_mime, fd } => {
-                    failed += 1u64
-                    say("send failed source=${source} mime=${failed_mime} fd=${fd}\n")
-                },
-                .SourceCancelled { source } => {
-                    cancelled += 1u64
-                    say("source cancelled source=${source}\n")
-                },
-                .SeatAdded { .. } | .Captured { .. } | .CaptureSkipped { .. } | .CaptureCancelled { .. } | .CaptureFailed { .. } | .PrimaryIgnored { .. } | .SelectionCleared { .. } | .RestoreStarted { .. } | .RestoreFailed { .. } | .DeviceRemoved { .. } => {},
-            }
-        }
-    }
-    say("restore summary self_echo=${self_echo} served=${served} cancelled=${cancelled} failed=${failed}\n")
+    let backend_ok = run_restore_loop(mut session, duration_ms)
     procheiro_daemon.session.Session.close(mut session)
     if backend_ok { 0u8 } else { 2u8 }
 }
 
 priv fn run(args: [std.bytes.Bytes]) -> u8 needs { procheiro_daemon.wayland.Shim, std.sys.Stdio, std.sys.Fs } {
     if args.len() == 0u64 {
-        say("usage: procheiro-wl-harness capture [--protocol auto|ext|wlr] [--duration-ms N] [--max-bytes N] [--out PATH] [--block MIME]...\n")
+        say("usage: procheiro-wl-harness capture [--protocol auto|ext|wlr] [--duration-ms N] [--max-bytes N] [--out PATH] [--capture-mime MIME]... [--block MIME]...\n")
         say("       procheiro-wl-harness restore --mime MIME (--text TEXT | --file PATH) [--extra-mime MIME --extra-file PATH] [--protocol ...] [--duration-ms N]\n")
         return 2u8
     }
