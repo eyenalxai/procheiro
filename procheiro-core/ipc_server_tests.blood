@@ -1,0 +1,324 @@
+namespace procheiro_core_tests
+
+priv fn temp_paths(td: std.r#test.TempDir) -> procheiro_core.Paths {
+    let base: str = std.r#test.TempDir.path(td)
+    let runtime_dir: str = std.path.join(base, procheiro_core.RUNTIME_DIR_NAME)
+    procheiro_core.Paths {
+        state_dir: std.path.join(base, procheiro_core.STATE_DIR_NAME),
+        runtime_dir,
+        db_path: std.path.join(base, procheiro_core.DB_FILE_NAME),
+        blobs_dir: std.path.join(base, procheiro_core.BLOBS_DIR_NAME),
+        thumbs_dir: std.path.join(base, procheiro_core.THUMBS_DIR_NAME),
+        socket_path: std.path.join(runtime_dir, procheiro_core.SOCKET_FILE_NAME),
+        lock_path: std.path.join(runtime_dir, procheiro_core.LOCK_FILE_NAME),
+    }
+}
+
+priv fn mode_of(path: str) -> u16 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let stat: std.sys.Stat = std.sys.Fs.lstat(path)?
+    stat.mode & 0o777u16
+}
+
+priv fn server_status(id: u64, move command: procheiro_core.Command) -> procheiro_core.Response {
+    let _ = command
+    procheiro_core.Response.ok(
+        id,
+        procheiro_core.ResultBody.Status(procheiro_core.StatusInfo {
+            paused: false,
+            entries: 12u64,
+            pinned: 2u64,
+            bytes: 2048u64,
+            daemon_version: "ipc-test",
+        }),
+    )
+}
+
+priv fn attempt_start(paths: procheiro_core.Paths) -> Option<procheiro_core.ServerError> needs { std.sys.Fs, std.sys.Unix, procheiro_core.FilePermissions } {
+    try {
+        let server = procheiro_core.Server.start(paths)?
+        procheiro_core.Server.close(move server)
+        .None
+    } catch {
+        error => .Some(error),
+    }
+}
+
+test "server creates owner-only paths and round-trips a request" {
+    provide { std.sys.Host, std.mem.Arena, procheiro_core.FilePermissions.Live } {
+        let td = std.r#test.TempDir.with_prefix("prochsrv")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = temp_paths(td)
+        let server = procheiro_core.Server.start(paths)?
+        defer procheiro_core.Server.close(move server)
+        assert mode_of(paths.runtime_dir)? == 0o700u16
+        assert mode_of(paths.socket_path)? == 0o600u16
+        assert mode_of(paths.lock_path)? == 0o600u16
+        let uid: u32 = std.os.current_euid() ?? 0u32
+        assert server.expected_uid() == uid
+
+        let client = std.sys.Unix.connect(paths.socket_path)?
+        defer std.sys.Net.close_quiet(move client)
+        let conn = server.accept()?
+        defer procheiro_core.Connection.close(move conn)
+        assert conn.peer_uid() == uid
+        assert !conn.subscribed()
+
+        let router = procheiro_core.Router.new()
+        router.set_status(server_status)
+        let subscribers = procheiro_core.Subscribers.new()
+        let request = procheiro_core.Request.new(21u64, procheiro_core.Command.Status)
+        procheiro_core.send_request(client, request)?
+        let outcome = conn.process_request(router, mut subscribers)
+        assert outcome == procheiro_core.ServeOutcome.Replied { id: 21u64, subscribed: false }
+        let reader = procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
+        let response = procheiro_core.read_response(client, mut reader)?
+        assert response.version == procheiro_core.PROTOCOL_VERSION
+        assert response.id == 21u64
+        assert response.error is .None
+        assert response.result is .Some(procheiro_core.ResultBody.Status(info)) && info.entries == 12u64
+    }
+}
+
+test "server close removes socket path and releases the lock" {
+    provide { std.sys.Host, std.mem.Arena, procheiro_core.FilePermissions.Live } {
+        let td = std.r#test.TempDir.with_prefix("prochclose")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = temp_paths(td)
+        let first = procheiro_core.Server.start(paths)?
+        procheiro_core.Server.close(move first)
+        assert !std.sys.Fs.exists(paths.socket_path)?
+        assert std.sys.Fs.exists(paths.lock_path)?
+        assert mode_of(paths.lock_path)? == 0o600u16
+
+        let second = procheiro_core.Server.start(paths)?
+        let second_mode: Option<u16> = try { .Some(mode_of(paths.socket_path)?) } catch { std.sys.IoError { .. } => .None }
+        procheiro_core.Server.close(move second)
+        assert second_mode == .Some(0o600u16)
+        assert !std.sys.Fs.exists(paths.socket_path)?
+    }
+}
+
+test "server takes a single-daemon lock and cleans a stale socket" {
+    provide { std.sys.Host, std.mem.Arena, procheiro_core.FilePermissions.Live } {
+        let td = std.r#test.TempDir.with_prefix("prochlock")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = temp_paths(td)
+        std.sys.Fs.create_dir_mode(paths.runtime_dir, 0o700u32)?
+        let stale = std.sys.Unix.listen(paths.socket_path, 1)?
+        std.sys.Net.close_quiet(move stale)
+        assert std.sys.Fs.exists(paths.socket_path)?
+
+        let server = procheiro_core.Server.start(paths)?
+        defer procheiro_core.Server.close(move server)
+        assert mode_of(paths.socket_path)? == 0o600u16
+        assert mode_of(paths.lock_path)? == 0o600u16
+        assert attempt_start(paths) == .Some(procheiro_core.ServerError.Locked)
+
+        let client = std.sys.Unix.connect(paths.socket_path)?
+        defer std.sys.Net.close_quiet(move client)
+        let conn = server.accept()?
+        defer procheiro_core.Connection.close(move conn)
+        let router = procheiro_core.Router.new()
+        router.set_status(server_status)
+        let subscribers = procheiro_core.Subscribers.new()
+        procheiro_core.send_request(client, procheiro_core.Request.new(1u64, procheiro_core.Command.Status))?
+        assert conn.process_request(router, mut subscribers) == procheiro_core.ServeOutcome.Replied { id: 1u64, subscribed: false }
+        let reader = procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
+        let response = procheiro_core.read_response(client, mut reader)?
+        assert response.id == 1u64
+        assert response.result is .Some(procheiro_core.ResultBody.Status(_))
+    }
+}
+
+test "server leaves an active socket alone and rejects non-socket paths" {
+    provide { std.sys.Host, std.mem.Arena, procheiro_core.FilePermissions.Live } {
+        let td = std.r#test.TempDir.with_prefix("prochlive")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = temp_paths(td)
+        std.sys.Fs.create_dir_mode(paths.runtime_dir, 0o700u32)?
+        let live = std.sys.Unix.listen(paths.socket_path, 1)?
+        defer std.sys.Net.close_quiet(move live)
+        assert attempt_start(paths) == .Some(procheiro_core.ServerError.SocketInUse)
+        let probe = std.sys.Unix.connect(paths.socket_path)?
+        std.sys.Net.close_quiet(move probe)
+
+        let td2 = std.r#test.TempDir.with_prefix("prochunsafe")?
+        defer std.r#test.TempDir.close_quiet(move td2)
+        let paths2 = temp_paths(td2)
+        std.sys.Fs.create_dir_mode(paths2.runtime_dir, 0o700u32)?
+        std.sys.write_text(paths2.socket_path, "not a socket")?
+        assert attempt_start(paths2) == .Some(procheiro_core.ServerError.SocketPathUnsafe)
+        assert std.sys.Fs.exists(paths2.socket_path)?
+    }
+}
+
+test "peer verification uses real Unix peer credentials" {
+    provide { std.sys.Host } {
+        let (client, server) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move client)
+        defer std.sys.Net.close_quiet(move server)
+        let uid: u32 = std.os.current_euid() ?? 0u32
+        assert procheiro_core.peer_uid(server)? == uid
+        assert procheiro_core.verify_peer(server, uid)? == uid
+        let wrong: u32 = if uid == 0u32 { 1u32 } else { uid - 1u32 }
+        let result: Option<procheiro_core.ServerError> = try {
+            let _ = procheiro_core.verify_peer(server, wrong)?
+            .None
+        } catch {
+            error => .Some(error),
+        }
+        assert result == .Some(procheiro_core.ServerError.PeerMismatch)
+    }
+}
+
+test "server rejects oversized, malformed, and wrong-version frames without leaking payloads" {
+    provide { std.sys.Host, std.mem.Arena, procheiro_core.FilePermissions.Live } {
+        let td = std.r#test.TempDir.with_prefix("prochframe")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = temp_paths(td)
+        let options = procheiro_core.ServerOptions { backlog: 4i32, max_frame_bytes: 64u64 }
+        let server = procheiro_core.Server.start_with(paths, options)?
+        defer procheiro_core.Server.close(move server)
+        let router = procheiro_core.Router.new()
+        router.set_status(server_status)
+        let subscribers = procheiro_core.Subscribers.new()
+
+        let client = procheiro_core.connect(paths.socket_path)?
+        defer std.sys.Net.close_quiet(move client)
+        let conn = server.accept()?
+        defer procheiro_core.Connection.close(move conn)
+        let oversized: Vec<u8> = std.bytes.of_str("secret-payload")
+        let flood = std.bytes.Bytes.with_capacity(1024u64)
+        for _ in 0..20u64 {
+            flood.push_bytes(oversized.view_of())
+        }
+        std.sys.Net.send(client, flood.view_of())?
+        assert conn.process_request(router, mut subscribers) == procheiro_core.ServeOutcome.Rejected
+        let reader = procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
+        let oversized_response = procheiro_core.read_response(client, mut reader)?
+        assert oversized_response.id == 0u64
+        assert oversized_response.error is .Some(error) && error.code == procheiro_core.ErrorCode.TooLarge
+        assert oversized_response.error is .Some(error) && !error.message.is_empty()
+        assert oversized_response.error is .Some(error) && error.message.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES
+        assert oversized_response.error is .Some(error) && !error.message.contains("secret")
+
+        let client2 = procheiro_core.connect(paths.socket_path)?
+        defer std.sys.Net.close_quiet(move client2)
+        let conn2 = server.accept()?
+        defer procheiro_core.Connection.close(move conn2)
+        let malformed: Vec<u8> = std.bytes.of_str("not-json-secret\n")
+        std.sys.Net.send(client2, malformed.view_of())?
+        assert conn2.process_request(router, mut subscribers) == procheiro_core.ServeOutcome.Rejected
+        let reader2 = procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
+        let malformed_response = procheiro_core.read_response(client2, mut reader2)?
+        assert malformed_response.id == 0u64
+        assert malformed_response.error is .Some(error) && error.code == procheiro_core.ErrorCode.MalformedFrame
+        assert malformed_response.error is .Some(error) && !error.message.is_empty()
+        assert malformed_response.error is .Some(error) && error.message.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES
+        assert malformed_response.error is .Some(error) && !error.message.contains("secret")
+
+        let client3 = procheiro_core.connect(paths.socket_path)?
+        defer std.sys.Net.close_quiet(move client3)
+        let conn3 = server.accept()?
+        defer procheiro_core.Connection.close(move conn3)
+        let wrong_request = procheiro_core.Request {
+            version: 2u32,
+            id: 77u64,
+            command: procheiro_core.Command.Status,
+        }
+        let wrong_frame = procheiro_core.encode_frame<procheiro_core.Request>(wrong_request)?
+        let wrong_bytes: Vec<u8> = std.bytes.of_str(wrong_frame)
+        std.sys.Net.send(client3, wrong_bytes.view_of())?
+        assert conn3.process_request(router, mut subscribers) == procheiro_core.ServeOutcome.Rejected
+        let reader3 = procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
+        let version_response = procheiro_core.read_response(client3, mut reader3)?
+        assert version_response.id == 77u64
+        assert version_response.error is .Some(error) && error.code == procheiro_core.ErrorCode.UnsupportedVersion
+        assert version_response.error is .Some(error) && error.message.contains("2")
+        assert version_response.error is .Some(error) && error.message.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES
+
+        let client4 = procheiro_core.connect(paths.socket_path)?
+        defer std.sys.Net.close_quiet(move client4)
+        let conn4 = server.accept()?
+        defer procheiro_core.Connection.close(move conn4)
+        let reader4 = procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
+        procheiro_core.send_request(client4, procheiro_core.Request.new(5u64, procheiro_core.Command.Pause))?
+        assert conn4.process_request(router, mut subscribers) == procheiro_core.ServeOutcome.Replied { id: 5u64, subscribed: false }
+        let unknown_response = procheiro_core.read_response(client4, mut reader4)?
+        assert unknown_response.id == 5u64
+        assert unknown_response.result is .None
+        assert unknown_response.error is .Some(error) && error.code == procheiro_core.ErrorCode.Unsupported
+        assert unknown_response.error is .Some(error) && error.message.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES
+        procheiro_core.send_request(client4, procheiro_core.Request.new(6u64, procheiro_core.Command.Status))?
+        assert conn4.process_request(router, mut subscribers) == procheiro_core.ServeOutcome.Replied { id: 6u64, subscribed: false }
+        let handled_response = procheiro_core.read_response(client4, mut reader4)?
+        assert handled_response.id == 6u64
+        assert handled_response.result is .Some(procheiro_core.ResultBody.Status(info)) && info.entries == 12u64
+    }
+}
+
+test "server delivers subscribed events over a real socket" {
+    provide { std.sys.Host, std.mem.Arena, procheiro_core.FilePermissions.Live } {
+        let td = std.r#test.TempDir.with_prefix("prochsub")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = temp_paths(td)
+        let server = procheiro_core.Server.start(paths)?
+        defer procheiro_core.Server.close(move server)
+        let client1 = procheiro_core.connect(paths.socket_path)?
+        defer std.sys.Net.close_quiet(move client1)
+        let conn1 = server.accept()?
+        defer procheiro_core.Connection.close(move conn1)
+        let client2 = procheiro_core.connect(paths.socket_path)?
+        defer std.sys.Net.close_quiet(move client2)
+        let conn2 = server.accept()?
+        defer procheiro_core.Connection.close(move conn2)
+
+        let router = procheiro_core.Router.new()
+        router.set_status(server_status)
+        let subscribers = procheiro_core.Subscribers.new()
+
+        procheiro_core.send_request(client1, procheiro_core.Request.new(31u64, procheiro_core.Command.Subscribe))?
+        assert conn1.process_request(router, mut subscribers) == procheiro_core.ServeOutcome.Replied { id: 31u64, subscribed: true }
+        assert conn1.subscribed()
+        assert subscribers.len() == 1u64
+        assert subscribers.contains(procheiro_core.Connection.fd(conn1))
+        let reader1 = procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
+        let subscribe_response = procheiro_core.read_response(client1, mut reader1)?
+        assert subscribe_response.id == 31u64
+        assert subscribe_response.result is .Some(procheiro_core.ResultBody.Subscribe(result)) && result.subscribed
+
+        procheiro_core.send_request(client2, procheiro_core.Request.new(32u64, procheiro_core.Command.Status))?
+        assert conn2.process_request(router, mut subscribers) == procheiro_core.ServeOutcome.Replied { id: 32u64, subscribed: false }
+        assert !conn2.subscribed()
+        assert subscribers.len() == 1u64
+        let reader2 = procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
+        let status_response = procheiro_core.read_response(client2, mut reader2)?
+        assert status_response.id == 32u64
+        assert status_response.result is .Some(procheiro_core.ResultBody.Status(_))
+
+        let event = procheiro_core.Event.new(procheiro_core.EventBody.Changed { revision: 7u64 })
+        let report = subscribers.broadcast(event)
+        assert report.delivered == 1u64
+        assert report.dropped == 0u64
+        assert procheiro_core.read_event(client1, mut reader1)? == event
+
+        subscribers.unsubscribe(procheiro_core.Connection.fd(conn1))
+        assert subscribers.len() == 0u64
+        let report_two = subscribers.broadcast(procheiro_core.Event.new(procheiro_core.EventBody.Changed { revision: 8u64 }))
+        assert report_two.delivered == 0u64
+        assert report_two.dropped == 0u64
+    }
+}
+
+test "server repairs a pre-existing runtime directory to owner-only mode" {
+    provide { std.sys.Host, std.mem.Arena, procheiro_core.FilePermissions.Live } {
+        let td = std.r#test.TempDir.with_prefix("prochdir")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = temp_paths(td)
+        std.sys.Fs.create_dir_mode(paths.runtime_dir, 0o755u32)?
+        let server = procheiro_core.Server.start(paths)?
+        defer procheiro_core.Server.close(move server)
+        assert mode_of(paths.runtime_dir)? == 0o700u16
+        assert mode_of(paths.socket_path)? == 0o600u16
+    }
+}

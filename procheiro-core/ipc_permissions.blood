@@ -1,0 +1,34 @@
+/// Owner-only permission changes for filesystem paths the daemon publishes.
+namespace procheiro_core
+
+/// Why a permission change failed.
+@derive(Copy, std.Eq, std.Show)
+pub enum PermissionError {
+    InvalidPath,
+    Failed,
+}
+
+priv extern service PosixChmod {
+    fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod";
+}
+
+/// Sets exact permission bits on a filesystem path.
+pub service FilePermissions {
+    fn set_mode(path: str, mode: u32) -> () fails { PermissionError };
+}
+
+/// POSIX implementation over libc `chmod`.
+pub layer FilePermissions.Live: FilePermissions needs { std.mem.Arena, PosixChmod } {
+    fn set_mode(path: str, mode: u32) -> () fails { PermissionError } {
+        let c_path: std.ffi.CStr = try {
+            std.ffi.CStr.from_str(path)?
+        } catch {
+            _ => fail PermissionError.InvalidPath,
+        };
+        try {
+            let _ = PosixChmod.chmod(c_path, mode)?
+        } catch {
+            _ => fail PermissionError.Failed,
+        }
+    }
+}
