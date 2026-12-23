@@ -1,0 +1,1490 @@
+/// Local history store: SQLite metadata over `pkg/sql/sqlite` plus content-addressed
+/// payload and thumbnail files under the private state tree. The dedup fingerprint used here
+/// is a non-cryptographic identifier for duplicate collapsing only; it is not a security or
+/// integrity claim.
+namespace procheiro_core
+
+/// Directory name under the state tree reserved for persisted cache/scratch files cleared by
+/// `Store.clear`.
+pub const CACHE_DIR_NAME: str = "cache"
+/// Permission bits for directories owned by the store.
+pub const PRIVATE_DIR_MODE: u32 = 0o700u32
+/// Permission bits for files owned by the store.
+pub const PRIVATE_FILE_MODE: u32 = 0o600u32
+
+/// Current schema version.
+pub const SCHEMA_VERSION: u64 = 1u64
+
+/// Store failure. Messages never contain payloads, previews, credentials, or titles.
+@derive(std.Eq, std.Show)
+pub enum StoreError {
+    Io { message: str },
+    Database { message: str },
+    InvalidConfig { reason: ConfigError },
+    InvalidDraft { reason: str },
+    TooLarge { limit: u64 },
+    EntryLimitReached { limit: u64 },
+    QuotaExceeded { limit: u64 },
+    NotFound,
+}
+
+/// One stored entry with its original payload, normalized search text, and optional thumbnail.
+@derive(std.Eq, std.Show)
+pub struct StoredEntry {
+    pub entry: Entry,
+    pub payload: Vec<u8>,
+    pub search_text: str,
+    pub thumbnail: Option<Vec<u8>>,
+}
+
+/// Entry metadata paired with the normalized search text for index loading.
+@derive(std.Eq, std.Show)
+pub struct EntryDocument {
+    pub entry: Entry,
+    pub search_text: str,
+}
+
+/// Result of inserting a draft. `promoted` is true when an existing duplicate was merged and
+/// promoted; `evicted` lists entry ids removed by retention during this insert.
+@derive(std.Eq, std.Show)
+pub struct InsertResult {
+    pub entry: Entry,
+    pub promoted: bool,
+    pub evicted: Vec<u64>,
+}
+
+/// Current storage usage. `bytes` is the sum of original and thumbnail blob bytes.
+@derive(Copy, std.Eq, std.Show)
+pub struct Usage {
+    pub entries: u64,
+    pub pinned: u64,
+    pub blobs: u64,
+    pub thumbnails: u64,
+    pub blob_bytes: u64,
+    pub thumbnail_bytes: u64,
+    pub bytes: u64,
+}
+
+/// Result of clearing owned data, reporting removed counts and what remains. Deletion is logical
+/// only; physical storage erasure is not guaranteed. `bytes_remaining` sums remaining originals,
+/// thumbnails, and cache bytes.
+@derive(std.Eq, std.Show)
+pub struct ClearReport {
+    pub entries_removed: u64,
+    pub blobs_removed: u64,
+    pub thumbnails_removed: u64,
+    pub caches_removed: u64,
+    pub entries_remaining: u64,
+    pub blobs_remaining: u64,
+    pub thumbnails_remaining: u64,
+    pub caches_remaining: u64,
+    pub bytes_remaining: u64,
+    pub cache_bytes_remaining: u64,
+}
+
+/// Local history store operations. Entry timestamps are Unix seconds from `std.sys.Clock`.
+pub service Store {
+    /// Inserts a draft under its non-security dedup fingerprint. A duplicate merges counts and
+    /// metadata, keeps the stored original payload and created_at, and promotes the entry. An
+    /// incoming thumbnail replaces the stored thumbnail; changed image metadata without an
+    /// incoming thumbnail clears the stale thumbnail reference/content. Retention enforces
+    /// `max_entries`, `ttl_seconds` when non-zero, and `blob_quota_bytes` (originals plus
+    /// thumbnails) by evicting least-recent unpinned entries; pinned entries are exempt.
+    /// `evicted` lists removed ids.
+    fn insert(move draft: EntryDraft) -> InsertResult fails { StoreError };
+    /// Returns entry metadata, original payload, normalized search text, and thumbnail bytes.
+    fn get(id: u64) -> StoredEntry fails { StoreError };
+    /// Lists entry metadata newest first by recency (insert, duplicate promotion, or use).
+    fn list() -> Vec<Entry> fails { StoreError };
+    /// Lists entry metadata with normalized search text for index loading, newest first.
+    fn documents() -> Vec<EntryDocument> fails { StoreError };
+    /// Pins or unpins an entry; pinned entries are exempt from LRU and TTL eviction.
+    fn pin(id: u64, pinned: bool) -> Entry fails { StoreError };
+    /// Deletes one entry and unreferenced content-addressed files; false when absent.
+    fn delete(id: u64) -> bool fails { StoreError };
+    /// Records a copy/use, incrementing use_count and refreshing last_used_at and recency.
+    fn mark_used(id: u64) -> Entry fails { StoreError };
+    /// Deletes all owned rows, content-addressed originals, thumbnails, and `cache/` files,
+    /// reporting logical deletions and any remains (including cache leftovers).
+    fn clear() -> ClearReport fails { StoreError };
+    /// Reports entry counts and on-disk original/thumbnail counts and bytes.
+    fn usage() -> Usage fails { StoreError };
+    /// Applies pending forward-only schema migrations and returns the number newly applied.
+    fn migrate() -> u64 fails { StoreError };
+    /// Returns the highest applied migration version (`0` when none).
+    fn schema_version() -> u64 fails { StoreError };
+}
+
+@derive(sql.Row)
+priv struct EntryRow {
+    priv id: u64,
+    priv kind: str,
+    priv mime: str,
+    priv preview: str,
+    priv fingerprint: str,
+    priv blob_key: str,
+    priv thumb_key: Option<str>,
+    priv byte_size: u64,
+    priv search_text: str,
+    priv created_at: u64,
+    priv last_seen_at: u64,
+    priv last_used_at: u64,
+    priv seen_count: u64,
+    priv use_count: u64,
+    priv pinned: bool,
+    priv app_id: Option<str>,
+    priv recency_seq: u64,
+    priv image_format: Option<str>,
+    priv image_mime: Option<str>,
+    priv image_width: u64,
+    priv image_height: u64,
+    priv image_has_alpha: bool,
+    priv image_animated: bool,
+    priv image_thumbnail_width: u64,
+    priv image_thumbnail_height: u64,
+    priv url_canonical: Option<str>,
+    priv url_dedup_key: Option<str>,
+    priv url_display: Option<str>,
+    priv url_title: Option<str>,
+}
+
+@derive(Copy, sql.Row)
+priv struct IdRow {
+    priv id: u64,
+}
+
+@derive(sql.Row)
+priv struct BlobRefRow {
+    priv blob_key: str,
+    priv thumb_key: Option<str>,
+}
+
+@derive(sql.Row)
+priv struct EvictRow {
+    priv id: u64,
+    priv blob_key: str,
+    priv thumb_key: Option<str>,
+}
+
+priv const ENTRY_SELECT: str = """
+SELECT e.id, e.kind, e.mime, e.preview, e.fingerprint, e.blob_key, e.thumb_key,
+       e.byte_size, e.search_text, e.created_at, e.last_seen_at, e.last_used_at,
+       e.seen_count, e.use_count, e.pinned, e.app_id, e.recency_seq,
+       i.format AS image_format, i.mime AS image_mime,
+       COALESCE(i.width, 0) AS image_width, COALESCE(i.height, 0) AS image_height,
+       COALESCE(i.has_alpha, 0) AS image_has_alpha, COALESCE(i.animated, 0) AS image_animated,
+       COALESCE(i.thumbnail_width, 0) AS image_thumbnail_width,
+       COALESCE(i.thumbnail_height, 0) AS image_thumbnail_height,
+       u.canonical AS url_canonical, u.dedup_key AS url_dedup_key,
+       u.display AS url_display, u.title AS url_title
+FROM entries e
+LEFT JOIN images i ON i.entry_id = e.id
+LEFT JOIN url_entries u ON u.entry_id = e.id
+"""
+
+priv const MIGRATION_V1_UP: str = """
+CREATE TABLE entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    preview TEXT NOT NULL,
+    fingerprint TEXT NOT NULL UNIQUE,
+    blob_key TEXT NOT NULL,
+    thumb_key TEXT,
+    byte_size INTEGER NOT NULL,
+    search_text TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    last_used_at INTEGER NOT NULL,
+    seen_count INTEGER NOT NULL,
+    use_count INTEGER NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    app_id TEXT,
+    recency_seq INTEGER NOT NULL
+);
+CREATE INDEX idx_entries_recency ON entries(recency_seq);
+CREATE INDEX idx_entries_pinned_recency ON entries(pinned, recency_seq);
+CREATE TABLE images (
+    entry_id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+    format TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    has_alpha INTEGER NOT NULL,
+    animated INTEGER NOT NULL,
+    thumbnail_width INTEGER NOT NULL,
+    thumbnail_height INTEGER NOT NULL
+);
+CREATE TABLE url_entries (
+    entry_id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+    canonical TEXT NOT NULL,
+    dedup_key TEXT NOT NULL,
+    display TEXT NOT NULL,
+    title TEXT
+);
+"""
+
+priv fn migrations() -> Vec<sql.Migration> {
+    let out: Vec<sql.Migration> = Vec.new<sql.Migration>()
+    out.push(sql.Migration {
+        version: SCHEMA_VERSION.to_i64(),
+        name: "initial_history_store",
+        up: MIGRATION_V1_UP.clone(),
+    })
+    out
+}
+
+priv fn io_err(e: std.sys.IoError) -> StoreError {
+    StoreError.Io { message: bound_message(std.text.show(e), MAX_ERROR_MESSAGE_BYTES) }
+}
+
+priv fn db_err(e: sql.Error) -> StoreError {
+    StoreError.Database { message: bound_message(std.text.show(e), MAX_ERROR_MESSAGE_BYTES) }
+}
+
+priv fn int_val(value: u64) -> sql.Val {
+    sql.int(value.to_i64())
+}
+
+priv fn opt_text(value: Option<str>) -> sql.Val {
+    match value {
+        .Some(text) => sql.text(text),
+        .None => sql.null(),
+    }
+}
+
+priv fn kind_to_str(kind: EntryKind) -> str {
+    let encoded: str = std.json.encode(kind)
+    encoded[1u64..encoded.len() - 1u64].clone()
+}
+
+priv fn kind_from_str(value: str) -> EntryKind fails { StoreError } {
+    let encoded: str = "\"$value\""
+    try {
+        std.json.decode<EntryKind>(encoded)?
+    } catch {
+        std.json.Bad { .. } => fail StoreError.Database { message: "invalid stored entry kind" },
+    }
+}
+
+priv fn require_text(value: Option<str>, message: str) -> str fails { StoreError } {
+    if value is .Some(text) {
+        return text.clone()
+    }
+    fail StoreError.Database { message: message.clone() }
+}
+
+priv fn row_to_entry(row: EntryRow) -> Entry fails { StoreError } {
+    let kind: EntryKind = kind_from_str(row.kind)?
+    let image: Option<ImageInfo> = if row.image_format is .Some(format) {
+        let mime: str = require_text(row.image_mime, "missing image MIME metadata")?
+        .Some(ImageInfo {
+            format: format.clone(),
+            mime,
+            width: row.image_width,
+            height: row.image_height,
+            has_alpha: row.image_has_alpha,
+            animated: row.image_animated,
+            thumbnail_width: row.image_thumbnail_width,
+            thumbnail_height: row.image_thumbnail_height,
+        })
+    } else {
+        .None
+    }
+    let url: Option<UrlInfo> = if row.url_canonical is .Some(canonical) {
+        let dedup_key: str = require_text(row.url_dedup_key, "missing URL dedup metadata")?
+        let display: str = require_text(row.url_display, "missing URL display metadata")?
+        .Some(UrlInfo {
+            canonical: canonical.clone(),
+            dedup_key,
+            display,
+            title: row.url_title.clone(),
+        })
+    } else {
+        .None
+    }
+    let app_id: Option<str> = row.app_id.clone()
+    let mime: str = row.mime.clone()
+    let preview: str = row.preview.clone()
+    let fingerprint: str = row.fingerprint.clone()
+    Entry {
+        id: row.id,
+        kind,
+        mime,
+        preview,
+        fingerprint,
+        byte_size: row.byte_size,
+        created_at: row.created_at,
+        last_seen_at: row.last_seen_at,
+        last_used_at: row.last_used_at,
+        seen_count: row.seen_count,
+        use_count: row.use_count,
+        pinned: row.pinned,
+        app_id,
+        image,
+        url,
+    }
+}
+
+priv fn now_seconds() -> u64 needs { std.sys.Clock } {
+    let ns: i64 = std.sys.Clock.wall().ns
+    if ns <= 0i64 {
+        return 0u64
+    }
+    ns.to_u64() / 1_000_000_000u64
+}
+
+priv fn path_exists(path: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        e => fail io_err(e),
+    }
+}
+
+priv fn chmod_path(path: str, mode: u32) -> () needs { std.sys.Fs } fails { StoreError } {
+    let fd: std.os.Fd = try {
+        std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.Read, mode)?
+    } catch {
+        e => fail io_err(e),
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    try {
+        std.sys.set_file_mode(fd, mode)?
+    } catch {
+        e => fail io_err(e),
+    }
+}
+
+priv fn ensure_private_dir(path: str) -> () needs { std.sys.Fs } fails { StoreError } {
+    if !(path_exists(path)?) {
+        try {
+            std.sys.Fs.make_dir_all(path)?
+        } catch {
+            e => fail io_err(e),
+        }
+    }
+    let st = try {
+        std.sys.Fs.stat(path)?
+    } catch {
+        e => fail io_err(e),
+    }
+    if !(st.kind is std.sys.FileKind.Dir) {
+        fail StoreError.Io { message: "state path is not a directory" }
+    }
+    chmod_path(path, PRIVATE_DIR_MODE)?
+}
+
+@derive(Copy)
+priv enum CreateMode {
+    Create,
+    Reuse,
+}
+
+priv fn ensure_private_file(path: str, mode: CreateMode) -> () needs { std.sys.Fs } fails { StoreError } {
+    if path_exists(path)? {
+        let st = try {
+            std.sys.Fs.stat(path)?
+        } catch {
+            e => fail io_err(e),
+        }
+        if !(st.kind is std.sys.FileKind.File) {
+            fail StoreError.Io { message: "state path is not a regular file" }
+        }
+        chmod_path(path, PRIVATE_FILE_MODE)?
+        return
+    }
+    match mode {
+        .Reuse => return,
+        .Create => (),
+    }
+    let fd: std.os.Fd = try {
+        std.sys.Fs.open_mode_os(
+            std.path.OsPath.from_str(path),
+            std.sys.OpenHow.ReadWriteCreate,
+            PRIVATE_FILE_MODE,
+        )?
+    } catch {
+        e => fail io_err(e),
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    try {
+        std.sys.set_file_mode(fd, PRIVATE_FILE_MODE)?
+    } catch {
+        e => fail io_err(e),
+    }
+}
+
+priv struct StoreDirs {
+    priv state_dir: str,
+    priv db_path: str,
+    priv blobs_dir: str,
+    priv thumbs_dir: str,
+}
+
+priv fn store_dirs(paths: Paths) -> StoreDirs {
+    StoreDirs {
+        state_dir: paths.state_dir.clone(),
+        db_path: paths.db_path.clone(),
+        blobs_dir: paths.blobs_dir.clone(),
+        thumbs_dir: paths.thumbs_dir.clone(),
+    }
+}
+
+priv fn ensure_layout(dirs: StoreDirs) -> () needs { std.sys.Fs } fails { StoreError } {
+    if dirs.state_dir.is_empty() || dirs.db_path.is_empty() || dirs.blobs_dir.is_empty() || dirs.thumbs_dir.is_empty() {
+        fail StoreError.Io { message: "store paths must not be empty" }
+    }
+    ensure_private_dir(dirs.state_dir)?
+    ensure_private_dir(dirs.blobs_dir)?
+    ensure_private_dir(dirs.thumbs_dir)?
+    ensure_private_file(dirs.db_path, .Create)?
+}
+
+priv fn ensure_db_modes(db_path: str) -> () needs { std.sys.Fs } fails { StoreError } {
+    ensure_private_file(db_path, .Reuse)?
+    let wal_path: str = "$db_path-wal"
+    if path_exists(wal_path)? {
+        chmod_path(wal_path, PRIVATE_FILE_MODE)?
+    }
+    let shm_path: str = "$db_path-shm"
+    if path_exists(shm_path)? {
+        chmod_path(shm_path, PRIVATE_FILE_MODE)?
+    }
+}
+
+/// Creates the private state tree and database file with owner-only modes before the SQLite
+/// layer opens `paths.db_path`. Safe to call repeatedly.
+pub fn prepare_store(paths: Paths) -> () needs { std.sys.Fs } fails { StoreError } {
+    let dirs: StoreDirs = store_dirs(paths)
+    ensure_layout(dirs)?
+}
+
+/// Applies pending schema migrations and returns how many were newly applied.
+pub fn migrate_store() -> u64 needs { sql.Db } fails { StoreError } {
+    let pending: Vec<sql.Migration> = migrations()
+    let applied: u64 = try {
+        sql.migrate(pending.view_of())?
+    } catch {
+        e => fail db_err(e),
+    }
+    applied
+}
+
+priv fn read_blob(root: str, key: str) -> Vec<u8> needs { std.sys.Fs } fails { StoreError } {
+    let path: str = std.path.join(root, key)
+    try {
+        std.sys.Fs.read(path)?
+    } catch {
+        e => fail io_err(e),
+    }
+}
+
+priv fn remove_quiet(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        if std.sys.Fs.exists(path)? {
+            std.sys.Fs.remove(path)?
+        }
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn stage_blob(root: str, key: str, bytes: [u8]) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let path: str = std.path.join(root, key)
+    if path_exists(path)? {
+        chmod_path(path, PRIVATE_FILE_MODE)?
+        return false
+    }
+    let file: std.sys.AtomicFile = try {
+        std.sys.AtomicFile.create(path, PRIVATE_FILE_MODE)?
+    } catch {
+        e => fail io_err(e),
+    }
+    try {
+        std.sys.AtomicFile.write_all(file, bytes)?
+    } catch {
+        e => {
+            std.sys.AtomicFile.abort(move file)
+            fail io_err(e)
+        },
+    }
+    try {
+        std.sys.AtomicFile.commit_durable(move file, std.os.SyncMode.Stable)?
+    } catch {
+        e => fail io_err(e),
+    }
+    chmod_path(path, PRIVATE_FILE_MODE)?
+    true
+}
+
+@derive(Copy)
+priv struct TreeUsage {
+    priv files: u64,
+    priv bytes: u64,
+}
+
+priv fn scan_tree(root: str) -> TreeUsage needs { std.sys.Fs } fails { StoreError } {
+    let files: u64 = 0u64
+    let bytes: u64 = 0u64
+    if !(path_exists(root)?) {
+        return TreeUsage { files, bytes }
+    }
+    let stack: Vec<str> = [root.clone()]
+    let index: u64 = 0u64
+    while index < stack.len() {
+        let dir: str = stack[index].clone()
+        index += 1u64
+        let entries = try {
+            std.sys.Fs.list(dir)?
+        } catch {
+            e => fail io_err(e),
+        }
+        for entry in entries {
+            let child: str = std.path.join(dir, entry.name)
+            match entry.kind {
+                .Dir => stack.push(child),
+                .File => {
+                    files += 1u64
+                    let st = try {
+                        std.sys.Fs.stat(child)?
+                    } catch {
+                        e => fail io_err(e),
+                    }
+                    bytes += st.len
+                },
+                .Symlink | .Other => (),
+            }
+        }
+    }
+    TreeUsage { files, bytes }
+}
+
+priv fn file_size_if_exists(path: str) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    if !(path_exists(path)?) {
+        return 0u64
+    }
+    let st = try {
+        std.sys.Fs.stat(path)?
+    } catch {
+        e => fail io_err(e),
+    }
+    st.len
+}
+
+priv fn validate_draft(bounds: Bounds, draft: EntryDraft) -> () fails { StoreError } {
+    if draft.fingerprint.len() != 32u64 || !std.enc.is_lower_hex(draft.fingerprint) {
+        fail StoreError.InvalidDraft { reason: "fingerprint must be a 32-character lowercase hex dedup fingerprint" }
+    }
+    if draft.mime.is_empty() {
+        fail StoreError.InvalidDraft { reason: "mime must not be empty" }
+    }
+    let payload_len: u64 = draft.payload.len()
+    if draft.byte_size != payload_len {
+        fail StoreError.InvalidDraft { reason: "byte_size must match payload length" }
+    }
+    let limit: u64 = match draft.kind {
+        .Url => bounds.max_url_bytes,
+        .Image => bounds.max_image_bytes,
+        .Text | .File => bounds.max_text_bytes,
+    }
+    if payload_len > limit {
+        fail StoreError.TooLarge { limit }
+    }
+}
+
+priv fn next_recency() -> u64 needs { sql.Db } fails { StoreError } {
+    let next: u64 = try {
+        sql.scalar<u64>("SELECT COALESCE(MAX(recency_seq), 0) + 1 FROM entries", [])?
+    } catch {
+        e => fail db_err(e),
+    }
+    next
+}
+
+priv fn begin_tx() -> u64 needs { sql.Db } fails { StoreError } {
+    try {
+        sql.Db.begin(sql.TxMode.Immediate)?
+    } catch {
+        e => fail db_err(e),
+    }
+}
+
+priv fn commit_tx(tx_id: u64) -> () needs { sql.Db } fails { StoreError } {
+    try {
+        sql.Db.commit(tx_id)?
+    } catch {
+        e => fail db_err(e),
+    }
+}
+
+priv fn rollback_quiet(tx_id: u64) needs { sql.Db } {
+    let _ = try {
+        sql.Db.rollback(tx_id)?
+        true
+    } catch {
+        sql.Error.Connection => false,
+        sql.Error.Busy => false,
+        sql.Error.Timeout => false,
+        sql.Error.UniqueViolation => false,
+        sql.Error.ForeignKeyViolation => false,
+        sql.Error.Constraint => false,
+        sql.Error.Syntax { .. } => false,
+        sql.Error.NotFound => false,
+        sql.Error.Decode => false,
+        sql.Error.Transaction => false,
+        sql.Error.MigrationMismatch { .. } => false,
+        sql.Error.Usage => false,
+        sql.Error.Internal => false,
+    }
+}
+
+priv fn load_row_by_id(id: u64) -> EntryRow needs { sql.Db } fails { StoreError } {
+    let row: Option<EntryRow> = try {
+        sql.query_opt<EntryRow>("$ENTRY_SELECT WHERE e.id = ?", [int_val(id)])?
+    } catch {
+        e => fail db_err(e),
+    }
+    let .Some(found) = row else {
+        fail StoreError.NotFound
+    }
+    found
+}
+
+priv fn load_row_by_fingerprint(fingerprint: str) -> Option<EntryRow> needs { sql.Db } fails { StoreError } {
+    try {
+        sql.query_opt<EntryRow>("$ENTRY_SELECT WHERE e.fingerprint = ?", [sql.text(fingerprint)])?
+    } catch {
+        e => fail db_err(e),
+    }
+}
+
+priv fn merge_opt_text(old: Option<str>, new: Option<str>) -> Option<str> {
+    match new {
+        .Some(value) => .Some(value.clone()),
+        .None => old.clone(),
+    }
+}
+
+priv fn opt_text_eq(value: Option<str>, expected: str) -> bool {
+    if value is .Some(found) {
+        return found == expected
+    }
+    false
+}
+
+priv fn image_metadata_same(row: EntryRow, info: ImageInfo) -> bool {
+    opt_text_eq(row.image_format, info.format)
+        && opt_text_eq(row.image_mime, info.mime)
+        && row.image_width == info.width
+        && row.image_height == info.height
+        && row.image_has_alpha == info.has_alpha
+        && row.image_animated == info.animated
+        && row.image_thumbnail_width == info.thumbnail_width
+        && row.image_thumbnail_height == info.thumbnail_height
+}
+
+priv fn upsert_image_metadata(entry_id: u64, info: ImageInfo) -> () needs { sql.Db } fails { StoreError } {
+    try {
+        let _ = sql.exec(
+            "INSERT OR REPLACE INTO images(entry_id, format, mime, width, height, has_alpha, animated, thumbnail_width, thumbnail_height) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                int_val(entry_id),
+                sql.text(info.format),
+                sql.text(info.mime),
+                int_val(info.width),
+                int_val(info.height),
+                sql.bool(info.has_alpha),
+                sql.bool(info.animated),
+                int_val(info.thumbnail_width),
+                int_val(info.thumbnail_height),
+            ],
+        )?
+    } catch {
+        e => fail db_err(e),
+    }
+}
+
+priv fn upsert_url_metadata(entry_id: u64, info: UrlInfo) -> () needs { sql.Db } fails { StoreError } {
+    try {
+        let _ = sql.exec(
+            "INSERT OR REPLACE INTO url_entries(entry_id, canonical, dedup_key, display, title) VALUES (?, ?, ?, ?, ?)",
+            [
+                int_val(entry_id),
+                sql.text(info.canonical),
+                sql.text(info.dedup_key),
+                sql.text(info.display),
+                opt_text(info.title),
+            ],
+        )?
+    } catch {
+        e => fail db_err(e),
+    }
+}
+
+priv fn update_url_title(entry_id: u64, existing: Option<str>, incoming: Option<str>) -> () needs { sql.Db } fails { StoreError } {
+    let title: Option<str> = merge_opt_text(existing, incoming)
+    try {
+        let _ = sql.exec(
+            "UPDATE url_entries SET title = ? WHERE entry_id = ?",
+            [opt_text(title), int_val(entry_id)],
+        )?
+    } catch {
+        e => fail db_err(e),
+    }
+}
+
+priv fn insert_image_url(draft: EntryDraft, entry_id: u64) -> () needs { sql.Db } fails { StoreError } {
+    if draft.image is .Some(info) {
+        upsert_image_metadata(entry_id, info)?
+    }
+    if draft.url is .Some(info) {
+        upsert_url_metadata(entry_id, info)?
+    }
+}
+
+priv struct WritePlan {
+    priv entry: Entry,
+    priv evicted: Vec<u64>,
+    priv delete_blobs: Vec<str>,
+    priv delete_thumbs: Vec<str>,
+}
+
+priv struct RetentionOutcome {
+    priv evicted: Vec<u64>,
+    priv delete_blobs: Vec<str>,
+    priv delete_thumbs: Vec<str>,
+}
+
+priv struct EvictionOutcome {
+    priv total_bytes: u64,
+    priv delete_blob: Option<str>,
+    priv delete_thumb: Option<str>,
+}
+
+priv fn evict_row(row: EvictRow, total_bytes: u64, blobs_root: str, thumbs_root: str) -> EvictionOutcome needs { sql.Db, std.sys.Fs } fails { StoreError } {
+    try {
+        let _ = sql.exec("DELETE FROM entries WHERE id = ?", [int_val(row.id)])?
+    } catch {
+        e => fail db_err(e),
+    }
+    let remaining: u64 = total_bytes
+    let delete_blob: Option<str> = .None
+    let delete_thumb: Option<str> = .None
+    let blob_refs: u64 = try {
+        sql.scalar<u64>("SELECT count(*) FROM entries WHERE blob_key = ?", [sql.text(row.blob_key)])?
+    } catch {
+        e => fail db_err(e),
+    }
+    if blob_refs == 0u64 {
+        let blob_path: str = std.path.join(blobs_root, row.blob_key)
+        let size: u64 = file_size_if_exists(blob_path)?
+        if remaining >= size {
+            remaining -= size
+        } else {
+            remaining = 0u64
+        }
+        delete_blob = .Some(row.blob_key.clone())
+    }
+    if row.thumb_key is .Some(thumb_key) {
+        let thumb_refs: u64 = try {
+            sql.scalar<u64>("SELECT count(*) FROM entries WHERE thumb_key = ?", [sql.text(thumb_key)])?
+        } catch {
+            e => fail db_err(e),
+        }
+        if thumb_refs == 0u64 {
+            let thumb_path: str = std.path.join(thumbs_root, thumb_key)
+            let size: u64 = file_size_if_exists(thumb_path)?
+            if remaining >= size {
+                remaining -= size
+            } else {
+                remaining = 0u64
+            }
+            delete_thumb = .Some(thumb_key.clone())
+        }
+    }
+    EvictionOutcome { total_bytes: remaining, delete_blob, delete_thumb }
+}
+
+priv fn record_eviction(id: u64, outcome: EvictionOutcome, mut evicted: Vec<u64>, mut delete_blobs: Vec<str>, mut delete_thumbs: Vec<str>) -> u64 {
+    evicted.push(id)
+    if outcome.delete_blob is .Some(key) {
+        delete_blobs.push(key.clone())
+    }
+    if outcome.delete_thumb is .Some(key) {
+        delete_thumbs.push(key.clone())
+    }
+    outcome.total_bytes
+}
+
+priv fn next_evict_candidate(protected_id: u64) -> Option<EvictRow> needs { sql.Db } fails { StoreError } {
+    try {
+        sql.query_opt<EvictRow>(
+            "SELECT id, blob_key, thumb_key FROM entries WHERE id != ? AND pinned = 0 ORDER BY recency_seq ASC, id ASC LIMIT 1",
+            [int_val(protected_id)],
+        )?
+    } catch {
+        e => fail db_err(e),
+    }
+}
+
+priv fn next_expired_candidate(protected_id: u64, cutoff: u64) -> Option<EvictRow> needs { sql.Db } fails { StoreError } {
+    try {
+        sql.query_opt<EvictRow>(
+            "SELECT id, blob_key, thumb_key FROM entries WHERE id != ? AND pinned = 0 AND last_seen_at < ? ORDER BY recency_seq ASC, id ASC LIMIT 1",
+            [int_val(protected_id), int_val(cutoff)],
+        )?
+    } catch {
+        e => fail db_err(e),
+    }
+}
+
+priv fn plan_retention(protected_id: u64, bounds: Bounds, now: u64, blobs_root: str, thumbs_root: str, reclaimed_bytes: u64) -> RetentionOutcome needs { sql.Db, std.sys.Fs } fails { StoreError } {
+    let blob_usage: TreeUsage = scan_tree(blobs_root)?
+    let thumb_usage: TreeUsage = scan_tree(thumbs_root)?
+    let scanned: u64 = blob_usage.bytes + thumb_usage.bytes
+    let total_bytes: u64 = if scanned >= reclaimed_bytes {
+        scanned - reclaimed_bytes
+    } else {
+        0u64
+    }
+    let total_entries: u64 = try {
+        sql.scalar<u64>("SELECT count(*) FROM entries", [])?
+    } catch {
+        e => fail db_err(e),
+    }
+    let evicted: Vec<u64> = []
+    let delete_blobs: Vec<str> = []
+    let delete_thumbs: Vec<str> = []
+    if bounds.ttl_seconds > 0u64 && now > bounds.ttl_seconds {
+        let cutoff: u64 = now - bounds.ttl_seconds
+        loop {
+            let .Some(candidate) = next_expired_candidate(protected_id, cutoff)? else {
+                break
+            }
+            let id: u64 = candidate.id
+            let outcome = evict_row(candidate, total_bytes, blobs_root, thumbs_root)?
+            total_bytes = record_eviction(id, outcome, mut evicted, mut delete_blobs, mut delete_thumbs)
+            total_entries -= 1u64
+        }
+    }
+    while total_entries > bounds.max_entries {
+        let .Some(candidate) = next_evict_candidate(protected_id)? else {
+            fail StoreError.EntryLimitReached { limit: bounds.max_entries }
+        }
+        let id: u64 = candidate.id
+        let outcome = evict_row(candidate, total_bytes, blobs_root, thumbs_root)?
+        total_bytes = record_eviction(id, outcome, mut evicted, mut delete_blobs, mut delete_thumbs)
+        total_entries -= 1u64
+    }
+    while total_bytes > bounds.blob_quota_bytes {
+        let .Some(candidate) = next_evict_candidate(protected_id)? else {
+            fail StoreError.QuotaExceeded { limit: bounds.blob_quota_bytes }
+        }
+        let id: u64 = candidate.id
+        let outcome = evict_row(candidate, total_bytes, blobs_root, thumbs_root)?
+        total_bytes = record_eviction(id, outcome, mut evicted, mut delete_blobs, mut delete_thumbs)
+        total_entries -= 1u64
+    }
+    RetentionOutcome { evicted, delete_blobs, delete_thumbs }
+}
+
+/// Merges a duplicate draft into `row`: seen count and recency, app_id/preview/search text,
+/// image and URL metadata, and thumbnail reference. Staged new thumbnails replace the stored
+/// thumbnail; changed image metadata without an incoming thumbnail clears the stale reference.
+priv fn merge_duplicate_in_tx(draft: EntryDraft, row: EntryRow, now: u64, new_thumb_key: Option<str>, bounds: Bounds, blobs_root: str, thumbs_root: str) -> WritePlan needs { sql.Db, std.sys.Fs } fails { StoreError } {
+    let next: u64 = next_recency()?
+    let seen: u64 = row.seen_count + 1u64
+    let app_id: Option<str> = merge_opt_text(row.app_id, draft.app_id)
+    let preview: str = if row.preview.is_empty() {
+        draft.preview
+    } else {
+        row.preview
+    }
+    let search_text: str = if row.search_text.is_empty() {
+        draft.search_text
+    } else {
+        row.search_text
+    }
+    let old_thumb: Option<str> = row.thumb_key.clone()
+    let metadata_changed: bool = if draft.image is .Some(info) {
+        !image_metadata_same(row, info)
+    } else {
+        false
+    }
+    let next_thumb: Option<str> = if new_thumb_key is .Some(key) {
+        .Some(key.clone())
+    } else if metadata_changed {
+        .None
+    } else {
+        old_thumb.clone()
+    }
+    try {
+        let _ = sql.exec(
+            "UPDATE entries SET seen_count = ?, last_seen_at = ?, recency_seq = ?, app_id = ?, preview = ?, search_text = ?, thumb_key = ? WHERE id = ?",
+            [
+                int_val(seen),
+                int_val(now),
+                int_val(next),
+                opt_text(app_id),
+                sql.text(preview),
+                sql.text(search_text),
+                opt_text(next_thumb),
+                int_val(row.id),
+            ],
+        )?
+    } catch {
+        e => fail db_err(e),
+    }
+    if draft.image is .Some(info) {
+        upsert_image_metadata(row.id, info)?
+    }
+    if draft.url is .Some(info) {
+        if row.url_canonical is .Some(_) {
+            update_url_title(row.id, row.url_title, info.title)?
+        } else {
+            upsert_url_metadata(row.id, info)?
+        }
+    }
+    let old_deleted: Option<str> = .None
+    let reclaimed: u64 = 0u64
+    if old_thumb != next_thumb {
+        if old_thumb is .Some(old_key) {
+            let thumb_refs: u64 = try {
+                sql.scalar<u64>("SELECT count(*) FROM entries WHERE thumb_key = ?", [sql.text(old_key)])?
+            } catch {
+                e => fail db_err(e),
+            }
+            if thumb_refs == 0u64 {
+                old_deleted = .Some(old_key.clone())
+                reclaimed = file_size_if_exists(std.path.join(thumbs_root, old_key))?
+            }
+        }
+    }
+    let retention = plan_retention(row.id, bounds, now, blobs_root, thumbs_root, reclaimed)?
+    if old_deleted is .Some(old_key) {
+        retention.delete_thumbs.push(old_key.clone())
+    }
+    let updated: EntryRow = load_row_by_id(row.id)?
+    let entry: Entry = row_to_entry(updated)?
+    WritePlan {
+        entry,
+        evicted: retention.evicted,
+        delete_blobs: retention.delete_blobs,
+        delete_thumbs: retention.delete_thumbs,
+    }
+}
+
+priv fn insert_new_in_tx(draft: EntryDraft, blob_key: str, thumb_key: Option<str>, now: u64, bounds: Bounds, blobs_root: str, thumbs_root: str) -> WritePlan needs { sql.Db, std.sys.Fs } fails { StoreError } {
+    let next: u64 = next_recency()?
+    let app_id: Option<str> = draft.app_id
+    let preview: str = draft.preview
+    let search_text: str = draft.search_text
+    let kind: str = kind_to_str(draft.kind)
+    let mime: str = draft.mime
+    let fingerprint: str = draft.fingerprint
+    let byte_size: u64 = draft.byte_size
+    let inserted: IdRow = try {
+        sql.returning_one<IdRow>(
+            "INSERT INTO entries(kind, mime, preview, fingerprint, blob_key, thumb_key, byte_size, search_text, created_at, last_seen_at, last_used_at, seen_count, use_count, pinned, app_id, recency_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            [
+                sql.text(kind),
+                sql.text(mime),
+                sql.text(preview),
+                sql.text(fingerprint),
+                sql.text(blob_key),
+                opt_text(thumb_key),
+                int_val(byte_size),
+                sql.text(search_text),
+                int_val(now),
+                int_val(now),
+                int_val(0u64),
+                int_val(1u64),
+                int_val(0u64),
+                sql.bool(false),
+                opt_text(app_id),
+                int_val(next),
+            ],
+        )?
+    } catch {
+        e => fail db_err(e),
+    }
+    let new_id: u64 = inserted.id
+    insert_image_url(draft, new_id)?
+    let retention: RetentionOutcome = plan_retention(new_id, bounds, now, blobs_root, thumbs_root, 0u64)?
+    let final_row: EntryRow = load_row_by_id(new_id)?
+    let entry: Entry = row_to_entry(final_row)?
+    WritePlan {
+        entry,
+        evicted: retention.evicted,
+        delete_blobs: retention.delete_blobs,
+        delete_thumbs: retention.delete_thumbs,
+    }
+}
+
+priv struct StagedThumbnail {
+    priv key: Option<str>,
+    priv created: bool,
+    priv path: Option<str>,
+}
+
+priv fn stage_thumbnail(thumbs_root: str, thumbnail: Option<Vec<u8>>) -> StagedThumbnail needs { std.sys.Fs } fails { StoreError } {
+    if thumbnail is .Some(bytes) {
+        let key: str = dedup_fingerprint(bytes.view_of())
+        let path: str = std.path.join(thumbs_root, key)
+        let created: bool = stage_blob(thumbs_root, key, bytes.view_of())?
+        return StagedThumbnail { key: .Some(key), created, path: .Some(path) }
+    }
+    StagedThumbnail { key: .None, created: false, path: .None }
+}
+
+priv fn remove_deleted_files(delete_blobs: Vec<str>, delete_thumbs: Vec<str>, blobs_root: str, thumbs_root: str) needs { std.sys.Fs } {
+    for key in delete_blobs {
+        remove_quiet(std.path.join(blobs_root, key))
+    }
+    for key in delete_thumbs {
+        remove_quiet(std.path.join(thumbs_root, key))
+    }
+}
+
+priv fn insert_impl(move draft: EntryDraft, bounds: Bounds, blobs_root: str, thumbs_root: str) -> InsertResult needs { sql.Db, std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    validate_draft(bounds, draft)?
+    let now: u64 = now_seconds()
+    let blob_key: str = dedup_fingerprint(draft.payload.view_of())
+    let blob_path: str = std.path.join(blobs_root, blob_key)
+    let created_blob: bool = false
+    let staged_thumb: StagedThumbnail = StagedThumbnail { key: .None, created: false, path: .None }
+    let keep_new_files: bool = false
+    defer {
+        if !keep_new_files {
+            if created_blob {
+                remove_quiet(blob_path)
+            }
+            if staged_thumb.created {
+                if staged_thumb.path is .Some(path) {
+                    remove_quiet(path)
+                }
+            }
+        }
+    }
+    let tx_id: u64 = begin_tx()?
+    let committed: bool = false
+    defer {
+        if !committed {
+            rollback_quiet(tx_id)
+        }
+    }
+    let existing: Option<EntryRow> = provide { sql.InTx(tx_id) } {
+        load_row_by_fingerprint(draft.fingerprint)?
+    }
+    match existing {
+        .Some(row) => {
+            staged_thumb = stage_thumbnail(thumbs_root, draft.thumbnail)?
+            let plan: WritePlan = provide { sql.InTx(tx_id) } {
+                merge_duplicate_in_tx(draft, row, now, staged_thumb.key, bounds, blobs_root, thumbs_root)?
+            }
+            commit_tx(tx_id)?
+            committed = true
+            keep_new_files = true
+            remove_deleted_files(plan.delete_blobs, plan.delete_thumbs, blobs_root, thumbs_root)
+            InsertResult { entry: plan.entry, promoted: true, evicted: plan.evicted }
+        },
+        .None => {
+            created_blob = stage_blob(blobs_root, blob_key, draft.payload.view_of())?
+            staged_thumb = stage_thumbnail(thumbs_root, draft.thumbnail)?
+            let plan: WritePlan = provide { sql.InTx(tx_id) } {
+                insert_new_in_tx(draft, blob_key, staged_thumb.key, now, bounds, blobs_root, thumbs_root)?
+            }
+            commit_tx(tx_id)?
+            committed = true
+            keep_new_files = true
+            remove_deleted_files(plan.delete_blobs, plan.delete_thumbs, blobs_root, thumbs_root)
+            InsertResult { entry: plan.entry, promoted: false, evicted: plan.evicted }
+        },
+    }
+}
+
+priv fn get_impl(id: u64, blobs_root: str, thumbs_root: str) -> StoredEntry needs { sql.Db, std.sys.Fs } fails { StoreError } {
+    let row: EntryRow = load_row_by_id(id)?
+    let blob_key: str = row.blob_key.clone()
+    let thumb_key: Option<str> = row.thumb_key
+    let search_text: str = row.search_text.clone()
+    let entry: Entry = row_to_entry(row)?
+    let payload: Vec<u8> = read_blob(blobs_root, blob_key)?
+    let thumbnail: Option<Vec<u8>> = match thumb_key {
+        .Some(key) => .Some(read_blob(thumbs_root, key)?),
+        .None => .None,
+    }
+    StoredEntry { entry, payload, search_text, thumbnail }
+}
+
+priv fn list_impl() -> Vec<Entry> needs { sql.Db } fails { StoreError } {
+    let rows: Vec<EntryRow> = try {
+        sql.query_as<EntryRow>(
+            "$ENTRY_SELECT ORDER BY e.recency_seq DESC, e.id DESC",
+            [],
+        )?
+    } catch {
+        e => fail db_err(e),
+    }
+    let out: Vec<Entry> = Vec.with_capacity(rows.len())
+    for row in rows {
+        out.push(row_to_entry(row)?)
+    }
+    out
+}
+
+priv fn documents_impl() -> Vec<EntryDocument> needs { sql.Db } fails { StoreError } {
+    let rows: Vec<EntryRow> = try {
+        sql.query_as<EntryRow>(
+            "$ENTRY_SELECT ORDER BY e.recency_seq DESC, e.id DESC",
+            [],
+        )?
+    } catch {
+        e => fail db_err(e),
+    }
+    let out: Vec<EntryDocument> = Vec.with_capacity(rows.len())
+    for row in rows {
+        let search_text: str = row.search_text.clone()
+        let entry: Entry = row_to_entry(row)?
+        out.push(EntryDocument { entry, search_text })
+    }
+    out
+}
+
+priv fn usage_impl(blobs_root: str, thumbs_root: str) -> Usage needs { sql.Db, std.sys.Fs } fails { StoreError } {
+    let entries: u64 = try {
+        sql.scalar<u64>("SELECT count(*) FROM entries", [])?
+    } catch {
+        e => fail db_err(e),
+    }
+    let pinned: u64 = try {
+        sql.scalar<u64>("SELECT count(*) FROM entries WHERE pinned = 1", [])?
+    } catch {
+        e => fail db_err(e),
+    }
+    let blob_usage: TreeUsage = scan_tree(blobs_root)?
+    let thumb_usage: TreeUsage = scan_tree(thumbs_root)?
+    Usage {
+        entries,
+        pinned,
+        blobs: blob_usage.files,
+        thumbnails: thumb_usage.files,
+        blob_bytes: blob_usage.bytes,
+        thumbnail_bytes: thumb_usage.bytes,
+        bytes: blob_usage.bytes + thumb_usage.bytes,
+    }
+}
+
+priv fn schema_version_impl() -> u64 needs { sql.Db } fails { StoreError } {
+    try {
+        sql.scalar<u64>("SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [])?
+    } catch {
+        e => fail db_err(e),
+    }
+}
+
+priv struct StoreConfig {
+    priv dirs: StoreDirs,
+    priv bounds: Bounds,
+}
+
+priv fn store_config(paths: Paths, config: Config) -> StoreConfig fails { StoreError } {
+    try {
+        Config.validate(config)?
+    } catch {
+        e => fail StoreError.InvalidConfig { reason: e },
+    }
+    StoreConfig {
+        dirs: store_dirs(paths),
+        bounds: config.bounds,
+    }
+}
+
+priv fn setup_store(cfg: StoreConfig) -> () needs { std.sys.Fs, sql.Db, sql.sqlite.Sqlite } fails { StoreError } {
+    ensure_layout(cfg.dirs)?
+    try {
+        sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+    } catch {
+        e => fail db_err(e),
+    }
+    try {
+        sql.sqlite.Sqlite.pragma_exec("foreign_keys = ON")?
+    } catch {
+        e => fail db_err(e),
+    }
+    let _ = migrate_store()?
+    ensure_db_modes(cfg.dirs.db_path)?
+}
+
+priv fn pin_impl(id: u64, pinned: bool) -> Entry needs { sql.Db } fails { StoreError } {
+    let changed: i64 = try {
+        sql.exec("UPDATE entries SET pinned = ? WHERE id = ?", [sql.bool(pinned), int_val(id)])?
+    } catch {
+        e => fail db_err(e),
+    }
+    if changed == 0i64 {
+        fail StoreError.NotFound
+    }
+    let row: EntryRow = load_row_by_id(id)?
+    row_to_entry(row)?
+}
+
+priv fn load_blob_refs(id: u64) -> Option<BlobRefRow> needs { sql.Db } fails { StoreError } {
+    try {
+        sql.query_opt<BlobRefRow>(
+            "SELECT blob_key, thumb_key FROM entries WHERE id = ?",
+            [int_val(id)],
+        )?
+    } catch {
+        e => fail db_err(e),
+    }
+}
+
+priv fn delete_row_and_refs(id: u64, row: BlobRefRow) -> (Option<str>, Option<str>) needs { sql.Db } fails { StoreError } {
+    try {
+        let _ = sql.exec("DELETE FROM entries WHERE id = ?", [int_val(id)])?
+    } catch {
+        e => fail db_err(e),
+    }
+    let delete_blob: Option<str> = .None
+    let delete_thumb: Option<str> = .None
+    let blob_refs: u64 = try {
+        sql.scalar<u64>("SELECT count(*) FROM entries WHERE blob_key = ?", [sql.text(row.blob_key)])?
+    } catch {
+        e => fail db_err(e),
+    }
+    if blob_refs == 0u64 {
+        delete_blob = .Some(row.blob_key.clone())
+    }
+    if row.thumb_key is .Some(thumb_key) {
+        let thumb_refs: u64 = try {
+            sql.scalar<u64>("SELECT count(*) FROM entries WHERE thumb_key = ?", [sql.text(thumb_key)])?
+        } catch {
+            e => fail db_err(e),
+        }
+        if thumb_refs == 0u64 {
+            delete_thumb = .Some(thumb_key.clone())
+        }
+    }
+    (delete_blob, delete_thumb)
+}
+
+priv fn delete_impl(id: u64, blobs_root: str, thumbs_root: str) -> bool needs { sql.Db, std.sys.Fs } fails { StoreError } {
+    let tx_id: u64 = begin_tx()?
+    let committed: bool = false
+    defer {
+        if !committed {
+            rollback_quiet(tx_id)
+        }
+    }
+    let refs: Option<BlobRefRow> = provide { sql.InTx(tx_id) } {
+        load_blob_refs(id)?
+    }
+    let .Some(row) = refs else {
+        return false
+    }
+    let removed: (Option<str>, Option<str>) = provide { sql.InTx(tx_id) } {
+        delete_row_and_refs(id, row)?
+    }
+    commit_tx(tx_id)?
+    committed = true
+    if removed.0 is .Some(key) {
+        remove_quiet(std.path.join(blobs_root, key))
+    }
+    if removed.1 is .Some(key) {
+        remove_quiet(std.path.join(thumbs_root, key))
+    }
+    true
+}
+
+priv fn mark_used_in_tx(id: u64, now: u64) -> Entry needs { sql.Db } fails { StoreError } {
+    let next: u64 = next_recency()?
+    let changed: i64 = try {
+        sql.exec(
+            "UPDATE entries SET use_count = use_count + 1, last_used_at = ?, recency_seq = ? WHERE id = ?",
+            [int_val(now), int_val(next), int_val(id)],
+        )?
+    } catch {
+        e => fail db_err(e),
+    }
+    if changed == 0i64 {
+        fail StoreError.NotFound
+    }
+    let row: EntryRow = load_row_by_id(id)?
+    row_to_entry(row)?
+}
+
+priv fn mark_used_impl(id: u64) -> Entry needs { sql.Db, std.sys.Clock } fails { StoreError } {
+    let now: u64 = now_seconds()
+    let tx_id: u64 = begin_tx()?
+    let committed: bool = false
+    defer {
+        if !committed {
+            rollback_quiet(tx_id)
+        }
+    }
+    let entry: Entry = provide { sql.InTx(tx_id) } {
+        mark_used_in_tx(id, now)?
+    }
+    commit_tx(tx_id)?
+    committed = true
+    entry
+}
+
+priv fn clear_rows_in_tx() -> u64 needs { sql.Db } fails { StoreError } {
+    let removed: u64 = try {
+        sql.scalar<u64>("SELECT count(*) FROM entries", [])?
+    } catch {
+        e => fail db_err(e),
+    }
+    try {
+        let _ = sql.exec("DELETE FROM entries", [])?
+        let _ = sql.exec("DELETE FROM images", [])?
+        let _ = sql.exec("DELETE FROM url_entries", [])?
+    } catch {
+        e => fail db_err(e),
+    }
+    removed
+}
+
+priv fn try_remove_tree(root: str) needs { std.sys.Fs } {
+    let _ = try {
+        if std.sys.Fs.exists(root)? {
+            std.sys.Fs.remove_tree(root)?
+        }
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+@derive(Copy)
+priv enum ClearDirMode {
+    Recreate,
+    LeaveAbsent,
+}
+
+priv fn clear_owned_dir(root: str, mode: ClearDirMode) needs { std.sys.Fs } fails { StoreError } {
+    if path_exists(root)? {
+        try_remove_tree(root)
+    }
+    match mode {
+        .Recreate => ensure_private_dir(root)?,
+        .LeaveAbsent => (),
+    }
+}
+
+priv fn clear_impl(state_dir: str, blobs_root: str, thumbs_root: str) -> ClearReport needs { sql.Db, std.sys.Fs } fails { StoreError } {
+    let tx_id: u64 = begin_tx()?
+    let committed: bool = false
+    defer {
+        if !committed {
+            rollback_quiet(tx_id)
+        }
+    }
+    let entries_removed: u64 = provide { sql.InTx(tx_id) } {
+        clear_rows_in_tx()?
+    }
+    commit_tx(tx_id)?
+    committed = true
+
+    let cache_dir: str = std.path.join(state_dir, CACHE_DIR_NAME)
+    let blobs_before: TreeUsage = scan_tree(blobs_root)?
+    let thumbs_before: TreeUsage = scan_tree(thumbs_root)?
+    let cache_before: TreeUsage = scan_tree(cache_dir)?
+    clear_owned_dir(blobs_root, .Recreate)?
+    clear_owned_dir(thumbs_root, .Recreate)?
+    clear_owned_dir(cache_dir, .LeaveAbsent)?
+    let entries_remaining: u64 = try {
+        sql.scalar<u64>("SELECT count(*) FROM entries", [])?
+    } catch {
+        e => fail db_err(e),
+    }
+    let blobs_usage: TreeUsage = scan_tree(blobs_root)?
+    let thumbs_usage: TreeUsage = scan_tree(thumbs_root)?
+    let cache_usage: TreeUsage = scan_tree(cache_dir)?
+    let blobs_removed: u64 = if blobs_before.files >= blobs_usage.files {
+        blobs_before.files - blobs_usage.files
+    } else {
+        0u64
+    }
+    let thumbnails_removed: u64 = if thumbs_before.files >= thumbs_usage.files {
+        thumbs_before.files - thumbs_usage.files
+    } else {
+        0u64
+    }
+    let caches_removed: u64 = if cache_before.files >= cache_usage.files {
+        cache_before.files - cache_usage.files
+    } else {
+        0u64
+    }
+    ClearReport {
+        entries_removed,
+        blobs_removed,
+        thumbnails_removed,
+        caches_removed,
+        entries_remaining,
+        blobs_remaining: blobs_usage.files,
+        thumbnails_remaining: thumbs_usage.files,
+        caches_remaining: cache_usage.files,
+        bytes_remaining: blobs_usage.bytes + thumbs_usage.bytes + cache_usage.bytes,
+        cache_bytes_remaining: cache_usage.bytes,
+    }
+}
+
+/// SQLite-backed implementation of `Store`. Provide it over `sql.sqlite.Open(paths.db_path)`:
+/// `provide { sql.sqlite.Open(paths.db_path), procheiro_core.SqliteStore(paths, config) }`.
+/// Call `prepare_store(paths)` before opening the layer to create the state tree with 0700/0600
+/// modes before SQLite touches it; the layer re-ensures modes and runs migrations on setup.
+pub layer SqliteStore(paths: Paths, config: Config): Store
+    needs { std.sys.Fs, std.sys.Clock, sql.Db, sql.sqlite.Sqlite }
+    fails { StoreError } {
+    let store_cfg: StoreConfig = store_config(paths, config)?
+    let ready: () = setup_store(store_cfg)?
+
+    fn insert(move draft: EntryDraft) -> InsertResult fails { StoreError } {
+        insert_impl(move draft, store_cfg.bounds, store_cfg.dirs.blobs_dir, store_cfg.dirs.thumbs_dir)?
+    }
+
+    fn get(id: u64) -> StoredEntry fails { StoreError } {
+        get_impl(id, store_cfg.dirs.blobs_dir, store_cfg.dirs.thumbs_dir)?
+    }
+
+    fn list() -> Vec<Entry> fails { StoreError } {
+        list_impl()?
+    }
+
+    fn documents() -> Vec<EntryDocument> fails { StoreError } {
+        documents_impl()?
+    }
+
+    fn pin(id: u64, pinned: bool) -> Entry fails { StoreError } {
+        pin_impl(id, pinned)?
+    }
+
+    fn delete(id: u64) -> bool fails { StoreError } {
+        delete_impl(id, store_cfg.dirs.blobs_dir, store_cfg.dirs.thumbs_dir)?
+    }
+
+    fn mark_used(id: u64) -> Entry fails { StoreError } {
+        mark_used_impl(id)?
+    }
+
+    fn clear() -> ClearReport fails { StoreError } {
+        clear_impl(store_cfg.dirs.state_dir, store_cfg.dirs.blobs_dir, store_cfg.dirs.thumbs_dir)?
+    }
+
+    fn usage() -> Usage fails { StoreError } {
+        usage_impl(store_cfg.dirs.blobs_dir, store_cfg.dirs.thumbs_dir)?
+    }
+
+    fn migrate() -> u64 fails { StoreError } {
+        migrate_store()?
+    }
+
+    fn schema_version() -> u64 fails { StoreError } {
+        schema_version_impl()?
+    }
+}
