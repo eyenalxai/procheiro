@@ -9,7 +9,7 @@
 #
 # Prerequisites:
 #   - Blood 0.0.19 on PATH
-#   - local Blood checkout with pkg/ui at BLOOD_SRC (default /home/ulezot/Projects/other/blood)
+#   - local Blood checkout with pkg/ui and pkg/toml at BLOOD_SRC (default /home/ulezot/Projects/other/blood)
 #   - BLOOD_CC compiler wrapper at $HOME/.local/bin/wgpu-cc
 #   - Hyprland session with hyprctl and wtype, python3, and WAYLAND_DISPLAY for live smoke
 #
@@ -25,6 +25,7 @@ BLOOD_CC="${BLOOD_CC:-$HOME/.local/bin/wgpu-cc}"
 command -v blood >/dev/null 2>&1 || { echo "missing blood on PATH" >&2; exit 2; }
 [ -x "$BLOOD_CC" ] || { echo "missing BLOOD_CC wrapper: $BLOOD_CC" >&2; exit 2; }
 [ -d "$BLOOD_PKG_ROOT/ui" ] || { echo "BLOOD_SRC=$BLOOD_SRC has no pkg/ui" >&2; exit 2; }
+[ -d "$BLOOD_PKG_ROOT/toml" ] || { echo "BLOOD_SRC=$BLOOD_SRC has no pkg/toml" >&2; exit 2; }
 
 WORK_BASE="${PROCHEIRO_VERIFY_TMP:-/tmp/opencode}"
 mkdir -p "$WORK_BASE"
@@ -33,7 +34,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 WS="$WORK/ws"
 mkdir -p "$WS/pkg"
-cp -a "$BLOOD_PKG_ROOT/abi" "$BLOOD_PKG_ROOT/image" "$BLOOD_PKG_ROOT/ui" "$WS/pkg/"
+cp -a "$BLOOD_PKG_ROOT/abi" "$BLOOD_PKG_ROOT/image" "$BLOOD_PKG_ROOT/ui" "$BLOOD_PKG_ROOT/toml" "$WS/pkg/"
 [ -d "$BLOOD_PKG_ROOT/verify" ] && cp -a "$BLOOD_PKG_ROOT/verify" "$WS/pkg/"
 tar -C "$REPO_ROOT" --exclude='.blood' -cf - procheiro-core procheiro-picker | tar -C "$WS" -xf -
 
@@ -47,12 +48,13 @@ Package {
         Dep { name: "procheiro-core", source: .Path { path: "../procheiro-core" } }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "image" }
+        Dep { name: "toml" }
         Dep { name: "ui.tokens" }
     ]
 }
 PKG
 cat > "$WS/workspace.blood" <<'WSF'
-Workspace { members: ["procheiro-core", "procheiro-picker", "pkg/abi", "pkg/image", "pkg/ui", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/tokens", "pkg/verify"] }
+Workspace { members: ["procheiro-core", "procheiro-picker", "pkg/abi", "pkg/image", "pkg/ui", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/tokens", "pkg/toml", "pkg/verify"] }
 WSF
 
 cd "$WS"

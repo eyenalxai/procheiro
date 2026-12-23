@@ -3,18 +3,18 @@
 /// the shared client transport.
 namespace procheiro_picker
 
-pub const WIN_W: f32 = 720.0
-pub const WIN_H: f32 = 480.0
-priv const SEARCH_H: f32 = 52.0
-priv const FILTER_H: f32 = 32.0
-priv const FOOTER_H: f32 = 34.0
-priv const LIST_PANE_W: f32 = 300.0
-priv const LIST_VIEW_H: f32 = 354.0
-priv const PREVIEW_IMAGE_W: u32 = 340u32
-priv const PREVIEW_IMAGE_H: u32 = 200u32
+pub const WINDOW_WIDTH: f32 = 720.0
+pub const WINDOW_HEIGHT: f32 = 480.0
+priv const SEARCH_BAR_HEIGHT: f32 = 52.0
+priv const FILTER_BAR_HEIGHT: f32 = 32.0
+priv const FOOTER_HEIGHT: f32 = 34.0
+priv const LIST_PANE_WIDTH: f32 = 300.0
+priv const LIST_VIEW_HEIGHT: f32 = 354.0
+priv const PREVIEW_IMAGE_WIDTH: u32 = 340u32
+priv const PREVIEW_IMAGE_HEIGHT: u32 = 200u32
 priv const SEARCH_LIMIT: u64 = 50u64
 
-priv const ROW_H: f32 = 44.0
+priv const ROW_HEIGHT: f32 = 44.0
 priv const LIST_OVERSCAN: f32 = 0.0
 priv const PAGE_ROWS: u64 = 8u64
 priv const PREVIEW_TEXT_LIMIT: u64 = 8192u64
@@ -72,21 +72,15 @@ priv fn FilterKind.matches(f: FilterKind, e: procheiro_core.Entry) -> bool {
     }
 }
 
-@derive(Copy, Eq, Show)
-pub enum SearchMode {
-    Fuzzy,
-    Regex,
-}
-
-priv fn SearchMode.toggle(m: SearchMode) -> SearchMode {
-    match m {
+priv fn toggle_pattern(mode: procheiro_core.SearchPatternMode) -> procheiro_core.SearchPatternMode {
+    match mode {
         .Fuzzy => .Regex,
         .Regex => .Fuzzy,
     }
 }
 
-pub fn SearchMode.label(m: SearchMode) -> str {
-    match m {
+pub fn pattern_label(mode: procheiro_core.SearchPatternMode) -> str {
+    match mode {
         .Fuzzy => "Fuzzy",
         .Regex => "Regex",
     }
@@ -222,7 +216,7 @@ pub struct PickerState {
     pub palette: Palette
     pub query: str
     pub filter: FilterKind
-    pub search_mode: SearchMode
+    pub search_mode: procheiro_core.SearchPatternMode
     pub case_mode: procheiro_core.SearchCaseMode
     pub preview_visibility: PreviewVisibility
     pub entries: Vec<procheiro_core.Entry>
@@ -243,7 +237,7 @@ pub struct PickerState {
 }
 
 priv fn empty_list() -> ui.VList {
-    ui.VList.from(64u64, 0u64, Vec.new<i64>(), Vec.new<bool>(), LIST_VIEW_H, LIST_OVERSCAN)
+    ui.VList.from(64u64, 0u64, Vec.new<i64>(), Vec.new<bool>(), LIST_VIEW_HEIGHT, LIST_OVERSCAN)
 }
 
 pub fn PickerState.new(pal: Palette) -> PickerState {
@@ -251,7 +245,7 @@ pub fn PickerState.new(pal: Palette) -> PickerState {
         palette: pal.clone()
         query: ""
         filter: .All
-        search_mode: .Fuzzy
+        search_mode: procheiro_core.SearchPatternMode.Fuzzy
         case_mode: .Smart
         preview_visibility: .Shown
         entries: Vec.new<procheiro_core.Entry>()
@@ -288,7 +282,7 @@ pub fn PickerState.search_command(s: PickerState) -> procheiro_core.Command {
     procheiro_core.Command.Search {
         query: s.effective_query()
         limit: SEARCH_LIMIT
-        regex: match s.search_mode { .Regex => true, .Fuzzy => false }
+        pattern_mode: s.search_mode
         case_mode: s.case_mode
     }
 }
@@ -342,26 +336,26 @@ priv fn PickerState.rebuild_visible(mut s: PickerState) {
     }
     let heights: Vec<i64> = Vec.with_capacity(count)
     let heads: Vec<bool> = Vec.with_capacity(count)
-    let unit_height = ui.engine.units(ROW_H)
+    let unit_height = ui.engine.units(ROW_HEIGHT)
     for _ in 0..count {
         heights.push(unit_height)
         heads.push(false)
     }
-    s.list = ui.VList.from(count + 64u64, 0u64, heights, heads, LIST_VIEW_H, LIST_OVERSCAN)
+    s.list = ui.VList.from(count + 64u64, 0u64, heights, heads, LIST_VIEW_HEIGHT, LIST_OVERSCAN)
     if s.selected >= count { s.selected = count - 1u64 }
 }
 
 priv fn PickerState.ensure_selected_visible(mut s: PickerState) {
     if s.visible.is_empty() { return }
-    let row_units = ui.engine.units(ROW_H)
-    let view_units = ui.engine.height_units(LIST_VIEW_H)
+    let row_units = ui.engine.units(ROW_HEIGHT)
+    let view_units = ui.engine.height_units(LIST_VIEW_HEIGHT)
     let top = s.selected.to_i64() * row_units
     let bottom = top + row_units
     let off = s.list.offset()
     if top < off {
-        let _ = s.list.scroll_to(top)
+        if !s.list.scroll_to(top) { return }
     } else if bottom > off + view_units {
-        let _ = s.list.scroll_to(bottom - view_units)
+        if !s.list.scroll_to(bottom - view_units) { return }
     }
 }
 
@@ -414,14 +408,18 @@ pub fn PickerState.request_search(mut s: PickerState, policy: SelectionPolicy) {
     }
 }
 
-pub fn PickerState.apply_search(mut s: PickerState, move results: procheiro_core.SearchResults, policy: SelectionPolicy) {
-    let prev_id = s.selected_id()
-    s.entries = move results.entries
-    s.regex_error = move results.regex_error
+priv fn PickerState.refresh_after_update(mut s: PickerState, prev_id: Option<u64>, policy: SelectionPolicy) {
     s.rebuild_visible()
     restore_selected_entry(mut s, prev_id, policy)
     s.ensure_selected_visible()
     s.sync_preview_for_selection()
+}
+
+pub fn PickerState.apply_search(mut s: PickerState, move results: procheiro_core.SearchResults, policy: SelectionPolicy) {
+    let prev_id = s.selected_id()
+    s.entries = move results.entries
+    s.regex_error = move results.regex_error
+    s.refresh_after_update(prev_id, policy)
 }
 
 priv fn PickerState.preview_should_fetch(s: PickerState) -> bool {
@@ -480,9 +478,9 @@ pub fn PickerState.preview_decode_job(s: PickerState, job_id: u64) -> Option<Dec
     .Some(DecodeJob {
         job_id
         entry_id
-        encoded
-        box_w: PREVIEW_IMAGE_W
-        box_h: PREVIEW_IMAGE_H
+        thumbnail_base64: encoded
+        box_width: PREVIEW_IMAGE_WIDTH
+        box_height: PREVIEW_IMAGE_HEIGHT
     })
 }
 
@@ -550,10 +548,7 @@ pub fn PickerState.apply_pin_result(mut s: PickerState, move entry: procheiro_co
     if !placed { return }
     let old = s.entries.replace(idx, move entry) catch { NotFound {} => return }
     let _ = old
-    s.rebuild_visible()
-    restore_selected_entry(mut s, prev_id, .KeepEntry)
-    s.ensure_selected_visible()
-    s.sync_preview_for_selection()
+    s.refresh_after_update(prev_id, .KeepEntry)
     s.status = .Some(if pinned { "Pinned" } else { "Unpinned" })
     s.last_action = .Some(if pinned { "pinned" } else { "unpinned" })
 }
@@ -576,10 +571,7 @@ pub fn PickerState.apply_delete_result(mut s: PickerState, id: u64, deleted: boo
         let removed: Option<procheiro_core.Entry> = try { .Some(s.entries.remove(idx)?) } catch { NotFound {} => .None }
         let _ = removed
     }
-    s.rebuild_visible()
-    restore_selected_entry(mut s, prev_id, .KeepEntry)
-    s.ensure_selected_visible()
-    s.sync_preview_for_selection()
+    s.refresh_after_update(prev_id, .KeepEntry)
     s.status = .Some("Deleted")
     s.last_action = .Some("deleted")
 }
@@ -615,8 +607,8 @@ priv fn on_query(mut s: PickerState, next: str) {
     s.request_search(.First)
 }
 
-priv fn on_filter(mut s: PickerState, f: FilterKind) -> bool {
-    if s.filter == f { return false }
+priv fn on_filter(mut s: PickerState, f: FilterKind) {
+    if s.filter == f { return }
     s.filter = f
     s.last_action = .Some("filter")
     s.status = .None
@@ -624,7 +616,6 @@ priv fn on_filter(mut s: PickerState, f: FilterKind) -> bool {
     s.rebuild_visible()
     s.request_search(.First)
     s.sync_preview_for_selection()
-    true
 }
 
 priv fn on_move(mut s: PickerState, delta: i64, label: str) {
@@ -655,7 +646,7 @@ priv fn on_endpoint(mut s: PickerState, end: bool, label: str) {
 }
 
 priv fn on_toggle_search_mode(mut s: PickerState) {
-    s.search_mode = SearchMode.toggle(s.search_mode)
+    s.search_mode = toggle_pattern(s.search_mode)
     s.last_action = .Some("regex")
     s.key_events += 1u64
     s.request_search(.First)
@@ -726,7 +717,7 @@ priv fn on_escape(mut s: PickerState) -> bool {
     if active {
         s.query = ""
         s.filter = .All
-        s.search_mode = .Fuzzy
+        s.search_mode = procheiro_core.SearchPatternMode.Fuzzy
         s.case_mode = .Smart
         s.regex_error = .None
         s.last_action = .Some("clear")
@@ -751,7 +742,7 @@ pub fn on_picker(mut s: PickerState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> 
             cmds.focus(search_id())
         }
         .Filter(f) => {
-            let _ = on_filter(mut s, f)
+            on_filter(mut s, f)
             cmds.focus(search_id())
         }
         .Up => on_move(mut s, -1i64, "up"),

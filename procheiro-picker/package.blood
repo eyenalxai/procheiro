@@ -4,5 +4,5 @@ Package {
     version: "0.1.0"
     src: "."
     entry: "procheiro_picker.main"
-    deps: [Dep { name: "procheiro-core", source: .Path { path: "../procheiro-core" } }, Dep { name: "ui", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "c6c40ac9fc8c09987c90d1bf3676a7407b7cc3ef", path: "pkg/ui" }, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "image", source: .Blood }, Dep { name: "ui.tokens", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "c6c40ac9fc8c09987c90d1bf3676a7407b7cc3ef", path: "pkg/ui/tokens" } }]
+    deps: [Dep { name: "procheiro-core", source: .Path { path: "../procheiro-core" } }, Dep { name: "ui", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "c6c40ac9fc8c09987c90d1bf3676a7407b7cc3ef", path: "pkg/ui" }, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "image", source: .Blood }, Dep { name: "toml" }, Dep { name: "ui.tokens", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "c6c40ac9fc8c09987c90d1bf3676a7407b7cc3ef", path: "pkg/ui/tokens" } }]
 }

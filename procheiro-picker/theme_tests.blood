@@ -12,16 +12,16 @@ test "the Omarchy menu tokens resolve placeholders and repair contrast" {
     let p = procheiro_picker.Palette.from_omarchy(sample_colors(), sample_shell())
     assert p.origin is .Omarchy
     assert p.polarity is .Dark
-    assert p.bg.packed() == 0x1a1b26u32
-    assert p.bg.a > 0.949
-    assert p.bg.a < 0.951
+    assert p.background.packed() == 0x1a1b26u32
+    assert p.background.alpha > 0.949
+    assert p.background.alpha < 0.951
     assert p.text.packed() == 0xa9b1d6u32
     assert p.border.packed() == 0xb4bee6u32
     assert p.selected_border.packed() == 0xb4bee6u32
-    assert p.selected_border.a > 0.249
-    assert p.selected_border.a < 0.251
-    assert p.selected_bg.a > 0.079
-    assert p.selected_bg.a < 0.081
+    assert p.selected_border.alpha > 0.249
+    assert p.selected_border.alpha < 0.251
+    assert p.selected_background.alpha > 0.079
+    assert p.selected_background.alpha < 0.081
     assert p.accent.packed() == 0x7aa2f7u32
     assert p.danger.packed() == 0xf7768eu32
     assert p.muted.packed() != 0x414868u32
@@ -39,7 +39,7 @@ test "unreadable primary contrast falls back to the built-in palette" {
     let colors = "mode = \"dark\"\nbackground = \"#000000\"\nforeground = \"#000000\"\nmuted = \"#000000\"\n"
     let p = procheiro_picker.Palette.from_omarchy(colors, "")
     assert p.origin is .Fallback
-    assert p.bg.packed() == 0x1a1b26u32
+    assert p.background.packed() == 0x1a1b26u32
     assert p.text.packed() == 0xa9b1d6u32
     assert procheiro_picker.Palette.contrast_ok(p)
     let dark = procheiro_picker.Palette.fallback()
@@ -64,7 +64,7 @@ test "empty tokens and a missing theme directory load the built-in fallback" {
         std.sys.write_text(std.path.join(dir, "shell.toml"), sample_shell())?
         let loaded = procheiro_picker.Palette.load_from_dir(dir)
         assert loaded.origin is .Omarchy
-        assert loaded.bg.packed() == 0x1a1b26u32
+        assert loaded.background.packed() == 0x1a1b26u32
         assert loaded.border.packed() == 0xb4bee6u32
         assert procheiro_picker.Palette.contrast_ok(loaded)
     }
@@ -73,8 +73,18 @@ test "empty tokens and a missing theme directory load the built-in fallback" {
 test "quoted values comments and invalid alpha use token defaults" {
     let shell = "[menu]\nbackground = \"#1a1b26\" # trailing comment\nbackground-alpha = 3.0\ntext = '#a9b1d6'\n"
     let p = procheiro_picker.Palette.from_omarchy(sample_colors(), shell)
-    assert p.bg.packed() == 0x1a1b26u32
-    assert p.bg.a == 1.0
+    assert p.background.packed() == 0x1a1b26u32
+    assert p.background.alpha == 1.0
     assert p.text.packed() == 0xa9b1d6u32
+    assert procheiro_picker.Palette.contrast_ok(p)
+}
+
+test "missing color tokens use the shared built-in fallbacks" {
+    let colors = "mode = \"dark\"\nbackground = \"#101010\"\nforeground = \"#f0f0f0\"\n"
+    let p = procheiro_picker.Palette.from_omarchy(colors, "")
+    assert p.origin is .Omarchy
+    assert p.accent.packed() == 0x7aa2f7u32
+    assert p.danger.packed() == 0xf7768eu32
+    assert p.muted.packed() == 0x848cb0u32
     assert procheiro_picker.Palette.contrast_ok(p)
 }

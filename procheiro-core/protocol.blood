@@ -30,6 +30,16 @@ pub enum SearchCaseMode {
     Insensitive,
 }
 
+/// Pattern-matching mode for search commands. Named separately from PROCH-17's
+/// `SearchMode` to avoid colliding when search policy lands in core. Defaults to
+/// fuzzy so frames predating these options keep their old behavior.
+@derive(std.Json, Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum SearchPatternMode {
+    Fuzzy,
+    Regex,
+}
+
 /// A request command.
 @derive(std.Json, std.Eq, std.Show)
 @std.Json(rename_all: "snake_case")
@@ -38,7 +48,7 @@ pub enum Command {
     Search {
         query: str,
         limit: u64 = 50,
-        regex: bool = false,
+        pattern_mode: SearchPatternMode = SearchPatternMode.Fuzzy,
         case_mode: SearchCaseMode = SearchCaseMode.Smart,
     },
     Preview { id: u64 },

@@ -4,35 +4,47 @@ namespace procheiro_picker
 
 /// Decoded, aspect-fitted RGBA8 image ready for `Window.upload_image`.
 pub struct DecodedPreview {
-    pub w: u64
-    pub h: u64
-    pub rgba: Vec<u8>
+    pub width: u64
+    pub height: u64
+    pub pixels: Vec<u8>
 }
 
 @derive(Copy, Eq, Show)
 pub struct FitSize {
-    pub w: u32
-    pub h: u32
+    pub width: u32
+    pub height: u32
 }
 
-pub fn fit_dimensions(src_w: u32, src_h: u32, box_w: u32, box_h: u32) -> FitSize {
-    if src_w == 0u32 || src_h == 0u32 || box_w == 0u32 || box_h == 0u32 {
-        return FitSize { w: 0u32, h: 0u32 }
+pub fn fit_dimensions(source_width: u32, source_height: u32, box_width: u32, box_height: u32) -> FitSize {
+    if source_width == 0u32 || source_height == 0u32 || box_width == 0u32 || box_height == 0u32 {
+        return FitSize { width: 0u32, height: 0u32 }
     }
-    let sw = src_w.to_u64()
-    let sh = src_h.to_u64()
-    let bw = box_w.to_u64()
-    let bh = box_h.to_u64()
-    if bw * sh <= bh * sw {
-        let out_h: u64 = std.num.max<u64>(1u64, std.num.min<u64>(bh, (sh * bw + sw / 2u64) / sw))
-        FitSize { w: box_w, h: out_h.to_u32() }
+    let source_width_units = source_width.to_u64()
+    let source_height_units = source_height.to_u64()
+    let box_width_units = box_width.to_u64()
+    let box_height_units = box_height.to_u64()
+    if box_width_units * source_height_units <= box_height_units * source_width_units {
+        let fitted_height: u64 = std.num.max<u64>(
+            1u64,
+            std.num.min<u64>(
+                box_height_units,
+                (source_height_units * box_width_units + source_width_units / 2u64) / source_width_units,
+            ),
+        )
+        FitSize { width: box_width, height: fitted_height.to_u32() }
     } else {
-        let out_w: u64 = std.num.max<u64>(1u64, std.num.min<u64>(bw, (sw * bh + sh / 2u64) / sh))
-        FitSize { w: out_w.to_u32(), h: box_h }
+        let fitted_width: u64 = std.num.max<u64>(
+            1u64,
+            std.num.min<u64>(
+                box_width_units,
+                (source_width_units * box_height_units + source_height_units / 2u64) / source_height_units,
+            ),
+        )
+        FitSize { width: fitted_width.to_u32(), height: box_height }
     }
 }
 
-pub fn decode_image_preview(thumbnail_base64: str, box_w: u32, box_h: u32) -> Option<DecodedPreview> {
+pub fn decode_image_preview(thumbnail_base64: str, box_width: u32, box_height: u32) -> Option<DecodedPreview> {
     if thumbnail_base64.trim().is_empty() { return .None }
     let encoded = std.bytes.of_str(thumbnail_base64.trim())
     let bytes = try {
@@ -41,33 +53,33 @@ pub fn decode_image_preview(thumbnail_base64: str, box_w: u32, box_h: u32) -> Op
         std.Malformed { .. } => return .None
     }
     if bytes.len() == 0u64 { return .None }
-    let img = try {
+    let decoded = try {
         image.decode(bytes.view_of(), image.Caps.default())?
     } catch {
         image.Error.Malformed => return .None,
         image.Error.Unsupported => return .None,
         image.Error.PixelLimit { w: _, h: _ } => return .None,
     }
-    let fit = fit_dimensions(img.w, img.h, box_w, box_h)
-    if fit.w == 0u32 || fit.h == 0u32 { return .None }
-    if img.w == fit.w && img.h == fit.h {
+    let fit = fit_dimensions(decoded.w, decoded.h, box_width, box_height)
+    if fit.width == 0u32 || fit.height == 0u32 { return .None }
+    if decoded.w == fit.width && decoded.h == fit.height {
         return .Some(DecodedPreview {
-            w: img.w.to_u64()
-            h: img.h.to_u64()
-            rgba: move img.pixels
+            width: decoded.w.to_u64()
+            height: decoded.h.to_u64()
+            pixels: move decoded.pixels
         })
     }
     let resized = try {
-        image.resize(img, fit.w, fit.h)?
+        image.resize(decoded, fit.width, fit.height)?
     } catch {
         image.Error.Malformed => return .None,
         image.Error.Unsupported => return .None,
         image.Error.PixelLimit { w: _, h: _ } => return .None,
     }
     .Some(DecodedPreview {
-        w: resized.w.to_u64()
-        h: resized.h.to_u64()
-        rgba: move resized.pixels
+        width: resized.w.to_u64()
+        height: resized.h.to_u64()
+        pixels: move resized.pixels
     })
 }
 

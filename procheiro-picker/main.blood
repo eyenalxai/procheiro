@@ -251,9 +251,9 @@ priv fn pump_decode(
                 .Stale => (),
                 .Failed => changed = true,
                 .Image(image) => {
-                    let image_id = sh.upload_image(image.rgba.view_of(), image.w, image.h)
-                    s.complete_image_upload(image_id, image.w.to_f32(), image.h.to_f32())
-                    trace("picker: image ready w=${image.w} h=${image.h}")
+                    let image_id = sh.upload_image(image.pixels.view_of(), image.width, image.height)
+                    s.complete_image_upload(image_id, image.width.to_f32(), image.height.to_f32())
+                    trace("picker: image ready width=${image.width} height=${image.height}")
                     changed = true
                 }
             }
@@ -324,7 +324,7 @@ priv fn run_live(
 ) -> u8 needs { ui.WindowHost, std.tasks.Tasks, std.sys.Env, std.sys.Stdio, std.sys.Net } {
     let jobs: std.sync.Channel<DecodeJob> = std.sync.Channel.new<DecodeJob>(1u64)
     let outcomes: std.sync.Channel<DecodeOutcome> = std.sync.Channel.new<DecodeOutcome>(8u64)
-    let w = ui.Scene.open<Msg>(512u64, WIN_W, WIN_H)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Instant)
 
     let code = scope {
@@ -352,8 +352,7 @@ priv fn run_live(
             if !poll_inputs(mut sh, mut w, mut s, mut ev_storage) { break }
         }
         std.sync.Channel.close(jobs)
-        let joined = std.tasks.Task.join(move worker)
-        let _ = joined
+        std.tasks.Task.join_ok(move worker)
         0u8
     }
 
@@ -379,7 +378,7 @@ priv fn run_live(
 
 priv fn run_picker() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.tasks.Tasks, ui.WindowHost, ui.WaylandHost } {
     let palette = Palette.load_current()
-    let sh = ui.Window.open_layer(WIN_W, WIN_H, "Procheiro", palette.ui_theme(), ui.SurfaceMode.FloatingPanel {}, ui.WaylandOptions {
+    let sh = ui.Window.open_layer(WINDOW_WIDTH, WINDOW_HEIGHT, "Procheiro", palette.ui_theme(), ui.SurfaceMode.FloatingPanel {}, ui.WaylandOptions {
         layer: .Some(ui.WaylandLayer.Overlay)
         keyboard: ui.WaylandKeyboard.Exclusive
         exclusive_zone: 0

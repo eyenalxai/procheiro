@@ -104,7 +104,8 @@ def content_matches(entry, terms, regex, case_mode):
 
 def run_search(command):
     query = command.get("query", "")
-    regex = bool(command.get("regex", False))
+    pattern_mode = command.get("pattern_mode", "fuzzy")
+    regex = pattern_mode == "regex"
     case_mode = command.get("case_mode", "smart")
     kinds, pinned, terms, issue = parse_search(query)
     if issue is not None:

@@ -1,14 +1,14 @@
 namespace procheiro_picker_worker_tests
 
-priv fn solid_png_b64(w: u32, h: u32) -> str fails { image.Error } {
-    let pixels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4u64)
-    for _ in 0..(w.to_u64() * h.to_u64()) {
+priv fn solid_png_b64(width: u32, height: u32) -> str fails { image.Error } {
+    let pixels: Vec<u8> = Vec.with_capacity(width.to_u64() * height.to_u64() * 4u64)
+    for _ in 0..(width.to_u64() * height.to_u64()) {
         pixels.push(10u8)
         pixels.push(20u8)
         pixels.push(30u8)
         pixels.push(255u8)
     }
-    let png = image.png_encode(image.Image { w: w, h: h, pixels: move pixels })?
+    let png = image.png_encode(image.Image { w: width, h: height, pixels: move pixels })?
     std.enc.base64_str(png.view_of(), .Standard)
 }
 
@@ -52,9 +52,9 @@ test "a full decode queue leaves the preview pending without blocking" {
     let filler = jobs.try_send(procheiro_picker.DecodeJob {
         job_id: 1u64
         entry_id: 99u64
-        encoded: ""
-        box_w: 8u32
-        box_h: 8u32
+        thumbnail_base64: ""
+        box_width: 8u32
+        box_height: 8u32
     })
     assert filler is .Ok(_)
     let submit = state.try_enqueue_decode(jobs, 2u64)
@@ -98,9 +98,9 @@ test "the decode worker returns fitted pixels over channels and joins cleanly" {
             let sent = jobs.try_send(procheiro_picker.DecodeJob {
                 job_id: 11u64
                 entry_id: 1u64
-                encoded: b64
-                box_w: 8u32
-                box_h: 8u32
+                thumbnail_base64: b64
+                box_width: 8u32
+                box_height: 8u32
             })
             assert sent is .Ok(_)
             let outcome_res: Result<procheiro_picker.DecodeOutcome, std.sync.ChannelClosed> = try { .Ok(outcomes.recv()?) } catch { e => .Err(e) }
@@ -110,9 +110,9 @@ test "the decode worker returns fitted pixels over channels and joins cleanly" {
             match outcome_res {
                 .Ok(outcome) => match outcome.image {
                     .Some(image) => {
-                        assert image.w == 8u64
-                        assert image.h == 4u64
-                        .Some(image.w)
+                        assert image.width == 8u64
+                        assert image.height == 4u64
+                        .Some(image.width)
                     }
                     .None => .None,
                 }

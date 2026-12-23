@@ -11,8 +11,9 @@ virtualized history list, an offline preview pane, and a status footer.
   key/message handling (`on_picker`), and pending search/action/selection policies.
 - `draw.blood` – static `pkg/ui` view tree (`draw_picker`) split into search, filters,
   list, preview, and footer helpers.
-- `theme.blood` – Omarchy `colors.toml`/`shell.toml` token loading, `hyprland.*`
-  placeholder resolution, WCAG contrast validation, and built-in dark/light fallbacks.
+- `theme.blood` – Omarchy `colors.toml`/`shell.toml` token loading through `pkg/toml`,
+  `hyprland.*` placeholder resolution, WCAG contrast validation, and centralized
+  built-in dark/light fallbacks (`Palette.background` / `selected_background`).
 - `preview.blood` – base64 PNG decoding and aspect-fit resampling helpers.
 - `preview_worker.blood` – background decode worker over `std.sync.Channel`s. The
   main loop uses nonblocking `try_send`/`try_recv`; decoded RGBA uploads to
@@ -25,8 +26,9 @@ virtualized history list, an offline preview pane, and a status footer.
 
 ## Search and filters
 
-The picker reuses `procheiro_core.SearchCaseMode` and sends
-`Command.Search { query, limit, regex, case_mode }` over the shared protocol.
+The picker reuses `procheiro_core.SearchCaseMode` and
+`procheiro_core.SearchPatternMode` (`Fuzzy` default, `Regex` explicit) and sends
+`Command.Search { query, limit, pattern_mode, case_mode }` over the shared protocol.
 The filter chips narrow the local list immediately and inject only the settled
 PROCH-17 grammar token into the outgoing search query:
 
@@ -61,9 +63,9 @@ cycles smart/sensitive/insensitive case mode.
 The installed Blood 0.0.19 cannot compile the external fetched `ui` package C sources
 because of `-fno-gnu-inline-asm` / header path confinement. The committed
 `verify.sh` therefore assembles a temporary workspace from the repo's
-`procheiro-core`/`procheiro-picker` plus a local Blood checkout's `pkg/ui` (and its
-dependencies), compiles with the `BLOOD_CC` wrapper (`$HOME/.local/bin/wgpu-cc`), and
-runs check, tests, lint, build, and the live smoke:
+`procheiro-core`/`procheiro-picker` plus a local Blood checkout's `pkg/ui` and
+dependencies (including `pkg/toml`), compiles with the `BLOOD_CC` wrapper
+(`$HOME/.local/bin/wgpu-cc`), and runs check, tests, lint, build, and the live smoke:
 
 ```sh
 BLOOD_SRC=/home/ulezot/Projects/other/blood \

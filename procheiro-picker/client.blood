@@ -70,28 +70,20 @@ priv fn Client.take_events(mut c: Client) -> Vec<procheiro_core.Event> {
 }
 
 priv fn Client.read_frame(mut c: Client) -> Result<std.bytes.Bytes, procheiro_core.TransportError> needs { std.sys.Net } {
-    if c.fd is .None { return .Err(procheiro_core.TransportError.Closed) }
-    if c.fd is .Some(fd) {
-        let read_res: Result<std.bytes.Bytes, procheiro_core.TransportError> = try {
-            .Ok(c.reader.read_frame(fd)?)
-        } catch {
-            e => .Err(e)
-        }
-        return read_res
+    let .Some(fd) = c.fd else { return .Err(procheiro_core.TransportError.Closed) }
+    try {
+        .Ok(c.reader.read_frame(fd)?)
+    } catch {
+        e => .Err(e)
     }
-    .Err(procheiro_core.TransportError.Closed)
 }
 
 pub fn Client.call(mut c: Client, move command: procheiro_core.Command) -> Result<procheiro_core.Response, procheiro_core.TransportError> needs { std.sys.Net } {
-    if c.fd is .None { return .Err(procheiro_core.TransportError.Closed) }
+    let .Some(fd) = c.fd else { return .Err(procheiro_core.TransportError.Closed) }
     let id = c.next_id
     c.next_id += 1u64
     let request = procheiro_core.Request.new(id, move command)
-    if c.fd is .Some(fd) {
-        try { procheiro_core.send_request(fd, request)? } catch { e => return .Err(e) }
-    } else {
-        return .Err(procheiro_core.TransportError.Closed)
-    }
+    try { procheiro_core.send_request(fd, request)? } catch { e => return .Err(e) }
     loop {
         let bytes = match Client.read_frame(mut c) {
             .Ok(v) => v,
@@ -114,17 +106,13 @@ pub fn Client.call(mut c: Client, move command: procheiro_core.Command) -> Resul
 
 pub fn Client.poll_events(mut c: Client) -> Result<Vec<procheiro_core.Event>, procheiro_core.TransportError> needs { std.sys.Net } {
     let out = Client.take_events(mut c)
-    if c.fd is .None { return .Ok(out) }
+    let .Some(fd) = c.fd else { return .Ok(out) }
     loop {
         let has_buffered = procheiro_core.FrameReader.has_buffered_frame(c.reader)
-        let readable: u64 = if c.fd is .Some(fd) {
-            let res: Result<u64, std.sys.IoError> = try { .Ok(std.sys.Net.readable(fd)?) } catch { e => .Err(e) }
-            match res {
-                .Ok(n) => n,
-                .Err(e) => return .Err(procheiro_core.TransportError.Io { message: io_message(e) }),
-            }
-        } else {
-            return .Ok(out)
+        let readable: u64 = try {
+            std.sys.Net.readable(fd)?
+        } catch {
+            e => return .Err(procheiro_core.TransportError.Io { message: io_message(e) })
         }
         if !has_buffered && readable == 0u64 { break }
         let frame = match Client.read_frame(mut c) {

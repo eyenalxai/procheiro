@@ -77,30 +77,42 @@ test "request decoding fills the default search limit" {
     assert back.command == procheiro_core.Command.Search { query: "x", limit: 50u64 }
 }
 
-test "search commands round-trip regex and case mode options" {
+test "search commands round-trip pattern and case modes" {
     assert_command_roundtrip(procheiro_core.Command.Search {
         query: "git",
         limit: 25u64,
-        regex: true,
+        pattern_mode: procheiro_core.SearchPatternMode.Regex,
         case_mode: procheiro_core.SearchCaseMode.Sensitive,
     })?
     assert_command_roundtrip(procheiro_core.Command.Search {
         query: "git",
         limit: 25u64,
-        regex: false,
+        pattern_mode: procheiro_core.SearchPatternMode.Fuzzy,
         case_mode: procheiro_core.SearchCaseMode.Insensitive,
     })?
 }
 
 test "request decoding reads explicit search options" {
-    let line = "{\"version\":1,\"id\":2,\"command\":{\"search\":{\"query\":\"x\",\"limit\":10,\"regex\":true,\"case_mode\":\"insensitive\"}}}\n"
+    let line = "{\"version\":1,\"id\":2,\"command\":{\"search\":{\"query\":\"x\",\"limit\":10,\"pattern_mode\":\"regex\",\"case_mode\":\"insensitive\"}}}\n"
     let bytes = std.bytes.of_str(line)
     let back = procheiro_core.decode_request_frame(bytes.view_of())?
     assert back.command == procheiro_core.Command.Search {
         query: "x",
         limit: 10u64,
-        regex: true,
+        pattern_mode: procheiro_core.SearchPatternMode.Regex,
         case_mode: procheiro_core.SearchCaseMode.Insensitive,
+    }
+}
+
+test "request decoding defaults old search frames to fuzzy smart mode" {
+    let line = "{\"version\":1,\"id\":2,\"command\":{\"search\":{\"query\":\"x\",\"limit\":10}}}\n"
+    let bytes = std.bytes.of_str(line)
+    let back = procheiro_core.decode_request_frame(bytes.view_of())?
+    assert back.command == procheiro_core.Command.Search {
+        query: "x",
+        limit: 10u64,
+        pattern_mode: procheiro_core.SearchPatternMode.Fuzzy,
+        case_mode: procheiro_core.SearchCaseMode.Smart,
     }
 }
 

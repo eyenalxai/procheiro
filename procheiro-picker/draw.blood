@@ -34,7 +34,7 @@ priv fn footer_status(s: PickerState) -> str {
 priv fn draw_chip(mut v: ui.View<Msg>, filter: FilterKind, active: bool, pal: Palette) {
     let style = if active {
         ui.Style {
-            bg: .Some(pal.selected_bg.ui())
+            bg: .Some(pal.selected_background.ui())
             color: .Some(pal.selected_text.ui())
             radius: 8.0
             border_w: 1.0
@@ -89,7 +89,7 @@ priv fn draw_list_row(
     let selected = row == s.selected
     let entry_row_st = if selected {
         v.style(ui.Style {
-            bg: .Some(pal.selected_bg.ui())
+            bg: .Some(pal.selected_background.ui())
             border_w: 1.0
             border: .Some(pal.selected_border.ui())
             radius: 8.0
@@ -107,7 +107,7 @@ priv fn draw_list_row(
     let row_detail = if selected {
         v.style(ui.Style { color: .Some(pal.selected_text.ui()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
     } else { detail_st }
-    v.row_ix(row, ui.Box { w: .Fill, h: .Fixed(ROW_H), align: .Center, gap: 8.0, style: entry_row_st }) { v =>
+    v.row_ix(row, ui.Box { w: .Fill, h: .Fixed(ROW_HEIGHT), align: .Center, gap: 8.0, style: entry_row_st }) { v =>
         v.text_box("kind", kind_label(entry.kind), .Fixed(34.0), .Hug, kind_st)
         v.col("txt", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { v =>
             let title = if entry.pinned { "★ ${entry.preview}" } else { entry.preview.clone() }
@@ -192,7 +192,7 @@ priv fn draw_preview(s: PickerState, mut v: ui.View<Msg>, pal: Palette) {
 }
 
 priv fn draw_search_bar(s: PickerState, mut v: ui.View<Msg>, bar_st: ui.StyleId, field_st: ui.StyleId, glyph_st: ui.StyleId, detail_st: ui.StyleId) {
-    v.row("searchbar", ui.Box { w: .Fill, h: .Fixed(SEARCH_H), align: .Center, gap: 10.0, style: bar_st }) { v =>
+    v.row("searchbar", ui.Box { w: .Fill, h: .Fixed(SEARCH_BAR_HEIGHT), align: .Center, gap: 10.0, style: bar_st }) { v =>
         v.text("glyph", "⌕", glyph_st)
         v.field("search", "Search clipboard", s.query, ui.FieldSpec { w: .Fill, h: .Fixed(34.0), style: field_st }) { move next => .Query(move next) }
         v.text("count", "${s.visible.len()} / ${s.entries.len()}", detail_st)
@@ -200,14 +200,14 @@ priv fn draw_search_bar(s: PickerState, mut v: ui.View<Msg>, bar_st: ui.StyleId,
 }
 
 priv fn draw_filter_bar(s: PickerState, mut v: ui.View<Msg>, pal: Palette, bar_st: ui.StyleId, detail_st: ui.StyleId, danger_st: ui.StyleId) {
-    v.row("filters", ui.Box { w: .Fill, h: .Fixed(FILTER_H), align: .Center, gap: 6.0, style: bar_st }) { v =>
+    v.row("filters", ui.Box { w: .Fill, h: .Fixed(FILTER_BAR_HEIGHT), align: .Center, gap: 6.0, style: bar_st }) { v =>
         for f in FILTER_KINDS {
             draw_chip(mut v, f, s.filter == f, pal)
         }
         v.space()
         match s.regex_error {
             .Some(err) => v.text("mode", "Regex: ${shorten_line(err, 48u64)}", danger_st),
-            .None => v.text("mode", "${SearchMode.label(s.search_mode)} · ${case_label(s.case_mode)}", detail_st),
+            .None => v.text("mode", "${pattern_label(s.search_mode)} · ${case_label(s.case_mode)}", detail_st),
         }
     }
 }
@@ -216,7 +216,7 @@ priv fn draw_body(s: PickerState, mut v: ui.View<Msg>, pal: Palette, body_st: ui
     v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: body_st }) { v =>
         match s.preview_visibility {
             .Shown => {
-                v.col("listpane", ui.Box { w: .Fixed(LIST_PANE_W), h: .Fill }) { v =>
+                v.col("listpane", ui.Box { w: .Fixed(LIST_PANE_WIDTH), h: .Fill }) { v =>
                     draw_list(s, mut v, pal)
                 }
                 v.col("preview", ui.Box { w: .Fill, h: .Fill, style: preview_st, gap: 8.0 }) { v =>
@@ -233,79 +233,108 @@ priv fn draw_body(s: PickerState, mut v: ui.View<Msg>, pal: Palette, body_st: ui
 }
 
 priv fn draw_footer(s: PickerState, mut v: ui.View<Msg>, footer_st: ui.StyleId, hint_st: ui.StyleId, detail_st: ui.StyleId) {
-    v.row("footer", ui.Box { w: .Fill, h: .Fixed(FOOTER_H), align: .Center, gap: 10.0, style: footer_st }) { v =>
+    v.row("footer", ui.Box { w: .Fill, h: .Fixed(FOOTER_HEIGHT), align: .Center, gap: 10.0, style: footer_st }) { v =>
         v.text("hints", "↑↓ Move · Enter Copy · ^R Regex · ^I Case · ^/ Preview · ^P Pin · Del Delete · Esc Clear/Close", hint_st)
         v.space()
         v.text("status", footer_status(s), detail_st)
     }
 }
 
+@derive(Copy)
+priv struct PickerStyles {
+    root: ui.StyleId
+    search_bar: ui.StyleId
+    search: ui.StyleId
+    filter_bar: ui.StyleId
+    body: ui.StyleId
+    preview: ui.StyleId
+    footer: ui.StyleId
+    glyph: ui.StyleId
+    detail: ui.StyleId
+    hint: ui.StyleId
+    danger: ui.StyleId
+}
+
+priv fn build_styles(mut v: ui.View<Msg>, pal: Palette) -> PickerStyles {
+    PickerStyles {
+        root: v.style(ui.Style {
+            bg: .Some(pal.background.ui())
+            color: .Some(pal.text.ui())
+            radius: 12.0
+            border_w: 1.0
+            border: .Some(pal.border.ui())
+            clip_children: true
+            shadow_blur: 24.0
+            shadow_dy: 8.0
+            shadow_alpha: 0.35
+        })
+        search_bar: v.style(ui.Style { pad: ui.Insets.xy(16.0, 8.0) })
+        search: v.style(ui.Style {
+            bg: .Some(pal.surface.ui())
+            color: .Some(pal.text.ui())
+            radius: 8.0
+            border_w: 1.0
+            border: .Some(pal.border.ui())
+            font: ui.Font.sized(14.0, ui.FACE_REGULAR)
+            pad: ui.Insets.xy(10.0, 4.0)
+        })
+        filter_bar: v.style(ui.Style {
+            pad: ui.Insets { left: 16.0, right: 16.0, top: 0.0, bottom: 8.0, specified: true }
+        })
+        body: v.style(ui.Style {
+            pad: ui.Insets { left: 12.0, right: 12.0, top: 0.0, bottom: 8.0, specified: true }
+        })
+        preview: v.style(ui.Style {
+            bg: .Some(pal.surface.ui())
+            radius: 10.0
+            border_w: 1.0
+            border: .Some(pal.border.ui())
+            pad: ui.Insets.all(14.0)
+            clip_children: true
+        })
+        footer: v.style(ui.Style {
+            pad: ui.Insets.xy(16.0, 8.0)
+            border_w: 1.0
+            border: .Some(pal.border.ui())
+        })
+        glyph: v.style(ui.Style { color: .Some(pal.accent.ui()), font: ui.Font.sized(15.0, ui.FACE_MEDIUM) })
+        detail: v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+        hint: v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+        danger: v.style(ui.Style { color: .Some(pal.danger.ui()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+    }
+}
+
+priv fn draw_root_contents(
+    s: PickerState,
+    mut v: ui.View<Msg>,
+    pal: Palette,
+    st: PickerStyles,
+) {
+    v.key(.Escape, ui.Mods {}, Msg.Esc)
+    v.key(.Up, ui.Mods {}, Msg.Up)
+    v.key(.Down, ui.Mods {}, Msg.Down)
+    v.key(.PageUp, ui.Mods {}, Msg.PageUp)
+    v.key(.PageDown, ui.Mods {}, Msg.PageDown)
+    v.key(.Home, ui.Mods {}, Msg.Home)
+    v.key(.End, ui.Mods {}, Msg.End)
+    v.key(.Enter, ui.Mods {}, Msg.Confirm)
+    v.key(.Delete, ui.Mods {}, Msg.Delete)
+    // Linux maps Ctrl to Mods.cmd (Super is Mods.ctrl) in pkg/ui.
+    v.key(.Char { ch: 114u32 }, ui.Mods { cmd: true }, Msg.ToggleRegex)
+    v.key(.Char { ch: 105u32 }, ui.Mods { cmd: true }, Msg.CycleCase)
+    v.key(.Char { ch: 47u32 }, ui.Mods { cmd: true }, Msg.TogglePreview)
+    v.key(.Char { ch: 112u32 }, ui.Mods { cmd: true }, Msg.Pin)
+    draw_search_bar(s, mut v, st.search_bar, st.search, st.glyph, st.detail)
+    draw_filter_bar(s, mut v, pal, st.filter_bar, st.detail, st.danger)
+    draw_body(s, mut v, pal, st.body, st.preview)
+    draw_footer(s, mut v, st.footer, st.hint, st.detail)
+}
+
 /// Draws the full 720×480 picker surface with no open/close or list motion.
 pub fn draw_picker(s: PickerState, mut v: ui.View<Msg>) {
     let pal = s.palette
-    let root_st = v.style(ui.Style {
-        bg: .Some(pal.bg.ui())
-        color: .Some(pal.text.ui())
-        radius: 12.0
-        border_w: 1.0
-        border: .Some(pal.border.ui())
-        clip_children: true
-        shadow_blur: 24.0
-        shadow_dy: 8.0
-        shadow_alpha: 0.35
-    })
-    let search_bar_st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 8.0) })
-    let search_st = v.style(ui.Style {
-        bg: .Some(pal.surface.ui())
-        color: .Some(pal.text.ui())
-        radius: 8.0
-        border_w: 1.0
-        border: .Some(pal.border.ui())
-        font: ui.Font.sized(14.0, ui.FACE_REGULAR)
-        pad: ui.Insets.xy(10.0, 4.0)
-    })
-    let filter_bar_st = v.style(ui.Style {
-        pad: ui.Insets { left: 16.0, right: 16.0, top: 0.0, bottom: 8.0, specified: true }
-    })
-    let body_st = v.style(ui.Style {
-        pad: ui.Insets { left: 12.0, right: 12.0, top: 0.0, bottom: 8.0, specified: true }
-    })
-    let preview_st = v.style(ui.Style {
-        bg: .Some(pal.surface.ui())
-        radius: 10.0
-        border_w: 1.0
-        border: .Some(pal.border.ui())
-        pad: ui.Insets.all(14.0)
-        clip_children: true
-    })
-    let footer_st = v.style(ui.Style {
-        pad: ui.Insets.xy(16.0, 8.0)
-        border_w: 1.0
-        border: .Some(pal.border.ui())
-    })
-    let glyph_st = v.style(ui.Style { color: .Some(pal.accent.ui()), font: ui.Font.sized(15.0, ui.FACE_MEDIUM) })
-    let detail_st = v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
-    let hint_st = v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
-    let danger_st = v.style(ui.Style { color: .Some(pal.danger.ui()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
-
-    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { v =>
-        v.key(.Escape, ui.Mods {}, Msg.Esc)
-        v.key(.Up, ui.Mods {}, Msg.Up)
-        v.key(.Down, ui.Mods {}, Msg.Down)
-        v.key(.PageUp, ui.Mods {}, Msg.PageUp)
-        v.key(.PageDown, ui.Mods {}, Msg.PageDown)
-        v.key(.Home, ui.Mods {}, Msg.Home)
-        v.key(.End, ui.Mods {}, Msg.End)
-        v.key(.Enter, ui.Mods {}, Msg.Confirm)
-        v.key(.Delete, ui.Mods {}, Msg.Delete)
-        // Linux maps Ctrl to Mods.cmd (Super is Mods.ctrl) in pkg/ui.
-        v.key(.Char { ch: 114u32 }, ui.Mods { cmd: true }, Msg.ToggleRegex)
-        v.key(.Char { ch: 105u32 }, ui.Mods { cmd: true }, Msg.CycleCase)
-        v.key(.Char { ch: 47u32 }, ui.Mods { cmd: true }, Msg.TogglePreview)
-        v.key(.Char { ch: 112u32 }, ui.Mods { cmd: true }, Msg.Pin)
-        draw_search_bar(s, mut v, search_bar_st, search_st, glyph_st, detail_st)
-        draw_filter_bar(s, mut v, pal, filter_bar_st, detail_st, danger_st)
-        draw_body(s, mut v, pal, body_st, preview_st)
-        draw_footer(s, mut v, footer_st, hint_st, detail_st)
+    let st = build_styles(mut v, pal)
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: st.root }) { v =>
+        draw_root_contents(s, mut v, pal, st)
     }
 }
