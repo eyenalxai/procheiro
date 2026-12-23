@@ -1,0 +1,546 @@
+/// Throwaway prototype: thin C/FFI Wayland data-control shim driven by Blood.
+/// Not part of Procheiro v1 and not a source of truth.
+namespace prototype
+
+const EV_NONE: i32 = 0
+const EV_OFFER: i32 = 1
+const EV_MIME: i32 = 2
+const EV_SELECTION: i32 = 3
+const EV_FINISHED: i32 = 4
+const EV_SOURCE_SEND: i32 = 5
+const EV_SOURCE_CANCELLED: i32 = 6
+const EV_ERROR: i32 = 7
+
+const KIND_REGULAR: i32 = 0
+const KIND_PRIMARY: i32 = 1
+
+const PREFER_AUTO: i32 = 0
+const PREFER_EXT: i32 = 1
+const PREFER_WLR: i32 = 2
+
+const PROTO_EXT: i32 = 1
+const PROTO_WLR: i32 = 2
+
+extern service Shim {
+    fn connect(prefer: i32) -> u64 = "proch_shim_connect"
+    fn destroy(handle: u64) = "proch_shim_destroy"
+    fn protocol(handle: u64) -> i32 = "proch_shim_protocol"
+    fn seat_count(handle: u64) -> i32 = "proch_shim_seat_count"
+    fn seat_name(handle: u64, seat: i32, mut out: [u8]) -> i32 = "proch_shim_seat_name"
+    fn error(handle: u64, mut out: [u8]) -> i32 = "proch_shim_error"
+
+    fn wait(handle: u64, timeout_ms: i32) -> i32 = "proch_shim_wait"
+    fn pending(handle: u64) -> i32 = "proch_shim_pending"
+    fn next(handle: u64) -> i32 = "proch_shim_next"
+    fn ev_kind(handle: u64) -> i32 = "proch_shim_ev_kind"
+    fn ev_seat(handle: u64) -> i32 = "proch_shim_ev_seat"
+    fn ev_offer(handle: u64) -> u64 = "proch_shim_ev_offer"
+    fn ev_source(handle: u64) -> u64 = "proch_shim_ev_source"
+    fn ev_fd(handle: u64) -> i32 = "proch_shim_ev_fd"
+    fn ev_mime(handle: u64, mut out: [u8]) -> i32 = "proch_shim_ev_mime"
+    fn ev_code(handle: u64) -> i32 = "proch_shim_ev_code"
+
+    fn offer_destroy(handle: u64, offer: u64) -> i32 = "proch_shim_offer_destroy"
+    fn receive(handle: u64, offer: u64, mime: [u8]) -> i32 = "proch_shim_receive"
+
+    fn source_new(handle: u64, seat: i32, kind: i32) -> u64 = "proch_shim_source_new"
+    fn source_offer(handle: u64, source: u64, mime: [u8]) -> i32 = "proch_shim_source_offer"
+    fn source_commit(handle: u64, source: u64) -> i32 = "proch_shim_source_commit"
+
+    fn try_read(fd: i32, mut buf: [u8]) -> i32 = "proch_shim_try_read"
+    fn write_all(fd: i32, data: [u8]) -> i32 = "proch_shim_write_all"
+    fn close_fd(fd: i32) = "proch_shim_close_fd"
+    fn now_ms() -> u64 = "proch_shim_now_ms"
+}
+
+struct State {
+    offers: Map<u64, Vec<str>>,
+    self_pending: Set<u64>,
+    payloads: Map<u64, Vec<u8>>,
+    captured: u64,
+    sensitive: u64,
+    self_echo: u64,
+    served: u64,
+    cancelled: u64,
+    restore_mode: bool,
+}
+
+fn State.new(restore_mode: bool) -> State {
+    State {
+        offers: Map.new<u64, Vec<str>>(),
+        self_pending: Set.new<u64>(),
+        payloads: Map.new<u64, Vec<u8>>(),
+        captured: 0u64,
+        sensitive: 0u64,
+        self_echo: 0u64,
+        served: 0u64,
+        cancelled: 0u64,
+        restore_mode: restore_mode,
+    }
+}
+
+fn say(s: str) needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(s)? } catch { std.sys.IoError { .. } => () }
+}
+
+fn protocol_label(p: i32) -> str {
+    if p == PROTO_EXT { "ext-data-control-v1" }
+    else if p == PROTO_WLR { "wlr-data-control-unstable-v1 v2" }
+    else { "none" }
+}
+
+fn parse_protocol(name: str) -> i32 {
+    if name == "ext" { PREFER_EXT }
+    else if name == "wlr" { PREFER_WLR }
+    else { PREFER_AUTO }
+}
+
+fn ev_mime_str(h: u64) -> str needs { Shim } {
+    let buf: [u8; 256] = [0u8; 256]
+    let n = Shim.ev_mime(h, mut buf)
+    if n <= 0 { return "" }
+    let len: u64 = if n.to_u64() > 255u64 { 255u64 } else { n.to_u64() }
+    try { std.text.from_utf8_slice(buf[0..len])? } catch { std.Malformed { .. } => "" }
+}
+
+fn shim_error(h: u64) -> str needs { Shim } {
+    let buf: [u8; 512] = [0u8; 512]
+    let n = Shim.error(h, mut buf)
+    if n <= 0 { return "unknown error" }
+    let len: u64 = if n.to_u64() > 511u64 { 511u64 } else { n.to_u64() }
+    try { std.text.from_utf8_slice(buf[0..len])? } catch { std.Malformed { .. } => "unknown error" }
+}
+
+
+fn join_mimes(mimes: [str]) -> str {
+    let out: str = ""
+    for m in mimes {
+        if !out.is_empty() { out.push(",") }
+        out.push(m)
+    }
+    out
+}
+
+fn contains_str(xs: [str], needle: str) -> bool {
+    for x in xs {
+        if x == needle { return true }
+    }
+    false
+}
+
+fn is_text_mime(m: str) -> bool {
+    m == "text/plain;charset=utf-8" || m == "text/plain" || m == "UTF8_STRING" || m == "STRING" || m == "TEXT" || m == "text/html"
+}
+
+fn is_url_mime(m: str) -> bool {
+    m == "text/uri-list" || m == "text/x-moz-url" || m == "x-special/gnome-copied-files"
+}
+
+fn is_image_mime(m: str) -> bool {
+    m == "image/png" || m == "image/jpeg" || m == "image/webp" || m == "image/gif" || m == "image/bmp" || m == "image/tiff"
+}
+
+fn mime_kind(m: str) -> str {
+    if is_image_mime(m) { "image" }
+    else if is_url_mime(m) { "url" }
+    else if is_text_mime(m) { "text" }
+    else { "other" }
+}
+
+fn choose_mimes(mimes: [str]) -> Vec<str> {
+    let chosen: Vec<str> = Vec.new<str>()
+    let text_rank: u64 = 99u64
+    let text_pick: str = ""
+    let url_pick: str = ""
+    let image_pick: str = ""
+    for m in mimes {
+        if text_rank > 0u64 {
+            let r: u64 = if m == "text/plain;charset=utf-8" { 0u64 }
+                else if m == "text/plain" { 1u64 }
+                else if m == "UTF8_STRING" { 2u64 }
+                else if m == "STRING" { 3u64 }
+                else { 99u64 }
+            if r < text_rank {
+                text_rank = r
+                text_pick = m.clone()
+            }
+        }
+        if url_pick.is_empty() && (m == "text/uri-list" || m == "text/x-moz-url" || m == "x-special/gnome-copied-files") {
+            url_pick = m.clone()
+        }
+        if image_pick.is_empty() && is_image_mime(m) {
+            image_pick = m.clone()
+        }
+    }
+    if !text_pick.is_empty() { chosen.push(move text_pick) }
+    if !url_pick.is_empty() { chosen.push(move url_pick) }
+    if !image_pick.is_empty() { chosen.push(move image_pick) }
+    chosen
+}
+
+fn make_preview(kind: str, data: Vec<u8>) -> str {
+    let n: u64 = if data.len() > 64u64 { 64u64 } else { data.len() }
+    if kind == "text" || kind == "url" {
+        let part = data.slice(0u64, n)
+        let raw: str = try { std.text.from_utf8_slice(part.view_of())? } catch { std.Malformed { .. } => "<invalid utf8>" }
+        return raw.replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    }
+    let out: str = "hex="
+    let i: u64 = 0u64
+    while i < n {
+        if i > 0u64 { out.push(",") }
+        std.text.push_u64(mut out, data[i].to_u64())
+        i += 1u64
+    }
+    out
+}
+
+fn capture_one(h: u64, offer: u64, mime: str, max_bytes: u64) -> bool needs { Shim, std.sys.Stdio } {
+    let kind: str = mime_kind(mime)
+    let mime_bytes: Vec<u8> = std.bytes.of_str(mime)
+    let fd = Shim.receive(h, offer, mime_bytes.view_of())
+    if fd < 0 {
+        say("capture failed mime=${mime} kind=${kind} error=${shim_error(h)}\n")
+        return false
+    }
+    let data: Vec<u8> = Vec.new<u8>()
+    let buf: [u8; 4096] = [0u8; 4096]
+    let deadline: u64 = Shim.now_ms() + 1500u64
+    let ok: bool = false
+    let err: str = ""
+    let reading: bool = true
+    while reading {
+        let n: i32 = Shim.try_read(fd, mut buf)
+        if n > 0i32 {
+            let nu: u64 = n.to_u64()
+            if data.len() + nu > max_bytes {
+                err = "cap_exceeded"
+                reading = false
+            } else {
+                for i in 0u64..nu {
+                    data.push(buf[i])
+                }
+            }
+        } else if n == 0i32 {
+            ok = true
+            reading = false
+        } else if n == -2i32 {
+            if Shim.now_ms() >= deadline {
+                err = "timeout"
+                reading = false
+            } else {
+                let _ = Shim.wait(h, 10)
+            }
+        } else {
+            err = "read_error"
+            reading = false
+        }
+    }
+    Shim.close_fd(fd)
+    if !ok {
+        say("capture failed mime=${mime} kind=${kind} bytes=${data.len()} error=${err}\n")
+        return false
+    }
+    let preview: str = make_preview(kind, data)
+    say("captured mime=${mime} kind=${kind} bytes=${data.len()} preview=${preview}\n")
+    true
+}
+
+fn drain_events(mut st: State, h: u64, max_bytes: u64) needs { Shim, std.sys.Stdio } {
+    let more: bool = true
+    while more {
+        let ev: i32 = Shim.next(h)
+        if ev == EV_NONE {
+            more = false
+        } else {
+            // Re-queue the event type so handle_event can consume the current event fields.
+            handle_current(mut st, h, ev, max_bytes)
+        }
+    }
+}
+
+fn handle_current(mut st: State, h: u64, ev: i32, max_bytes: u64) needs { Shim, std.sys.Stdio } {
+    if ev == EV_OFFER {
+        let oid: u64 = Shim.ev_offer(h)
+        let seat: i32 = Shim.ev_seat(h)
+        let mimes: Vec<str> = Vec.new<str>()
+        let _ = st.offers.insert(oid, mimes)
+        if st.restore_mode { say("event offer id=${oid} seat=${seat}\n") }
+    } else if ev == EV_MIME {
+        let oid: u64 = Shim.ev_offer(h)
+        let mime: str = ev_mime_str(h)
+        if st.offers.contains(oid) {
+            let mimes: Vec<str> = st.offers.remove(oid) ?? Vec.new<str>()
+            mimes.push(move mime)
+            let _ = st.offers.insert(oid, move mimes)
+        }
+    } else if ev == EV_SELECTION {
+        handle_selection(mut st, h, max_bytes)
+    } else if ev == EV_FINISHED {
+        let seat: i32 = Shim.ev_seat(h)
+        say("device finished seat=${seat}\n")
+    } else if ev == EV_SOURCE_SEND {
+        let src: u64 = Shim.ev_source(h)
+        let seat: i32 = Shim.ev_seat(h)
+        let kind: i32 = Shim.ev_kind(h)
+        let mime: str = ev_mime_str(h)
+        let fd: i32 = Shim.ev_fd(h)
+        let payload: Vec<u8> = st.payloads.get_cloned(src) ?? Vec.new<u8>()
+        if fd >= 0i32 {
+            let rc: i32 = Shim.write_all(fd, payload.view_of())
+            st.served += 1u64
+            say("served source=${src} seat=${seat} kind=${kind} mime=${mime} bytes=${payload.len()} rc=${rc}\n")
+        } else {
+            say("source send without fd source=${src} mime=${mime}\n")
+        }
+    } else if ev == EV_SOURCE_CANCELLED {
+        let src: u64 = Shim.ev_source(h)
+        st.cancelled += 1u64
+        let _ = st.payloads.remove(src)
+        say("source cancelled source=${src}\n")
+    } else {
+        let code: i32 = Shim.ev_code(h)
+        say("shim error event code=${code}\n")
+    }
+}
+
+fn handle_selection(mut st: State, h: u64, max_bytes: u64) needs { Shim, std.sys.Stdio } {
+    let seat: i32 = Shim.ev_seat(h)
+    let kind: i32 = Shim.ev_kind(h)
+    let offer: u64 = Shim.ev_offer(h)
+    let key: u64 = (seat.to_u64() * 2u64) + kind.to_u64()
+    if st.self_pending.contains(key) {
+        let _ = st.self_pending.remove(key)
+        st.self_echo += 1u64
+        let _ = st.offers.remove(offer)
+        if offer != 0u64 { let _ = Shim.offer_destroy(h, offer) }
+        say("self-echo suppressed seat=${seat} kind=${kind} offer=${offer}\n")
+        return
+    }
+    if kind == KIND_PRIMARY {
+        let _ = st.offers.remove(offer)
+        if offer != 0u64 { let _ = Shim.offer_destroy(h, offer) }
+        say("primary selection ignored seat=${seat} offer=${offer}\n")
+        return
+    }
+    if offer == 0u64 {
+        say("selection cleared seat=${seat} kind=${kind}\n")
+        return
+    }
+    if st.restore_mode {
+        let _ = st.offers.remove(offer)
+        let _ = Shim.offer_destroy(h, offer)
+        say("external selection ignored seat=${seat} offer=${offer}\n")
+        return
+    }
+    let mimes: Vec<str> = st.offers.remove(offer) ?? Vec.new<str>()
+    if contains_str(mimes.view_of(), "x-kde-passwordManagerHint") {
+        st.sensitive += 1u64
+        let _ = Shim.offer_destroy(h, offer)
+        say("sensitive offer skipped offer=${offer} mimes=${mimes.len()}\n")
+        return
+    }
+    say("selection offer=${offer} seat=${seat} mimes=${join_mimes(mimes.view_of())}\n")
+    let chosen: Vec<str> = choose_mimes(mimes.view_of())
+    if chosen.is_empty() {
+        say("unsupported offer skipped offer=${offer}\n")
+    } else {
+        for m in chosen {
+            if capture_one(h, offer, m, max_bytes) { st.captured += 1u64 }
+        }
+    }
+    let _ = Shim.offer_destroy(h, offer)
+}
+
+fn open_shim(prefer: i32) -> u64 needs { Shim, std.sys.Stdio } {
+    let h: u64 = Shim.connect(prefer)
+    if h == 0u64 {
+        say("connect failed: ${shim_error(0u64)}\n")
+        return 0u64
+    }
+    let p: i32 = Shim.protocol(h)
+    say("connected protocol=${protocol_label(p)} seats=${Shim.seat_count(h)}\n")
+    let seats: i32 = Shim.seat_count(h)
+    let i: i32 = 0i32
+    while i < seats {
+        let nbuf: [u8; 64] = [0u8; 64]
+        let nl: i32 = Shim.seat_name(h, i, mut nbuf)
+        let name: str = if nl > 0i32 {
+            let len: u64 = if nl.to_u64() > 63u64 { 63u64 } else { nl.to_u64() }
+            try { std.text.from_utf8_slice(nbuf[0..len])? } catch { std.Malformed { .. } => "?" }
+        } else { "?" }
+        say("seat index=${i} name=${name}\n")
+        i += 1i32
+    }
+    h
+}
+
+fn parse_mime_arg(args: [str]) -> str {
+    let mime: str = "text/plain;charset=utf-8"
+    let i: u64 = 0u64
+    while i < args.len() {
+        if args[i] == "--mime" && i + 1u64 < args.len() {
+            mime = args[i + 1u64].clone()
+            i += 1u64
+        }
+        i += 1u64
+    }
+    mime
+}
+
+fn parse_str_arg(args: [str], flag: str, fallback: str) -> str {
+    let value: str = fallback.clone()
+    let i: u64 = 0u64
+    while i < args.len() {
+        if args[i] == flag && i + 1u64 < args.len() {
+            value = args[i + 1u64].clone()
+            i += 1u64
+        }
+        i += 1u64
+    }
+    value
+}
+
+fn parse_u64_arg(args: [str], flag: str, fallback: u64) -> u64 {
+    let value: u64 = fallback
+    let i: u64 = 0u64
+    while i < args.len() {
+        if args[i] == flag && i + 1u64 < args.len() {
+            value = std.num.parse_u64(args[i + 1u64]) ?? fallback
+            i += 1u64
+        }
+        i += 1u64
+    }
+    value
+}
+
+fn has_flag(args: [str], flag: str) -> bool {
+    for a in args {
+        if a == flag { return true }
+    }
+    false
+}
+
+fn run_capture(args: [str]) -> u8 needs { Shim, std.sys.Stdio } {
+    let prefer: i32 = parse_protocol(parse_str_arg(args, "--protocol", "auto"))
+    let duration_ms: u64 = parse_u64_arg(args, "--duration-ms", 2000u64)
+    let max_bytes: u64 = parse_u64_arg(args, "--max-bytes", 2097152u64)
+    let h: u64 = open_shim(prefer)
+    if h == 0u64 { return 1u8 }
+    let st: State = State.new(false)
+    let deadline: u64 = Shim.now_ms() + duration_ms
+    let done: bool = false
+    let err: bool = false
+    while !done {
+        drain_events(mut st, h, max_bytes)
+        if st.captured > 0u64 || st.sensitive > 0u64 { done = true }
+        else if Shim.now_ms() >= deadline { done = true }
+        else {
+            let rc: i32 = Shim.wait(h, 25i32)
+            if rc < 0i32 {
+                say("wait failed: ${shim_error(h)}\n")
+                err = true
+                done = true
+            }
+        }
+    }
+    say("capture summary protocol=${protocol_label(Shim.protocol(h))} captured=${st.captured} sensitive=${st.sensitive}\n")
+    Shim.destroy(h)
+    if err { 2u8 } else if st.captured > 0u64 || st.sensitive > 0u64 { 0u8 } else { 1u8 }
+}
+
+fn run_restore(args: [str]) -> u8 needs { Shim, std.sys.Stdio, std.sys.Fs } {
+    let prefer: i32 = parse_protocol(parse_str_arg(args, "--protocol", "auto"))
+    let duration_ms: u64 = parse_u64_arg(args, "--duration-ms", 2000u64)
+    let mime: str = parse_mime_arg(args)
+    let text: str = parse_str_arg(args, "--text", "")
+    let file: str = parse_str_arg(args, "--file", "")
+    let sensitive: bool = has_flag(args, "--sensitive")
+    let payload: Vec<u8> = if !file.is_empty() {
+        let loaded: Vec<u8> = try { std.sys.Fs.read(file)? } catch { std.sys.IoError { .. } => { say("cannot read payload file=${file}\n"); return 1u8 } }
+        loaded
+    } else {
+        std.bytes.of_str(text)
+    }
+    if payload.is_empty() {
+        say("usage: restore --mime MIME (--text TEXT | --file PATH)\n")
+        return 2u8
+    }
+    let h: u64 = open_shim(prefer)
+    if h == 0u64 { return 1u8 }
+    let st: State = State.new(true)
+    // Consume the initial selection snapshot before arming self-echo expectation.
+    drain_events(mut st, h, 2097152u64)
+    let seat: i32 = 0i32
+    let src: u64 = Shim.source_new(h, seat, KIND_REGULAR)
+    if src == 0u64 {
+        say("source_new failed: ${shim_error(h)}\n")
+        Shim.destroy(h)
+        return 1u8
+    }
+    let mb: Vec<u8> = std.bytes.of_str(mime)
+    if Shim.source_offer(h, src, mb.view_of()) < 0i32 {
+        say("source_offer failed: ${shim_error(h)}\n")
+        Shim.destroy(h)
+        return 1u8
+    }
+    if sensitive {
+        let hint: Vec<u8> = std.bytes.of_str("x-kde-passwordManagerHint")
+        if Shim.source_offer(h, src, hint.view_of()) < 0i32 {
+            say("source hint offer failed: ${shim_error(h)}\n")
+            Shim.destroy(h)
+            return 1u8
+        }
+    }
+    let _ = st.payloads.insert(src, payload.clone())
+    let key: u64 = (seat.to_u64() * 2u64) + KIND_REGULAR.to_u64()
+    let _ = st.self_pending.insert(key)
+    if Shim.source_commit(h, src) < 0i32 {
+        say("source_commit failed: ${shim_error(h)}\n")
+        let _ = st.self_pending.remove(key)
+        Shim.destroy(h)
+        return 1u8
+    }
+    say("restoring protocol=${protocol_label(Shim.protocol(h))} mime=${mime} bytes=${payload.len()} sensitive=${sensitive} source=${src}\n")
+    let deadline: u64 = Shim.now_ms() + duration_ms
+    let err: bool = false
+    let running: bool = true
+    while running {
+        drain_events(mut st, h, 2097152u64)
+        if Shim.now_ms() >= deadline { running = false }
+        else {
+            let rc: i32 = Shim.wait(h, 25i32)
+            if rc < 0i32 {
+                say("wait failed: ${shim_error(h)}\n")
+                err = true
+                running = false
+            }
+        }
+    }
+    say("restore summary self_echo=${st.self_echo} served=${st.served} cancelled=${st.cancelled}\n")
+    Shim.destroy(h)
+    if err { 2u8 } else { 0u8 }
+}
+
+fn run(args: Vec<str>) -> u8 needs { Shim, std.sys.Stdio, std.sys.Fs } {
+    if args.is_empty() {
+        say("usage: wlshim capture [--protocol auto|ext|wlr] [--duration-ms N] [--max-bytes N]\n")
+        say("       wlshim restore --mime MIME (--text TEXT | --file PATH) [--sensitive] [--protocol ...] [--duration-ms N]\n")
+        return 2u8
+    }
+    let cmd: str = args[0].clone()
+    let rest: Vec<str> = args.slice(1u64, args.len())
+    if cmd == "capture" { run_capture(rest.view_of()) }
+    else if cmd == "restore" { run_restore(rest.view_of()) }
+    else {
+        say("unknown command: ${cmd}\n")
+        2u8
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let args: Vec<str> = std.os.args()
+    provide { Shim } {
+        run(args)
+    }
+}
