@@ -19,8 +19,7 @@ pub service ClipboardBackend {
     fn clear_selection() -> bool;
     fn set_paused(paused: bool) -> ();
     fn busy() -> bool;
-    fn protocol_id() -> i32;
-    fn protocol_detail() -> str;
+    fn protocol() -> ProtocolState;
     fn last_error() -> Option<str>;
     fn shutdown() -> ();
 }
@@ -54,6 +53,15 @@ pub fn capture_config(config: procheiro_core.Config) -> procheiro_daemon.clipboa
     result
 }
 
+/// Fills missing source app ids on captured offers while preserving explicit ids.
+pub fn stamp_source_app_id(mut captures: Vec<CapturedOffer>, app_id: Option<str>) {
+    for offer in mut captures {
+        if offer.app_id is .None {
+            offer.app_id = app_id.clone()
+        }
+    }
+}
+
 priv fn collect_captures(mut session: procheiro_daemon.session.Session) -> Vec<CapturedOffer> {
     let outcomes = procheiro_daemon.session.Session.take_outcomes(mut session)
     let out: Vec<CapturedOffer> = Vec.new<CapturedOffer>()
@@ -74,23 +82,51 @@ priv fn session_restore(mut s: procheiro_daemon.session.Session, move offers: Ve
         match move outcome {
             .RestoreStarted { .. } => started = true,
             .RestoreFailed { .. } => failed = true,
-            _ => (),
+            .SeatAdded { .. }
+            | .Captured { .. }
+            | .CaptureSkipped { .. }
+            | .CaptureCancelled { .. }
+            | .CaptureFailed { .. }
+            | .SelfEchoSuppressed { .. }
+            | .PrimaryIgnored { .. }
+            | .SelectionCleared { .. }
+            | .SendServed { .. }
+            | .SendFailed { .. }
+            | .SourceCancelled { .. }
+            | .DeviceRemoved { .. } => (),
         }
     }
     started && !failed
 }
 
+/// Data-control protocol state reported by the clipboard backend.
 @derive(Copy, std.Eq, std.Show)
-priv enum SessionProtocol {
-    Closed,
+pub enum ProtocolState {
     Unavailable,
     Ext,
     Wlr { version: i32 },
 }
 
-priv fn session_protocol(s: procheiro_daemon.session.Session) -> SessionProtocol needs { procheiro_daemon.wayland.Shim } {
+/// Whether a data-control protocol is available for capture and restore.
+pub fn ProtocolState.available(state: ProtocolState) -> bool {
+    match state {
+        .Ext | .Wlr { .. } => true,
+        .Unavailable => false,
+    }
+}
+
+/// Human-readable protocol detail for status and doctor checks.
+pub fn ProtocolState.detail(state: ProtocolState) -> str {
+    match state {
+        .Unavailable => "no data-control protocol available",
+        .Ext => "ext-data-control-v1 available",
+        .Wlr { version } => "wlr-data-control-unstable-v1 v${version}",
+    }
+}
+
+priv fn session_protocol(s: procheiro_daemon.session.Session) -> ProtocolState needs { procheiro_daemon.wayland.Shim } {
     if procheiro_daemon.session.Session.is_closed(s) {
-        return .Closed
+        return .Unavailable
     }
     let proto = procheiro_daemon.session.Session.protocol(s)
     if proto == procheiro_daemon.wayland.PROTO_EXT {
@@ -100,22 +136,6 @@ priv fn session_protocol(s: procheiro_daemon.session.Session) -> SessionProtocol
         return .Wlr { version: procheiro_daemon.session.Session.wlr_version(s) }
     }
     .Unavailable
-}
-
-priv fn protocol_id_of(state: SessionProtocol) -> i32 {
-    match state {
-        .Ext => procheiro_daemon.wayland.PROTO_EXT,
-        .Wlr { .. } => procheiro_daemon.wayland.PROTO_WLR,
-        .Closed | .Unavailable => procheiro_daemon.wayland.PROTO_NONE,
-    }
-}
-
-priv fn protocol_detail_of(state: SessionProtocol) -> str {
-    match state {
-        .Closed | .Unavailable => "no data-control protocol available",
-        .Ext => "ext-data-control-v1 available",
-        .Wlr { version } => "wlr-data-control-unstable-v1 v${version}",
-    }
 }
 
 /// Live Wayland data-control backend wrapping an already connected `Session`.
@@ -145,11 +165,7 @@ pub layer ClipboardBackend.Wayland(move live: procheiro_daemon.session.Session):
             return captures
         }
         let app_id = procheiro_daemon.app_id.SourceAppId.current()
-        let i: u64 = 0u64
-        while i < captures.len() {
-            captures[i].app_id = app_id.clone()
-            i += 1u64
-        }
+        stamp_source_app_id(mut captures, app_id)
         captures
     }
 
@@ -187,20 +203,11 @@ pub layer ClipboardBackend.Wayland(move live: procheiro_daemon.session.Session):
         )
     }
 
-    fn protocol_id() -> i32 {
-        let state = std.sync.Mutex.with<procheiro_daemon.session.Session, SessionProtocol>(
+    fn protocol() -> ProtocolState {
+        std.sync.Mutex.with<procheiro_daemon.session.Session, ProtocolState>(
             session,
-            |mut s: procheiro_daemon.session.Session| -> SessionProtocol { session_protocol(s) },
+            |mut s: procheiro_daemon.session.Session| -> ProtocolState { session_protocol(s) },
         )
-        protocol_id_of(state)
-    }
-
-    fn protocol_detail() -> str {
-        let state = std.sync.Mutex.with<procheiro_daemon.session.Session, SessionProtocol>(
-            session,
-            |mut s: procheiro_daemon.session.Session| -> SessionProtocol { session_protocol(s) },
-        )
-        protocol_detail_of(state)
     }
 
     fn last_error() -> Option<str> {

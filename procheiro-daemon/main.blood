@@ -113,19 +113,20 @@ priv fn accept_one(
     let .Ok(conn) = accepted else {
         return
     }
-    let slot: u64 = 0u64
-    let have_slot = for i in 0..slots.len_linear() {
+    let free_slot: Option<u64> = for i in 0..slots.len_linear() {
         if slots[i] is .None {
-            slot = i
-            break true
+            break .Some(i)
         }
-    } else { false }
-    if !have_slot {
-        if slots.len_linear() >= MAX_CONNECTIONS {
-            procheiro_core.Connection.close(move conn, mut subscribers)
-            return
-        }
-        slot = slots.len_linear()
+    } else { .None }
+    let slot = match free_slot {
+        .Some(index) => index,
+        .None => {
+            if slots.len_linear() >= MAX_CONNECTIONS {
+                procheiro_core.Connection.close(move conn, mut subscribers)
+                return
+            }
+            slots.len_linear()
+        },
     }
     let registered: Result<(), std.sys.IoError> = try {
         std.sys.Poll.register_fd(
@@ -142,7 +143,7 @@ priv fn accept_one(
         procheiro_core.Connection.close(move conn, mut subscribers)
         return
     }
-    if have_slot {
+    if free_slot is .Some(_) {
         let old = std.mem.replace<Option<procheiro_core.Connection>>(mut slots[slot], .Some(move conn))
         if move old is .Some(stale) {
             procheiro_core.Connection.close(move stale, mut subscribers)

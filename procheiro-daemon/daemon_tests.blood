@@ -169,7 +169,7 @@ priv struct FakeClipboardState {
     priv restore_result: bool,
     priv clear_result: bool,
     priv clear_calls: u64,
-    priv protocol: i32,
+    priv protocol: procheiro_daemon.backend.ProtocolState,
     priv shutdowns: u64,
     priv paused: bool,
     priv set_paused_calls: u64,
@@ -182,7 +182,7 @@ priv fn fake_state() -> FakeClipboardState {
         restore_result: true,
         clear_result: true,
         clear_calls: 0u64,
-        protocol: procheiro_daemon.wayland.PROTO_EXT,
+        protocol: procheiro_daemon.backend.ProtocolState.Ext,
         shutdowns: 0u64,
         paused: false,
         set_paused_calls: 0u64,
@@ -221,8 +221,11 @@ priv fn fake_clear(store: std.sync.Mutex<FakeClipboardState>) -> bool {
     })
 }
 
-priv fn fake_protocol(store: std.sync.Mutex<FakeClipboardState>) -> i32 {
-    std.sync.Mutex.with<FakeClipboardState, i32>(store, |mut st: FakeClipboardState| -> i32 { st.protocol })
+priv fn fake_protocol(store: std.sync.Mutex<FakeClipboardState>) -> procheiro_daemon.backend.ProtocolState {
+    std.sync.Mutex.with<FakeClipboardState, procheiro_daemon.backend.ProtocolState>(
+        store,
+        |mut st: FakeClipboardState| -> procheiro_daemon.backend.ProtocolState { st.protocol },
+    )
 }
 
 priv fn fake_restore_calls(store: std.sync.Mutex<FakeClipboardState>) -> u64 {
@@ -254,7 +257,7 @@ priv fn fake_set_clear_result(store: std.sync.Mutex<FakeClipboardState>, value: 
     std.sync.Mutex.with<FakeClipboardState, ()>(store, |mut st: FakeClipboardState| -> () { st.clear_result = value })
 }
 
-priv fn fake_set_protocol(store: std.sync.Mutex<FakeClipboardState>, value: i32) {
+priv fn fake_set_protocol(store: std.sync.Mutex<FakeClipboardState>, value: procheiro_daemon.backend.ProtocolState) {
     std.sync.Mutex.with<FakeClipboardState, ()>(store, |mut st: FakeClipboardState| -> () { st.protocol = value })
 }
 
@@ -281,7 +284,7 @@ priv service FakeClipboardCtl {
     fn push_capture(move offer: procheiro_daemon.backend.CapturedOffer);
     fn set_restore_result(value: bool);
     fn set_clear_result(value: bool);
-    fn set_protocol(value: i32);
+    fn set_protocol(value: procheiro_daemon.backend.ProtocolState);
     fn restore_calls() -> u64;
     fn last_restore() -> Vec<procheiro_daemon.clipboard.RestoreOffer>;
     fn clear_calls() -> u64;
@@ -342,13 +345,7 @@ priv layer ClipboardBackend.Fake: procheiro_daemon.backend.ClipboardBackend, Fak
             return captures
         }
         let app_id = procheiro_daemon.app_id.SourceAppId.current()
-        let i: u64 = 0u64
-        while i < captures.len() {
-            if captures[i].app_id is .None {
-                captures[i].app_id = app_id.clone()
-            }
-            i += 1u64
-        }
+        procheiro_daemon.backend.stamp_source_app_id(mut captures, app_id)
         captures
     }
     fn restore(move offers: Vec<procheiro_daemon.clipboard.RestoreOffer>) -> bool {
@@ -363,18 +360,8 @@ priv layer ClipboardBackend.Fake: procheiro_daemon.backend.ClipboardBackend, Fak
     fn busy() -> bool {
         false
     }
-    fn protocol_id() -> i32 {
+    fn protocol() -> procheiro_daemon.backend.ProtocolState {
         fake_protocol(state)
-    }
-    fn protocol_detail() -> str {
-        let proto = fake_protocol(state)
-        if proto == procheiro_daemon.wayland.PROTO_WLR {
-            "wlr-data-control-unstable-v1 v2"
-        } else if proto == procheiro_daemon.wayland.PROTO_EXT {
-            "ext-data-control-v1 available"
-        } else {
-            "no data-control protocol available"
-        }
     }
     fn last_error() -> Option<str> {
         .None
@@ -392,7 +379,7 @@ priv layer ClipboardBackend.Fake: procheiro_daemon.backend.ClipboardBackend, Fak
     fn set_clear_result(value: bool) {
         fake_set_clear_result(state, value)
     }
-    fn set_protocol(value: i32) {
+    fn set_protocol(value: procheiro_daemon.backend.ProtocolState) {
         fake_set_protocol(state, value)
     }
     fn restore_calls() -> u64 {
@@ -1323,13 +1310,13 @@ test "daemon doctor reports failed wayland protocol and clear reflects selection
             procheiro_daemon.runtime.Policy.Core,
             procheiro_daemon.runtime.Control.Daemon(procheiro_core.Config.defaults()),
         } {
-            FakeClipboardCtl.set_protocol(procheiro_daemon.wayland.PROTO_NONE)
+            FakeClipboardCtl.set_protocol(procheiro_daemon.backend.ProtocolState.Unavailable)
             let doctor = call_command(1u64, procheiro_core.Command.Doctor)
             let report = expect_doctor(doctor)?
             assert report.checks.len() == 2u64
             assert report.checks[1].name == "wayland"
             assert !report.checks[1].passed
-            FakeClipboardCtl.set_protocol(procheiro_daemon.wayland.PROTO_WLR)
+            FakeClipboardCtl.set_protocol(procheiro_daemon.backend.ProtocolState.Wlr { version: 2i32 })
             let doctor_wlr = call_command(2u64, procheiro_core.Command.Doctor)
             let report_wlr = expect_doctor(doctor_wlr)?
             assert report_wlr.checks[1].name == "wayland"

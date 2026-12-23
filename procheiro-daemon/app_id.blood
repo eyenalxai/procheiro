@@ -8,7 +8,7 @@
 namespace procheiro_daemon.app_id
 
 /// Maximum bytes read from the Hyprland IPC response.
-pub const MAX_RESPONSE_BYTES: u64 = 16_384u64
+priv const MAX_RESPONSE_BYTES: u64 = 16_384u64
 /// Maximum response chunks read before giving up.
 priv const MAX_RESPONSE_CHUNKS: u64 = 8u64
 /// Hyprland IPC command that returns the active window as JSON.

@@ -4,11 +4,11 @@
 namespace procheiro_daemon.runtime
 
 /// Daemon package/app version reported by status and doctor.
-pub const DAEMON_VERSION: str = "0.1.0"
+priv const DAEMON_VERSION: str = "0.1.0"
 /// Maximum preview text returned by the preview command.
-pub const PREVIEW_TEXT_LIMIT: u64 = 16_384u64
+priv const PREVIEW_TEXT_LIMIT: u64 = 16_384u64
 /// Maximum search result count accepted over IPC.
-pub const MAX_RESULTS: u64 = 1_000u64
+priv const MAX_RESULTS: u64 = 1_000u64
 
 /// Content-policy seam for turning a captured payload into an `EntryDraft`.
 pub service Policy {
@@ -55,7 +55,7 @@ pub service Control {
 }
 
 /// Mutable daemon state guarded by the runtime lock.
-pub struct RuntimeState {
+priv struct RuntimeState {
     priv paused: bool,
     priv config: procheiro_core.Config,
     priv docs: Vec<procheiro_core.SearchDoc>,
@@ -499,14 +499,13 @@ priv fn doctor_response(request_id: u64, st: RuntimeState) -> procheiro_core.Res
             detail: procheiro_core.bound_message("database unavailable: ${procheiro_daemon.runtime.store_error_text(error)}"),
         }),
     }
-    let protocol = procheiro_daemon.backend.ClipboardBackend.protocol_id()
-    let detail = procheiro_daemon.backend.ClipboardBackend.protocol_detail()
-    let protocol_ok = protocol == procheiro_daemon.wayland.PROTO_EXT || protocol == procheiro_daemon.wayland.PROTO_WLR
+    let protocol = procheiro_daemon.backend.ClipboardBackend.protocol()
+    let protocol_ok = procheiro_daemon.backend.ProtocolState.available(protocol)
     let wayland_ok = protocol_ok && !st.backend_failed
     let wayland_detail = if st.backend_failed {
         procheiro_core.bound_message("clipboard backend failed")
     } else {
-        procheiro_core.bound_message(detail)
+        procheiro_core.bound_message(procheiro_daemon.backend.ProtocolState.detail(protocol))
     }
     checks.push(procheiro_core.DoctorCheck {
         name: "wayland",

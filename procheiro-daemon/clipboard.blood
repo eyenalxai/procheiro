@@ -322,11 +322,8 @@ priv fn matched_offered_mime(offered: [str], candidate: str) -> Option<str> {
 
 priv fn has_blocked_mime(config: Config, mimes: [str]) -> bool {
     for blocked in config.blocked_mimes {
-        let needle = procheiro_core.mime_base(blocked)
-        for mime in mimes {
-            if procheiro_core.mime_base(mime) == needle {
-                return true
-            }
+        if matched_offered_mime(mimes, blocked) is .Some(_) {
+            return true
         }
     }
     false
