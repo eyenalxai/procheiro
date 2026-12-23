@@ -56,7 +56,7 @@ starting any daemon or temporary work.
 The existing daemon/picker live smoke scripts were also exercised:
 
 - `procheiro-daemon/harness/live_daemon_smoke.sh` -> `live daemon smoke ok:
-  captured id=1, CLI search/list, restored payload (38 bytes), clear removed
+  captured id=1, CLI search/list, restored payload (27 bytes), clear removed
   live selection, sensitive skipped, graceful shutdown, host config unchanged`.
 - `procheiro-daemon/harness/live_picker_daemon_smoke.sh` -> `live picker daemon
   smoke ok: image preview ready, search+copy, Ctrl+P pin, Delete delete, four
@@ -64,11 +64,16 @@ The existing daemon/picker live smoke scripts were also exercised:
 - `procheiro-picker/live_smoke.sh` is run by `procheiro-picker/verify.sh` and
   passed as recorded above.
 
-All live checks use temporary `HOME`/XDG state, runtime, config, and cache
-directories; the real clipboard is used for the test payload and cleared on
-exit; host config (`~/.config/hypr`, `~/.config/omarchy`,
-`~/.config/systemd/user`, and `~/.local/state/procheiro`) is snapshotted before
-and after and must be unchanged.
+Clipboard-backed live checks (`scripts/acceptance.sh`,
+`live_daemon_smoke.sh`, and `live_picker_daemon_smoke.sh`) use temporary
+`HOME`/XDG state, runtime, config, and cache directories; the real clipboard is
+used for the test payload and cleared on exit; host config (`~/.config/hypr`,
+`~/.config/omarchy`, `~/.config/systemd/user`, and `~/.local/state/procheiro`)
+is snapshotted before and after and must be unchanged.
+`procheiro-picker/live_smoke.sh` (also run by `procheiro-picker/verify.sh`)
+uses a fake daemon over a temporary Unix socket and temporary runtime/log
+files, never reads or writes the real clipboard, and does not write host
+configuration.
 
 ## Systemd user unit verification
 
@@ -87,44 +92,59 @@ Observed exit status 0 with no diagnostics. Without an installed binary,
 `systemd-analyze --user verify` reports the expected missing
 `ExecStart` executable because `%h/.local/bin/procheiro-daemon` is not present.
 
-Lifecycle verification on the host user manager used a transient unit with the
-unit's service properties (`Type=simple`, `Restart=on-failure`, `RestartSec=1`,
-`RuntimeDirectory=procheiro`, `RuntimeDirectoryMode=0700`, `UMask=0077`) and
-temporary `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `HOME`, and `XDG_CACHE_HOME`.
-Run this from the active Hyprland session (the user manager must have
-`WAYLAND_DISPLAY` imported and `XDG_RUNTIME_DIR` set; the service itself keeps
-the manager's `XDG_RUNTIME_DIR` so `RuntimeDirectory` removes
-`$XDG_RUNTIME_DIR/procheiro` on stop):
+Lifecycle verification on the host user manager uses a transient unit with the
+unit's lifecycle/security properties (`Type=simple`, `Restart=on-failure`,
+`RestartSec=1`, `UMask=0077`) and a unique transient
+`RuntimeDirectory=proch22-verify`/`RuntimeDirectoryMode=0700`, plus temporary
+`XDG_RUNTIME_DIR`, `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `HOME`, and
+`XDG_CACHE_HOME`. The unique runtime directory name keeps stop from touching a
+live `$XDG_RUNTIME_DIR/procheiro`; the committed unit's
+`RuntimeDirectory=procheiro` directive is checked by
+`systemd-analyze --user verify` above. Because the temporary runtime directory
+is not the session runtime directory, the probe passes an absolute
+`WAYLAND_DISPLAY` path to the live Wayland socket. Run this from the active
+Hyprland session (the user manager must have `WAYLAND_DISPLAY` imported; the
+service overrides the runtime/state/config/home paths with the temporary tree):
 
 ```sh
 tmp=$(mktemp -d /tmp/opencode/proch22-systemd.XXXXXX)
-mkdir -p "$tmp/state" "$tmp/config" "$tmp/home" "$tmp/cache"
-chmod 700 "$tmp" "$tmp/state" "$tmp/config" "$tmp/home" "$tmp/cache"
+mkdir -p "$tmp/state" "$tmp/config" "$tmp/home" "$tmp/cache" "$tmp/runtime"
+chmod 700 "$tmp" "$tmp/state" "$tmp/config" "$tmp/home" "$tmp/cache" "$tmp/runtime"
+case "$WAYLAND_DISPLAY" in
+  /*) wayland_abs="$WAYLAND_DISPLAY" ;;
+  *) wayland_abs="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/$WAYLAND_DISPLAY" ;;
+esac
 cleanup() {
   systemctl --user stop proch22-daemon-verify.service >/dev/null 2>&1 || true
   rm -rf "$tmp"
 }
 trap cleanup EXIT
-start_probe() {
-  systemd-run --user --unit=proch22-daemon-verify --collect \
-    --property=Type=simple --property=Restart=on-failure --property=RestartSec=1 \
-    --property=RuntimeDirectory=procheiro --property=RuntimeDirectoryMode=0700 \
-    --property=UMask=0077 \
-    --setenv="XDG_STATE_HOME=$tmp/state" --setenv="XDG_CONFIG_HOME=$tmp/config" \
-    --setenv="HOME=$tmp/home" --setenv="XDG_CACHE_HOME=$tmp/cache" \
-    bin/procheiro-daemon
+wait_socket() {
   i=0
-  while [ ! -S "$XDG_RUNTIME_DIR/procheiro/procheiro.sock" ] && [ "$i" -lt 100 ]; do
+  while [ ! -S "$tmp/runtime/procheiro/procheiro.sock" ] && [ "$i" -lt 100 ]; do
     sleep 0.05
     i=$((i + 1))
   done
-  [ -S "$XDG_RUNTIME_DIR/procheiro/procheiro.sock" ]
+  [ -S "$tmp/runtime/procheiro/procheiro.sock" ]
+}
+start_probe() {
+  systemd-run --user --unit=proch22-daemon-verify --collect \
+    --property=Type=simple --property=Restart=on-failure --property=RestartSec=1 \
+    --property=RuntimeDirectory=proch22-verify --property=RuntimeDirectoryMode=0700 \
+    --property=UMask=0077 \
+    --setenv="WAYLAND_DISPLAY=$wayland_abs" \
+    --setenv="XDG_RUNTIME_DIR=$tmp/runtime" \
+    --setenv="XDG_STATE_HOME=$tmp/state" --setenv="XDG_CONFIG_HOME=$tmp/config" \
+    --setenv="HOME=$tmp/home" --setenv="XDG_CACHE_HOME=$tmp/cache" \
+    bin/procheiro-daemon
+  wait_socket
 }
 start_probe
-env XDG_STATE_HOME="$tmp/state" bin/procheiro-client status --json
-env XDG_STATE_HOME="$tmp/state" bin/procheiro-client doctor
+env XDG_RUNTIME_DIR="$tmp/runtime" XDG_STATE_HOME="$tmp/state" bin/procheiro-client status --json
+env XDG_RUNTIME_DIR="$tmp/runtime" XDG_STATE_HOME="$tmp/state" bin/procheiro-client doctor
 systemctl --user restart proch22-daemon-verify.service
-# wait for the socket to reappear, then verify status again
+wait_socket
+env XDG_RUNTIME_DIR="$tmp/runtime" XDG_STATE_HOME="$tmp/state" bin/procheiro-client status --json
 systemctl --user stop proch22-daemon-verify.service
 start_probe
 systemctl --user stop proch22-daemon-verify.service
@@ -132,17 +152,23 @@ systemctl --user stop proch22-daemon-verify.service
 
 Observed:
 
-- Start: runtime directory mode `700`, socket mode `600`, state directory mode
-  `700`; `procheiro-client status --json` reported daemon `0.1.0` protocol `1`;
-  `procheiro-client doctor` reported `PASS wayland: ext-data-control-v1
-  available`, `PASS build_info`, and `doctor: all checks passed`.
-- Restart: `systemctl --user restart` produced a new main PID, recreated the
-  runtime directory/socket with modes `700`/`600`, and client status succeeded.
-- Stop: runtime directory `$XDG_RUNTIME_DIR/procheiro` was removed; the state
-  directory and `history.db` were preserved.
+- Start: temporary runtime directory `$tmp/runtime/procheiro` mode `700`, socket
+  mode `600`, state directory mode `700`; transient systemd runtime directory
+  mode `700`; `procheiro-client status --json` reported daemon `0.1.0` protocol
+  `1`; `procheiro-client doctor` reported `PASS wayland:
+  ext-data-control-v1 available`, `PASS build_info`, and `doctor: all checks
+  passed`.
+- Restart: `systemctl --user restart` produced a new main PID; after
+  `wait_socket`, the socket was recreated with mode `600` and
+  `procheiro-client status --json` returned the same healthy status.
+- Stop: the socket and lock were removed from `$tmp/runtime/procheiro`; the
+  state directory and `history.db` were preserved; the transient
+  `/run/user/1000/proch22-verify` runtime directory was removed.
 - Start again and stop: same checks passed; `--collect` removed the transient
   unit after stop (`Unit proch22-daemon-verify.service could not be found.`),
-  and the temporary state tree was removed.
+  and the temporary tree (including the temporary `XDG_RUNTIME_DIR`) was
+  removed by the cleanup trap. A real host `$XDG_RUNTIME_DIR/procheiro` was
+  never created or deleted by this verification.
 
 The committed unit was not installed or enabled under
 `~/.config/systemd/user` for this verification, and no host service, symlink, or

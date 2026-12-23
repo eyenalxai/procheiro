@@ -151,8 +151,9 @@ do
     fi
 done
 
-TARGET="proch22accept${RANDOM}$$$(date +%s)"
-DECOY="proch22decoy${RANDOM}$$"
+NONCE=$(live_nonce)
+TARGET="proch22accept${NONCE}"
+DECOY="proch22decoy${NONCE}"
 printf '%s' "$TARGET" >"$WORK/target.txt"
 printf '%s' "$DECOY" >"$WORK/decoy.txt"
 

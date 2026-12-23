@@ -34,7 +34,7 @@ grep -q 'PASS database:' "$WORK/doctor.txt" || { cat "$WORK/doctor.txt" >&2; ech
 grep -q 'PASS wayland:' "$WORK/doctor.txt" || { cat "$WORK/doctor.txt" >&2; echo "doctor wayland check failed" >&2; exit 1; }
 grep -q 'doctor: all checks passed' "$WORK/doctor.txt" || { cat "$WORK/doctor.txt" >&2; echo "doctor failed" >&2; exit 1; }
 
-PAYLOAD="procheiro-live-${RANDOM}-$$-$(date +%s)"
+PAYLOAD="procheiro-live-$(live_nonce)"
 printf '%s' "$PAYLOAD" >"$WORK/payload.txt"
 TOUCHED=1
 wl-copy --type 'text/plain;charset=utf-8' <"$WORK/payload.txt"
@@ -129,7 +129,7 @@ done
 [ "$CLEARED" = 1 ] || { cat "$WORK/types.after-clear.txt" >&2; cat "$WORK/daemon.err" >&2; echo "live selection still present after clear" >&2; exit 1; }
 
 # Sensitive offers (x-kde-passwordManagerHint) must not be persisted.
-SECRET_PAYLOAD="p21secret${RANDOM}$$"
+SECRET_PAYLOAD="p21secret$(live_nonce)"
 printf '%s' "$SECRET_PAYLOAD" | wl-copy --sensitive --type 'text/plain;charset=utf-8'
 sleep 0.6
 cli search "$SECRET_PAYLOAD" --json >"$WORK/secret-search.json"

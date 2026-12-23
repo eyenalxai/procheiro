@@ -87,9 +87,12 @@ core/daemon/client builds) cover only the non-picker members because of this
 compiler limitation. See the repository root `README.md` for full build,
 packaging, systemd unit, acceptance, and operating documentation.
 
-`live_smoke.sh` can also be run directly. It uses the same `BLOOD_SRC` default (or
-`PICKER_BIN` for a prebuilt binary), a fake daemon over a temporary Unix socket,
-and a temporary `XDG_RUNTIME_DIR`. It verifies the Overlay layer appears, types `git`
+`live_smoke.sh` can also be run directly. It uses the same `BLOOD_SRC` default
+(`/home/ulezot/Projects/other/blood`; override `BLOOD_SRC` and `BLOOD_CC` for
+another checkout) or `PICKER_BIN` for a prebuilt binary, a fake daemon over a
+temporary Unix socket, and a temporary `XDG_RUNTIME_DIR` (`PROCHEIRO_LIVE_TMP`
+and `PROCHEIRO_BUILD_TMP` override temporary paths). It verifies the Overlay
+layer appears, types `git`
 with `wtype`, verifies search and `Changed`-event refresh, presses Enter to copy id 1,
 runs a second picker to select the image entry and verify background decode/upload
 (`picker: image ready`), and checks each picker exits and removes its layer. The

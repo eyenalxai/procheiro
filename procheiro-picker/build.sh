@@ -13,7 +13,8 @@
 #
 # Environment:
 #   BLOOD_SRC           local Blood checkout with pkg/ui, pkg/abi, pkg/toml
-#                       (default /home/ulezot/Projects/other/blood)
+#                       (default /home/ulezot/Projects/other/blood; override for
+#                       other checkouts)
 #   BLOOD_CC            compiler wrapper adding wgpu-native v29 flags
 #                       (default $HOME/.local/bin/wgpu-cc)
 #   PROCHEIRO_BUILD_TMP temporary workspace parent (default /tmp/opencode)
@@ -65,7 +66,7 @@ command -v blood >/dev/null 2>&1 || { echo "missing blood on PATH" >&2; exit 2; 
 [ -d "$BLOOD_PKG_ROOT/abi" ] || { echo "BLOOD_SRC=$BLOOD_SRC has no pkg/abi" >&2; exit 2; }
 [ -d "$BLOOD_PKG_ROOT/toml" ] || { echo "BLOOD_SRC=$BLOOD_SRC has no pkg/toml" >&2; exit 2; }
 
-WORK_BASE="${PROCHEIRO_BUILD_TMP:-${PROCHEIRO_VERIFY_TMP:-/tmp/opencode}}"
+WORK_BASE="${PROCHEIRO_BUILD_TMP:-/tmp/opencode}"
 mkdir -p "$WORK_BASE"
 WORK=$(mktemp -d "$WORK_BASE/procheiro-picker-build.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT

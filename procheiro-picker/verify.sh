@@ -14,19 +14,19 @@
 #   - BLOOD_CC compiler wrapper at $HOME/.local/bin/wgpu-cc
 #   - Hyprland session with hyprctl and wtype, python3, and WAYLAND_DISPLAY for live smoke
 #
-# Environment overrides: BLOOD_SRC, BLOOD_CC, PROCHEIRO_VERIFY_TMP (default /tmp/opencode).
+# Environment overrides: BLOOD_SRC, BLOOD_CC, PROCHEIRO_BUILD_TMP (default /tmp/opencode).
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 BLOOD_SRC="${BLOOD_SRC:-/home/ulezot/Projects/other/blood}"
 BLOOD_CC="${BLOOD_CC:-$HOME/.local/bin/wgpu-cc}"
 
-WORK_BASE="${PROCHEIRO_VERIFY_TMP:-/tmp/opencode}"
+WORK_BASE="${PROCHEIRO_BUILD_TMP:-/tmp/opencode}"
 mkdir -p "$WORK_BASE"
-WORK=$(mktemp -d "$WORK_BASE/proch19-verify.XXXXXX")
+WORK=$(mktemp -d "$WORK_BASE/procheiro-picker-verify.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 
-BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="$BLOOD_CC" PROCHEIRO_BUILD_TMP="${PROCHEIRO_BUILD_TMP:-$WORK}" \
+BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="$BLOOD_CC" PROCHEIRO_BUILD_TMP="$WORK" \
     "$ROOT/build.sh" --verify -o "$WORK/picker"
 
 echo "== live smoke: picker=$WORK/picker"

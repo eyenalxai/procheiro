@@ -19,6 +19,11 @@ live_require_prerequisites() {
     done
 }
 
+# POSIX-safe random payload suffix; scripts that source this file require python3.
+live_nonce() {
+    python3 -c 'import os; print(os.urandom(6).hex())'
+}
+
 snapshot_host_config() {
     {
         find "$HOME/.config/hypr" "$HOME/.config/omarchy" "$HOME/.config/systemd/user" \

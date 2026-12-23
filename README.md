@@ -50,9 +50,11 @@ Paths:
   `procheiro-daemon/harness/regen_wayland_bindings.sh`, requiring
   `wayland-scanner`).
 - Linux x86-64-v3 or arm64 as supported by Blood. `glibc` 2.27+.
-- For live tests and acceptance: `wl-clipboard` (`wl-copy`, `wl-paste`),
-  `wtype`, `hyprctl` in the active Hyprland session, and `python3`. These tools
-  are used by the harnesses/acceptance, not required by the picker UI itself.
+- For clipboard-backed live tests and acceptance: `wl-clipboard` (`wl-copy`,
+  `wl-paste`), `wtype`, `hyprctl` in the active Hyprland session, and `python3`.
+  The picker fake-daemon smoke uses `wtype`, `hyprctl`, and `python3` without
+  `wl-clipboard`. These tools are used by the harnesses/acceptance, not required
+  by the picker UI itself.
 
 ### wgpu-native v29 for the picker
 
@@ -107,9 +109,12 @@ test -d "$BLOOD_SRC/pkg/ui" && test -d "$BLOOD_SRC/pkg/toml" && test -d "$BLOOD_
 ```
 
 The temporary workspace is created under `/tmp/opencode` (override with
-`PROCHEIRO_BUILD_TMP` or `PROCHEIRO_VERIFY_TMP`) and removed on exit. The root
-workspace commands (`blood check`, `blood test`, `blood lint`, and daemon/client
-builds) do not include the picker; use the picker scripts below.
+`PROCHEIRO_BUILD_TMP`) and removed on exit. The default `BLOOD_SRC` path
+`/home/ulezot/Projects/other/blood` is a convenience for this host; set
+`BLOOD_SRC` to your local Blood source checkout on other machines (all picker
+build, verify, and live scripts honor the override). The root workspace commands
+(`blood check`, `blood test`, `blood lint`, and daemon/client builds) do not
+include the picker; use the picker scripts below.
 
 ### Hyprland session
 
@@ -398,20 +403,31 @@ procheiro-client doctor
   Omarchy, systemd, or other host configuration. They do not manage other
   clipboard managers. The systemd unit and keybindings are installed manually
   if you choose to use them. Runtime state stays in the XDG state/runtime
-  directories; live tests use temporary `HOME`/XDG directories and snapshot
-  host config before and after.
+  directories; clipboard-backed live tests use temporary `HOME`/XDG
+  directories and snapshot host config before and after; the picker fake-daemon
+  smoke uses temporary runtime/log files and never touches the clipboard or
+  host configuration.
 
 ## Acceptance and verification
 
 See [`docs/verification.md`](docs/verification.md) for the exact fresh-build,
 acceptance, and systemd unit verification commands and observed results.
 
-All live scripts require an active Hyprland session (`WAYLAND_DISPLAY`,
-`XDG_RUNTIME_DIR`, `hyprctl version`, `wtype`, `wl-copy`, `wl-paste`,
-`python3`). They use the real clipboard during the test and clear the test
-payload on exit; they use temporary state/runtime/config/home/cache directories
-and verify host configuration is unchanged. Do not run them if clearing the
-current clipboard is unacceptable.
+Clipboard-backed scripts (`scripts/acceptance.sh`,
+`procheiro-daemon/harness/live_daemon_smoke.sh`, and
+`procheiro-daemon/harness/live_picker_daemon_smoke.sh`) require an active
+Hyprland session (`WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, reachable
+`hyprctl version`), `python3`, and `wl-clipboard` (`wl-copy`, `wl-paste`);
+picker-driven scripts also need `wtype`. They use the real clipboard during the
+test and clear the test payload on exit; do not run them if clearing the current
+clipboard is unacceptable. They use temporary state/runtime/config/home/cache
+directories and verify host configuration is unchanged.
+
+The picker fake-daemon smoke (`procheiro-picker/live_smoke.sh`, also run by
+`procheiro-picker/verify.sh`) requires `WAYLAND_DISPLAY`, `hyprctl`, `wtype`,
+and `python3`, and never reads or writes the real clipboard. Building binaries
+additionally requires `blood` (unless prebuilt binaries are supplied where
+supported), and picker builds require `BLOOD_SRC` and `BLOOD_CC`.
 
 ### End-to-end acceptance
 
@@ -461,18 +477,33 @@ On success it prints one line starting with `acceptance ok:`.
 ./procheiro-picker/live_smoke.sh
 ```
 
-- `live_daemon_smoke.sh` covers live capture, CLI search/list/copy/restore,
-  clear, sensitive hint skip, graceful shutdown, and host config unchanged.
-- `live_picker_daemon_smoke.sh` covers real daemon + picker image preview,
-  search+copy, pin, delete, layer cleanup, and host config unchanged.
-- `procheiro-picker/live_smoke.sh` covers the picker against a fake daemon over
-  a temporary Unix socket, including typed query, Changed-event refresh, copy,
-  image preview upload, and layer cleanup.
+- `live_daemon_smoke.sh` sources `live_smoke_common.sh`; requires `hyprctl`,
+  `wl-copy`, `wl-paste`, `python3`, `blood`, `WAYLAND_DISPLAY`, and
+  `XDG_RUNTIME_DIR`; builds daemon/client unless `DAEMON_BIN`/`CLIENT_BIN` are
+  supplied. It covers live capture, CLI search/list/copy/restore, clear,
+  sensitive hint skip, graceful shutdown, and host config unchanged.
+- `live_picker_daemon_smoke.sh` sources `live_smoke_common.sh`; requires
+  `hyprctl`, `wtype`, `wl-copy`, `wl-paste`, `python3`, `blood`, and picker
+  build prerequisites (`BLOOD_SRC`/`BLOOD_CC`) unless `PICKER_BIN` is supplied;
+  accepts `DAEMON_BIN`/`CLIENT_BIN`/`PICKER_BIN`. It covers real daemon +
+  picker image preview, search+copy, pin, delete, layer cleanup, and host
+  config unchanged.
+- `procheiro-picker/live_smoke.sh` does not source `live_smoke_common.sh` and
+  never touches the real clipboard. It requires `WAYLAND_DISPLAY`, `hyprctl`,
+  `wtype`, and `python3`, plus `blood`/`BLOOD_SRC`/`BLOOD_CC` unless
+  `PICKER_BIN` is supplied (it accepts only `PICKER_BIN` among binary
+  overrides). It covers the picker against a fake daemon over a temporary Unix
+  socket: typed query, Changed-event refresh, copy, image preview upload, and
+  layer cleanup.
+- `procheiro-picker/verify.sh` runs picker check/test/lint/build and then
+  `live_smoke.sh`; it accepts `BLOOD_SRC`, `BLOOD_CC`, and `PROCHEIRO_BUILD_TMP`
+  and uses the same fake-daemon, non-clipboard smoke.
 
-All three reuse `procheiro-daemon/harness/live_smoke_common.sh` and
-`procheiro-picker/build.sh`, accept `DAEMON_BIN`/`CLIENT_BIN`/`PICKER_BIN`
-overrides, and reuse temporary directories under `/tmp/opencode` (override with
-`PROCHEIRO_LIVE_TMP`/`PROCHEIRO_BUILD_TMP`).
+Temporary directories default to `/tmp/opencode`: `PROCHEIRO_LIVE_TMP` controls
+the run directory for `procheiro-picker/live_smoke.sh` and the
+`live_smoke_common.sh`-based scripts, and `PROCHEIRO_BUILD_TMP` controls picker
+build workspaces in `build.sh`, `verify.sh`, `live_smoke.sh`,
+`live_picker_daemon_smoke.sh`, and `scripts/acceptance.sh`.
 
 ### Verification commands and troubleshooting
 

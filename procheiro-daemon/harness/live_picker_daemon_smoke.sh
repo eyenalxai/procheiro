@@ -47,7 +47,7 @@ fi
 [ -x "$PICKER" ] || { echo "picker binary is not executable: $PICKER" >&2; exit 2; }
 live_start_daemon
 
-TEXT_PAYLOAD="p21picker${RANDOM}$$"
+TEXT_PAYLOAD="p21picker$(live_nonce)"
 printf '%s' "$TEXT_PAYLOAD" >"$WORK/text.txt"
 python3 - "$WORK/tiny.png" <<'PY'
 import base64, sys
