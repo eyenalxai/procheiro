@@ -1,0 +1,349 @@
+namespace procheiro_picker_tests
+
+priv fn sample_entry(id: u64, kind: procheiro_core.EntryKind, preview: str, pinned: bool) -> procheiro_core.Entry {
+    procheiro_core.Entry {
+        id
+        kind
+        mime: "text/plain;charset=utf-8"
+        preview: preview.clone()
+        fingerprint: "fp-${id}"
+        byte_size: preview.len()
+        created_at: 10u64
+        last_seen_at: 20u64
+        last_used_at: 0u64
+        seen_count: 1u64
+        use_count: 0u64
+        pinned
+        app_id: .None
+    }
+}
+
+priv fn search_results(move entries: Vec<procheiro_core.Entry>) -> procheiro_core.SearchResults {
+    procheiro_core.SearchResults { entries: move entries, regex_error: .None }
+}
+
+priv fn key_event(k: ui.KeyIn, mods: ui.Mods) -> ui.Input {
+    ui.Input.Key { key: k, mods }
+}
+
+priv fn plain(k: ui.KeyIn) -> ui.Input {
+    key_event(k, ui.Mods {})
+}
+
+priv fn ctrl(ch: u32) -> ui.Input {
+    key_event(ui.KeyIn.Char { ch }, ui.Mods { cmd: true })
+}
+
+priv fn four_entries() -> Vec<procheiro_core.Entry> {
+    let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(6u64)
+    entries.push(sample_entry(1u64, procheiro_core.EntryKind.Text, "git status", false))
+    entries.push(sample_entry(2u64, procheiro_core.EntryKind.Url, "https://example.com/docs", false))
+    entries.push(sample_entry(3u64, procheiro_core.EntryKind.Image, "screenshot.png", true))
+    entries.push(sample_entry(4u64, procheiro_core.EntryKind.File, "notes.md", false))
+    entries.push(sample_entry(5u64, procheiro_core.EntryKind.Text, "pinned note", true))
+    entries.push(sample_entry(6u64, procheiro_core.EntryKind.Text, "git rebase -i", false))
+    entries
+}
+
+priv fn boot(move entries: Vec<procheiro_core.Entry>) -> procheiro_picker.PickerState {
+    let s = procheiro_picker.PickerState.new(procheiro_picker.Palette.fallback())
+    s.apply_search(search_results(move entries))
+    s.needs_search = false
+    s
+}
+
+test "picker: initial focus uses the full search field id and typing updates query" {
+    let state = procheiro_picker.PickerState.new(procheiro_picker.Palette.fallback())
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<procheiro_picker.Msg>(256u64, procheiro_picker.WIN_W, procheiro_picker.WIN_H)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
+    assert procheiro_picker.search_id() == ui.key("root").child("searchbar").child("search")
+    assert w.slab.v.decl.styles.len() > 0u64
+    for st in w.slab.v.decl.styles {
+        assert !st.animate && !st.fade_enter && !st.fade_exit
+        match st.transition {
+            ui.Transition.Inherit => ()
+            ui.Transition.Snap => ()
+            ui.Transition.Curve(_) => assert false
+        }
+    }
+    w.input_with(mut state, ui.Input.Focus { id: procheiro_picker.search_id() }, procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert w.focused() == procheiro_picker.search_id()
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
+    w.input_with(mut state, plain(ui.KeyIn.Char { ch: 103u32 }), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    w.input_with(mut state, plain(ui.KeyIn.Char { ch: 105u32 }), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    w.input_with(mut state, plain(ui.KeyIn.Char { ch: 116u32 }), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.query == "git"
+    assert state.query_edits == 3u64
+    assert state.needs_search
+    let cmd = state.search_command()
+    match cmd {
+        procheiro_core.Command.Search { query, limit, regex, case_mode } => {
+            assert query == "git"
+            assert limit == procheiro_picker.SEARCH_LIMIT
+            assert !regex
+            assert case_mode == procheiro_core.SearchCaseMode.Smart
+        }
+        _ => assert false,
+    }
+}
+
+test "picker: navigation keys move selection, scroll preview target, and page jumps" {
+    let state = boot(four_entries())
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<procheiro_picker.Msg>(256u64, procheiro_picker.WIN_W, procheiro_picker.WIN_H)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
+    assert state.selected == 0u64 && state.selected_id() == .Some(1u64)
+    w.input_with(mut state, plain(ui.KeyIn.Down), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.selected == 1u64 && state.selected_id() == .Some(2u64)
+    assert state.preview.entry_id == 2u64
+    w.input_with(mut state, plain(ui.KeyIn.Down), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.selected == 2u64
+    w.input_with(mut state, plain(ui.KeyIn.Up), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.selected == 1u64 && state.selected_id() == .Some(2u64)
+    w.input_with(mut state, plain(ui.KeyIn.End), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.selected == 5u64 && state.selected_id() == .Some(6u64)
+    w.input_with(mut state, plain(ui.KeyIn.Home), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.selected == 0u64 && state.selected_id() == .Some(1u64)
+    w.input_with(mut state, plain(ui.KeyIn.PageDown), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.selected == 5u64
+    w.input_with(mut state, plain(ui.KeyIn.PageUp), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.selected == 0u64
+}
+
+test "picker: filter chips filter locally and add typed filter tokens to search" {
+    let state = boot(four_entries())
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<procheiro_picker.Msg>(256u64, procheiro_picker.WIN_W, procheiro_picker.WIN_H)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
+    ui.dispatch_with(mut w, mut state, procheiro_picker.Msg.Filter(procheiro_picker.FilterKind.Image), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.filter == procheiro_picker.FilterKind.Image
+    assert state.visible.len() == 1u64
+    assert state.visible[0u64] == 2u64
+    assert state.needs_search
+    assert state.effective_query() == "type:image"
+    match state.search_command() {
+        procheiro_core.Command.Search { query, .. } => assert query == "type:image"
+        _ => assert false,
+    }
+    ui.dispatch_with(mut w, mut state, procheiro_picker.Msg.Filter(procheiro_picker.FilterKind.Pinned), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.visible.len() == 2u64
+    assert state.entries[state.visible[0u64]].id == 3u64
+    assert state.entries[state.visible[1u64]].id == 5u64
+    assert state.effective_query() == "is:pinned"
+    state.query = "git"
+    assert state.effective_query() == "is:pinned git"
+    ui.dispatch_with(mut w, mut state, procheiro_picker.Msg.Filter(procheiro_picker.FilterKind.All), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.visible.len() == 6u64
+    assert state.effective_query() == "git"
+}
+
+test "picker: Ctrl+R regex, Ctrl+I case cycle, Ctrl+/ preview toggle, Ctrl+P pin, Delete" {
+    let state = boot(four_entries())
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<procheiro_picker.Msg>(256u64, procheiro_picker.WIN_W, procheiro_picker.WIN_H)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
+    w.input_with(mut state, ctrl(114u32), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.regex
+    match state.search_command() {
+        procheiro_core.Command.Search { regex, .. } => assert regex
+        _ => assert false,
+    }
+    w.input_with(mut state, ctrl(105u32), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.case_mode == procheiro_picker.CaseMode.Sensitive
+    w.input_with(mut state, ctrl(105u32), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.case_mode == procheiro_picker.CaseMode.Insensitive
+    match state.search_command() {
+        procheiro_core.Command.Search { case_mode, .. } => assert case_mode == procheiro_core.SearchCaseMode.Insensitive
+        _ => assert false,
+    }
+    w.input_with(mut state, ctrl(105u32), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.case_mode == procheiro_picker.CaseMode.Smart
+    assert state.preview_visible
+    w.input_with(mut state, ctrl(47u32), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert !state.preview_visible
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
+    w.input_with(mut state, ctrl(47u32), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.preview_visible
+    w.input_with(mut state, ctrl(112u32), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.pending_pin is .Some(req) && req.id == 1u64 && req.pinned
+    assert state.pending_delete is .None
+    state.pending_pin = .None
+    w.input_with(mut state, plain(ui.KeyIn.Delete), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.pending_delete is .Some(1u64)
+    state.apply_delete_result(1u64, true)
+    assert state.entries.len() == 5u64
+    assert state.selected_id() == .Some(2u64)
+    w.input_with(mut state, ctrl(112u32), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.pending_pin is .Some(req) && req.id == 2u64
+    state.apply_pin_result(sample_entry(2u64, procheiro_core.EntryKind.Url, "https://example.com/docs", true))
+    assert state.entries[0u64].pinned
+    assert state.last_action == "pinned"
+}
+
+test "picker: Esc clears query/filter/regex before closing" {
+    let state = boot(four_entries())
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<procheiro_picker.Msg>(256u64, procheiro_picker.WIN_W, procheiro_picker.WIN_H)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
+    w.input_with(mut state, ui.Input.Focus { id: procheiro_picker.search_id() }, procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
+    w.input_with(mut state, plain(ui.KeyIn.Char { ch: 120u32 }), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.query == "x"
+    w.input_with(mut state, ctrl(114u32), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.regex
+    w.input_with(mut state, plain(ui.KeyIn.Escape), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.query == ""
+    assert !state.regex
+    assert !state.exit_requested
+    assert state.last_action == "clear"
+    w.input_with(mut state, plain(ui.KeyIn.Escape), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.exit_requested
+    assert state.last_action == "close"
+}
+
+test "picker: Enter issues Command.Copy for the selected entry and closes on success" {
+    let state = boot(four_entries())
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<procheiro_picker.Msg>(256u64, procheiro_picker.WIN_W, procheiro_picker.WIN_H)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
+    w.input_with(mut state, plain(ui.KeyIn.Down), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    w.input_with(mut state, plain(ui.KeyIn.Enter), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.pending_copy is .Some(2u64)
+    assert state.exit_after_copy
+    assert !state.exit_requested
+    assert state.pending_pin is .None && state.pending_delete is .None
+    assert state.last_action == "copy"
+    state.apply_copy_result(true)
+    assert state.exit_requested
+    assert state.last_action == "copied"
+
+    let empty = procheiro_picker.PickerState.new(procheiro_picker.Palette.fallback())
+    let w2 = ui.Scene.open<procheiro_picker.Msg>(128u64, procheiro_picker.WIN_W, procheiro_picker.WIN_H)
+    w2.prefer(.Instant)
+    let sh2 = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = w2.step_with(empty, mut sh2, ui.OutlineText {}, procheiro_picker.draw_picker)
+    w2.input_with(mut empty, plain(ui.KeyIn.Enter), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert empty.pending_copy is .None
+    assert !empty.exit_requested
+    assert empty.last_action == "copy_empty"
+}
+
+test "picker: virtualization realizes only visible rows and End scrolls the selected tail row" {
+    let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(500u64)
+    for i in 0..500u64 {
+        entries.push(sample_entry(i + 1u64, procheiro_core.EntryKind.Text, "entry ${i + 1u64}", i % 11u64 == 0u64))
+    }
+    let state = boot(move entries)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<procheiro_picker.Msg>(1024u64, procheiro_picker.WIN_W, procheiro_picker.WIN_H)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
+    let at = state.list.shown()
+    assert at.count == 500u64
+    assert at.first == 0u64
+    assert at.end - at.first <= 10u64
+    assert ui.Scene.node_count(w) < 160u64
+    w.input_with(mut state, plain(ui.KeyIn.End), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.selected == 499u64
+    assert state.selected_id() == .Some(500u64)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
+    let tail = state.list.shown()
+    assert tail.first > 480u64
+    assert tail.end == 500u64
+    assert tail.end - tail.first <= 10u64
+    assert ui.Scene.node_count(w) < 160u64
+    assert state.preview.entry_id == 500u64
+}
+
+test "picker: preview selection requests previews, ignores stale responses, and clears on change" {
+    let entries = four_entries()
+    let state = boot(move entries)
+    assert state.preview.entry_id == 1u64
+    assert state.needs_preview
+    state.apply_preview(procheiro_core.PreviewInfo {
+        entry: sample_entry(2u64, procheiro_core.EntryKind.Url, "https://example.com/docs", false)
+        text: .Some("stale")
+        thumbnail_base64: .None
+        thumbnail_mime: .None
+    })
+    assert state.preview.loaded == false
+    state.apply_preview(procheiro_core.PreviewInfo {
+        entry: sample_entry(1u64, procheiro_core.EntryKind.Text, "git status", false)
+        text: .Some("on branch main")
+        thumbnail_base64: .None
+        thumbnail_mime: .None
+    })
+    assert state.preview.loaded
+    assert state.preview.text is .Some(text) && text == "on branch main"
+    state.needs_preview = false
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<procheiro_picker.Msg>(256u64, procheiro_picker.WIN_W, procheiro_picker.WIN_H)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
+    w.input_with(mut state, plain(ui.KeyIn.Down), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.selected_id() == .Some(2u64)
+    assert state.preview.entry_id == 2u64
+    assert !state.preview.loaded
+    assert state.preview.text is .None
+    assert state.needs_preview
+    state.needs_preview = false
+    w.input_with(mut state, plain(ui.KeyIn.Down), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.preview.entry_id == 3u64
+    state.apply_preview(procheiro_core.PreviewInfo {
+        entry: sample_entry(3u64, procheiro_core.EntryKind.Image, "screenshot.png", true)
+        text: .None
+        thumbnail_base64: .Some("iVBORw0KGgo=")
+        thumbnail_mime: .Some("image/png")
+    })
+    assert state.preview.loaded
+    assert state.preview.decode_pending
+    assert state.preview.has_image == false
+    assert state.preview.thumbnail_mime is .Some(v) && v == "image/png"
+}
+
+test "picker: missing daemon renders cleanly and Esc closes without a selection" {
+    let state = procheiro_picker.PickerState.new(procheiro_picker.Palette.fallback())
+    state.mark_daemon_unavailable("Daemon unavailable — start procheiro-daemon")
+    assert state.daemon_missing
+    assert !state.needs_search
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<procheiro_picker.Msg>(256u64, procheiro_picker.WIN_W, procheiro_picker.WIN_H)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
+    assert ui.Scene.node_count(w) > 0u64
+    w.input_with(mut state, plain(ui.KeyIn.Enter), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.pending_copy is .None
+    assert !state.exit_requested
+    w.input_with(mut state, plain(ui.KeyIn.Escape), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    assert state.exit_requested
+    assert state.last_action == "close"
+}
+
+test "picker: search command round-trips through the shared protocol with regex and case fields" {
+    let request = procheiro_core.Request.new(9u64, procheiro_core.Command.Search {
+        query: "git"
+        limit: 50u64
+        regex: true
+        case_mode: procheiro_core.SearchCaseMode.Insensitive
+    })
+    let frame = procheiro_core.encode_request_frame(request)?
+    let bytes = std.bytes.of_str(frame)
+    let back = procheiro_core.decode_request_frame(bytes.view_of())?
+    assert back.command == request.command
+    let old = "{\"version\":1,\"id\":3,\"command\":{\"search\":{\"query\":\"x\"}}}\n"
+    let old_bytes = std.bytes.of_str(old)
+    let decoded = procheiro_core.decode_request_frame(old_bytes.view_of())?
+    assert decoded.command == procheiro_core.Command.Search {
+        query: "x"
+        limit: 50u64
+        regex: false
+        case_mode: procheiro_core.SearchCaseMode.Smart
+    }
+}

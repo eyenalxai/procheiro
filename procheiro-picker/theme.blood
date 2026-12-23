@@ -1,0 +1,383 @@
+/// Omarchy theme loading for the picker. Reads `colors.toml` and `shell.toml`
+/// `[menu]` tokens, resolves `hyprland.*` placeholders app-side, validates WCAG
+/// contrast, and falls back to a built-in palette when tokens are missing or unreadable.
+namespace procheiro_picker
+
+/// Straight-alpha sRGB colour used by the picker palette.
+@derive(Copy, Show)
+pub struct Rgba {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+    pub a: f32 = 1.0
+}
+
+/// Picker colour palette derived from Omarchy tokens or the built-in fallback.
+@derive(Copy)
+pub struct Palette {
+    pub bg: Rgba
+    pub surface: Rgba
+    pub border: Rgba
+    pub text: Rgba
+    pub muted: Rgba
+    pub accent: Rgba
+    pub selected_bg: Rgba
+    pub selected_text: Rgba
+    pub selected_border: Rgba
+    pub danger: Rgba
+    pub is_light: bool
+    pub fallback: bool
+}
+
+pub const CONTRAST_TEXT_MIN: f32 = 4.5
+pub const CONTRAST_ACCENT_MIN: f32 = 4.5
+pub const CONTRAST_BORDER_MIN: f32 = 1.5
+
+/// Builds a packed `0xRRGGBB` value from channels.
+pub fn Rgba.rgb(r: u8, g: u8, b: u8, a: f32 = 1.0) -> Rgba {
+    Rgba { r, g, b, a }
+}
+
+/// Builds an opaque colour from packed `0xRRGGBB`.
+pub fn Rgba.from_rgb(rgb: u32, a: f32 = 1.0) -> Rgba {
+    Rgba {
+        r: ((rgb >> 16u32) & 0xFFu32).to_u8()
+        g: ((rgb >> 8u32) & 0xFFu32).to_u8()
+        b: (rgb & 0xFFu32).to_u8()
+        a
+    }
+}
+
+/// Packed `0xRRGGBB` ignoring alpha.
+pub fn Rgba.packed(c: Rgba) -> u32 {
+    (c.r.to_u32() << 16u32) | (c.g.to_u32() << 8u32) | c.b.to_u32()
+}
+
+/// UI colour conversion for drawing.
+pub fn Rgba.ui(c: Rgba) -> ui.Color {
+    ui.Color.from_rgb(c.packed(), c.a)
+}
+
+priv fn mix_ch(x: u8, y: u8, k: f32) -> u8 {
+    std.f32.round(x.to_f32() + (y.to_f32() - x.to_f32()) * k).to_u8()
+}
+
+/// Interpolates `a` toward `b` in encoded sRGB at `t`, preserving `a`'s alpha.
+pub fn Rgba.mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let k = std.f32.clamp(t, 0.0, 1.0)
+    Rgba {
+        r: mix_ch(a.r, b.r, k)
+        g: mix_ch(a.g, b.g, k)
+        b: mix_ch(a.b, b.b, k)
+        a: a.a + (b.a - a.a) * k
+    }
+}
+
+/// Composites `fg` over opaque `bg` and returns an opaque colour.
+pub fn Rgba.over(bg: Rgba, fg: Rgba) -> Rgba {
+    let k = std.f32.clamp(fg.a, 0.0, 1.0)
+    Rgba { r: mix_ch(bg.r, fg.r, k), g: mix_ch(bg.g, fg.g, k), b: mix_ch(bg.b, fg.b, k), a: 1.0 }
+}
+
+/// WCAG contrast ratio of `fg` drawn over `bg`; translucent backgrounds are flattened
+/// onto the built-in fallback background first.
+pub fn contrast_on(bg: Rgba, fg: Rgba) -> f32 {
+    let base = Rgba.over(Palette.fallback().bg, bg)
+    let ink = Rgba.over(base, fg)
+    ui.tokens.contrast_ratio(base.packed(), ink.packed())
+}
+
+priv fn lin_ch(v: u8) -> f32 {
+    let s = v.to_f32() / 255.0
+    if s <= 0.04045 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).pow(2.4)
+    }
+}
+
+/// Relative luminance of an opaque colour, used to pick a light/dark fallback.
+pub fn Rgba.luminance(c: Rgba) -> f32 {
+    0.2126 * lin_ch(c.r) + 0.7152 * lin_ch(c.g) + 0.0722 * lin_ch(c.b)
+}
+
+fn fallback_palette(light: bool) -> Palette {
+    if light {
+        Palette {
+            bg: Rgba.from_rgb(0xf4f5fa)
+            surface: Rgba.from_rgb(0xe9ebf3)
+            border: Rgba.from_rgb(0x8b94ab)
+            text: Rgba.from_rgb(0x1b1f2a)
+            muted: Rgba.from_rgb(0x596273)
+            accent: Rgba.from_rgb(0x2b5db3)
+            selected_bg: Rgba.from_rgb(0x2b5db3, 0.10)
+            selected_text: Rgba.from_rgb(0x1b3f80)
+            selected_border: Rgba.from_rgb(0x2b5db3, 0.35)
+            danger: Rgba.from_rgb(0xb3261e)
+            is_light: true
+            fallback: true
+        }
+    } else {
+        Palette {
+            bg: Rgba.from_rgb(0x1a1b26)
+            surface: Rgba.from_rgb(0x24283b)
+            border: Rgba.from_rgb(0x7aa2f7)
+            text: Rgba.from_rgb(0xa9b1d6)
+            muted: Rgba.from_rgb(0x848cb0)
+            accent: Rgba.from_rgb(0x7aa2f7)
+            selected_bg: Rgba.from_rgb(0xa9b1d6, 0.08)
+            selected_text: Rgba.from_rgb(0x7aa2f7)
+            selected_border: Rgba.from_rgb(0x7aa2f7, 0.25)
+            danger: Rgba.from_rgb(0xf7768e)
+            is_light: false
+            fallback: true
+        }
+    }
+}
+
+/// Built-in dark fallback matching the default Omarchy dark menu tokens.
+pub fn Palette.fallback() -> Palette {
+    fallback_palette(false)
+}
+
+/// Built-in fallback for a light or dark theme.
+pub fn Palette.fallback_for(light: bool) -> Palette {
+    fallback_palette(light)
+}
+
+fn hex_nibble(c: u32) -> i32 {
+    if c >= 48u32 && c <= 57u32 { (c - 48u32).to_i32() }
+    else if c >= 97u32 && c <= 102u32 { (c - 97u32 + 10u32).to_i32() }
+    else if c >= 65u32 && c <= 70u32 { (c - 65u32 + 10u32).to_i32() }
+    else { -1i32 }
+}
+
+/// Parses the first `#rrggbb` token (or a bare 6-digit hex string) in `raw`.
+pub fn parse_hex_color(raw: str) -> Option<u32> {
+    let t = raw.trim()
+    if t.is_empty() { return .None }
+    let start: u64 = try { t.find("#")? + 1u64 } catch { NotFound {} => 0u64 }
+    if start + 6u64 > t.len() { return .None }
+    let v: u32 = 0u32
+    for i in 0..6u64 {
+        let n = hex_nibble(t.byte(start + i).to_u32())
+        if n < 0i32 { return .None }
+        v = (v << 4u32) | n.to_u32()
+    }
+    .Some(v)
+}
+
+fn strip_quotes(raw: str) -> str {
+    let t = raw.trim()
+    if t.len() >= 2u64 && t.starts_with("\"") && t.ends_with("\"") {
+        return t[1u64..t.len() - 1u64].clone()
+    }
+    if t.len() >= 2u64 && t.starts_with("'") && t.ends_with("'") {
+        return t[1u64..t.len() - 1u64].clone()
+    }
+    t.clone()
+}
+
+/// Reads one key's raw value from a TOML section (empty section = root keys).
+pub fn toml_value(text: str, section: str, key: str) -> Option<str> {
+    let in_section: bool = section.is_empty()
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        if line.starts_with("[") && line.ends_with("]") {
+            let name = line[1u64..line.len() - 1u64].trim()
+            in_section = name == section
+            continue
+        }
+        if !in_section { continue }
+        let eq = try { line.find("=")? } catch { NotFound {} => continue }
+        if line[0u64..eq].trim() != key { continue }
+        let raw_value = line[eq + 1u64..line.len()].trim()
+        let value = try { raw_value.find(" #")? } catch {
+            NotFound {} => return .Some(strip_quotes(raw_value))
+        }
+        return .Some(strip_quotes(raw_value[0u64..value]))
+    }
+    .None
+}
+
+fn parse_alpha(shell: str, key: str, fallback: f32) -> f32 {
+    let Some(raw) = toml_value(shell, "menu", key) else { return fallback }
+    let v: f64 = try { std.num.parse_f64(raw.trim())? } catch {
+        std.Malformed { .. } => return fallback,
+    }
+    let fv = v.to_f32()
+    if !std.f32.is_finite(fv) || fv < 0.0 || fv > 1.0 { fallback } else { fv }
+}
+
+fn colors_hex(colors: str, key: str, fallback: str) -> str {
+    match toml_value(colors, "", key) {
+        .Some(v) => v,
+        .None => fallback.clone(),
+    }
+}
+
+/// Resolves a raw colour token, including `hyprland.*` placeholders, to packed RGB.
+pub fn resolve_color(colors: str, shell: str, raw: str, fallback_rgb: u32) -> u32 {
+    let t = raw.trim()
+    if t.starts_with("hyprland.") {
+        let suffix = t[9u64..t.len()].trim()
+        if toml_value(shell, "hyprland", suffix) is .Some(v) {
+            if parse_hex_color(v) is .Some(rgb) { return rgb }
+        }
+        let underscored = suffix.replace("-", "_")
+        if toml_value(colors, "", underscored) is .Some(v) {
+            if parse_hex_color(v) is .Some(rgb) { return rgb }
+        }
+        if toml_value(colors, "", suffix) is .Some(v) {
+            if parse_hex_color(v) is .Some(rgb) { return rgb }
+        }
+        for key in ["active_border_color", "accent", "foreground"] {
+            if toml_value(colors, "", key) is .Some(v) {
+                if parse_hex_color(v) is .Some(rgb) { return rgb }
+            }
+        }
+        return fallback_rgb
+    }
+    match parse_hex_color(t) {
+        .Some(rgb) => rgb,
+        .None => fallback_rgb,
+    }
+}
+
+fn menu_color(
+    colors: str,
+    shell: str,
+    menu_key: str,
+    colors_key: str,
+    fallback_hex: str,
+    fallback_rgb: u32,
+    alpha_key: str,
+    fallback_alpha: f32,
+) -> Rgba {
+    let fallback_value: str = fallback_hex.clone()
+    let raw: str = match toml_value(shell, "menu", menu_key) {
+        .Some(v) => v,
+        .None => colors_hex(colors, colors_key, fallback_value),
+    }
+    let rgb = resolve_color(colors, shell, raw, fallback_rgb)
+    let alpha = parse_alpha(shell, alpha_key, fallback_alpha)
+    Rgba.from_rgb(rgb, alpha)
+}
+
+/// Builds a contrast-validated palette from Omarchy `colors.toml` and `shell.toml` text.
+/// Missing tokens use built-in defaults; a palette whose primary text fails AA contrast
+/// falls back to the built-in palette.
+pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
+    if colors.trim().is_empty() && shell.trim().is_empty() {
+        return Palette.fallback()
+    }
+    let bg = menu_color(colors, shell, "background", "background", "#1a1b26", 0x1a1b26u32, "background-alpha", 1.0)
+    let text = menu_color(colors, shell, "text", "foreground", "#a9b1d6", 0xa9b1d6u32, "text-alpha", 1.0)
+    let border = menu_color(colors, shell, "border", "accent", "#7aa2f7", 0x7aa2f7u32, "border-alpha", 1.0)
+    let selected_bg = menu_color(colors, shell, "selected-background", "foreground", "#a9b1d6", 0xa9b1d6u32, "selected-background-alpha", 0.08)
+    let selected_text = menu_color(colors, shell, "selected-text", "accent", "#7aa2f7", 0x7aa2f7u32, "selected-text-alpha", 1.0)
+    let selected_border = menu_color(colors, shell, "selected-border", "accent", "#7aa2f7", 0x7aa2f7u32, "selected-border-alpha", 0.25)
+    let danger_rgb = resolve_color(colors, shell, colors_hex(colors, "red", "#f7768e"), 0xf7768eu32)
+    let danger = Rgba.from_rgb(danger_rgb, 1.0)
+    let blended_surface = Rgba.mix(bg, text, 0.07)
+    let surface = Rgba { r: blended_surface.r, g: blended_surface.g, b: blended_surface.b, a: 1.0 }
+    let light_mode = match toml_value(colors, "", "mode") {
+        .Some(mode) => mode.trim() == "light",
+        .None => Rgba.luminance(bg) > 0.5,
+    }
+    let p = Palette {
+        bg
+        surface
+        border
+        text
+        muted: Rgba.from_rgb(resolve_color(colors, shell, colors_hex(colors, "muted", ""), 0u32), 1.0)
+        accent: Rgba.from_rgb(resolve_color(colors, shell, colors_hex(colors, "accent", "#7aa2f7"), 0x7aa2f7u32), 1.0)
+        selected_bg
+        selected_text
+        selected_border
+        danger
+        is_light: light_mode
+        fallback: false
+    }
+    p.validated()
+}
+
+/// Validates contrast floors, correcting low-contrast secondary inks or falling back
+/// to the built-in palette when the primary surface pair is unreadable.
+pub fn Palette.validated(p: Palette) -> Palette {
+    let base = Rgba.over(Palette.fallback().bg, p.bg)
+    if ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, p.text).packed()) < CONTRAST_TEXT_MIN {
+        return Palette.fallback_for(p.is_light)
+    }
+    let out = p
+    let muted_ok = ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, out.muted).packed()) >= CONTRAST_TEXT_MIN
+        && out.muted.a >= 0.999
+    if !muted_ok {
+        let mixed = Rgba.mix(base, out.text, 0.72)
+        out.muted = if ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, mixed).packed()) >= CONTRAST_TEXT_MIN {
+            mixed
+        } else {
+            out.text
+        }
+    }
+    if ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, out.accent).packed()) < CONTRAST_ACCENT_MIN {
+        out.accent = out.text
+    }
+    if ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, out.danger).packed()) < CONTRAST_TEXT_MIN {
+        out.danger = out.text
+    }
+    let selected_eff = Rgba.over(base, out.selected_bg)
+    if ui.tokens.contrast_ratio(selected_eff.packed(), Rgba.over(selected_eff, out.selected_text).packed()) < CONTRAST_TEXT_MIN {
+        out.selected_text = out.text
+    }
+    if ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, out.border).packed()) < CONTRAST_BORDER_MIN {
+        out.border = out.muted
+    }
+    if ui.tokens.contrast_ratio(selected_eff.packed(), Rgba.over(selected_eff, out.selected_border).packed()) < CONTRAST_BORDER_MIN {
+        out.selected_border = out.accent
+    }
+    out
+}
+
+/// True when every required palette pair meets its contrast floor.
+pub fn Palette.contrast_ok(p: Palette) -> bool {
+    let base = Rgba.over(Palette.fallback().bg, p.bg)
+    let selected_eff = Rgba.over(base, p.selected_bg)
+    ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, p.text).packed()) >= CONTRAST_TEXT_MIN
+        && ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, p.muted).packed()) >= CONTRAST_TEXT_MIN
+        && ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, p.accent).packed()) >= CONTRAST_ACCENT_MIN
+        && ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, p.danger).packed()) >= CONTRAST_TEXT_MIN
+        && ui.tokens.contrast_ratio(selected_eff.packed(), Rgba.over(selected_eff, p.selected_text).packed()) >= CONTRAST_TEXT_MIN
+        && ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, p.border).packed()) >= CONTRAST_BORDER_MIN
+        && ui.tokens.contrast_ratio(selected_eff.packed(), Rgba.over(selected_eff, p.selected_border).packed()) >= CONTRAST_BORDER_MIN
+}
+
+/// Window chrome theme matching the palette polarity.
+pub fn Palette.ui_theme(p: Palette) -> ui.tokens.Theme {
+    if p.is_light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+}
+
+fn read_text_or(path: str, fallback: str) -> str needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => fallback.clone(),
+        std.Malformed { .. } => fallback.clone(),
+    }
+}
+
+/// Loads Omarchy `colors.toml` and `shell.toml` from a theme directory.
+pub fn Palette.load_from_dir(dir: str) -> Palette needs { std.sys.Fs } {
+    let colors = read_text_or(std.path.join(dir, "colors.toml"), "")
+    let shell = read_text_or(std.path.join(dir, "shell.toml"), "")
+    Palette.from_omarchy(colors, shell)
+}
+
+/// Loads the current Omarchy theme under `$XDG_STATE_HOME/omarchy/current/theme`.
+pub fn Palette.load_current() -> Palette needs { std.sys.Env, std.sys.Fs } {
+    match std.sys.state_dir() {
+        .Some(base) => Palette.load_from_dir(std.path.join(base, "omarchy/current/theme")),
+        .None => Palette.fallback(),
+    }
+}

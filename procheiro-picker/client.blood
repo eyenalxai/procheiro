@@ -1,0 +1,186 @@
+/// Shared-transport picker client. Uses `procheiro_core.transport` and `protocol`
+/// framing over one persistent Unix stream socket, matching responses by id and
+/// collecting `Changed` events from subscribed servers. Missing daemons become a
+/// clean disconnected client instead of a crash.
+namespace procheiro_picker
+
+priv enum FrameKind {
+    Response(procheiro_core.Response)
+    Event(procheiro_core.Event)
+}
+
+priv fn decode_any(frame: [u8]) -> Result<FrameKind, procheiro_core.FrameError> {
+    let response_result: Result<procheiro_core.Response, procheiro_core.FrameError> = try {
+        .Ok(procheiro_core.decode_response_frame(frame)?)
+    } catch {
+        e => .Err(e)
+    }
+    match response_result {
+        .Ok(response) => .Ok(FrameKind.Response(move response)),
+        .Err(first) => {
+            let event_result: Result<procheiro_core.Event, procheiro_core.FrameError> = try {
+                .Ok(procheiro_core.decode_event_frame(frame)?)
+            } catch {
+                e => .Err(e)
+            }
+            match event_result {
+                .Ok(event) => .Ok(FrameKind.Event(event)),
+                .Err(_) => .Err(first),
+            }
+        }
+    }
+}
+
+pub struct Client {
+    fd: Option<std.os.Fd>
+    reader: procheiro_core.FrameReader
+    next_id: u64
+    events: Vec<procheiro_core.Event>
+    subscribed: bool
+}
+
+/// Client with no socket; used when the daemon is not running.
+pub fn Client.disconnected() -> Client {
+    Client {
+        fd: .None
+        reader: procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
+        next_id: 1u64
+        events: Vec.new<procheiro_core.Event>()
+        subscribed: false
+    }
+}
+
+/// Connects to the daemon socket, verifying owner peer credentials via the shared transport.
+pub fn Client.open(path: str) -> Result<Client, procheiro_core.TransportError> needs { std.sys.Unix, std.sys.Net } {
+    let fd = try { procheiro_core.connect(path)? } catch { e => return .Err(e) }
+    .Ok(Client {
+        fd: .Some(fd)
+        reader: procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
+        next_id: 1u64
+        events: Vec.new<procheiro_core.Event>()
+        subscribed: false
+    })
+}
+
+pub fn Client.is_connected(c: Client) -> bool {
+    c.fd is .Some(_)
+}
+
+pub fn Client.subscribed(c: Client) -> bool {
+    c.subscribed
+}
+
+fn io_message(e: std.sys.IoError) -> str {
+    procheiro_core.bound_message(std.text.show(e), 128u64)
+}
+
+/// Takes events buffered while waiting for responses.
+pub fn Client.take_events(mut c: Client) -> Vec<procheiro_core.Event> {
+    let out = move c.events
+    c.events = Vec.new<procheiro_core.Event>()
+    out
+}
+
+/// Sends one request and reads frames until its response arrives, collecting any
+/// interleaved events. Returns the server response (which may carry a protocol error).
+pub fn Client.call(mut c: Client, move command: procheiro_core.Command) -> Result<procheiro_core.Response, procheiro_core.TransportError> needs { std.sys.Net } {
+    if c.fd is .None { return .Err(procheiro_core.TransportError.Closed) }
+    let id = c.next_id
+    c.next_id = c.next_id + 1u64
+    let request = procheiro_core.Request.new(id, move command)
+    let send_ok = if c.fd is .Some(fd) {
+        try { procheiro_core.send_request(fd, request)? } catch { e => return .Err(e) }
+        true
+    } else { false }
+    if !send_ok { return .Err(procheiro_core.TransportError.Closed) }
+    loop {
+        let frame: Option<std.bytes.Bytes> = if c.fd is .Some(fd) {
+            let read_res: Result<std.bytes.Bytes, procheiro_core.TransportError> = try {
+                .Ok(c.reader.read_frame(fd)?)
+            } catch {
+                e => .Err(e)
+            }
+            match read_res {
+                .Ok(bytes) => .Some(move bytes),
+                .Err(e) => return .Err(e),
+            }
+        } else {
+            return .Err(procheiro_core.TransportError.Closed)
+        }
+        let bytes = match frame {
+            .Some(v) => v,
+            .None => return .Err(procheiro_core.TransportError.Closed),
+        }
+        match decode_any(bytes.view_of()) {
+            .Ok(kind) => match kind {
+                FrameKind.Response(response) => {
+                    if response.id != id {
+                        return .Err(procheiro_core.TransportError.Protocol { message: "unexpected response id" })
+                    }
+                    return .Ok(response)
+                }
+                FrameKind.Event(event) => {
+                    c.events.push(move event)
+                }
+            }
+            .Err(error) => return .Err(procheiro_core.TransportError.Frame { error }),
+        }
+    }
+}
+
+/// Reads any complete frames already available without blocking. Events are returned
+/// along with events buffered during prior calls; an unexpected response is a protocol error.
+pub fn Client.poll_events(mut c: Client) -> Result<Vec<procheiro_core.Event>, procheiro_core.TransportError> needs { std.sys.Net } {
+    let out = move c.events
+    c.events = Vec.new<procheiro_core.Event>()
+    if c.fd is .None { return .Ok(out) }
+    loop {
+        let has_buffered = procheiro_core.FrameReader.has_buffered_frame(c.reader)
+        let readable: u64 = if c.fd is .Some(fd) {
+            let res: Result<u64, std.sys.IoError> = try { .Ok(std.sys.Net.readable(fd)?) } catch { e => .Err(e) }
+            match res {
+                .Ok(n) => n,
+                .Err(e) => return .Err(procheiro_core.TransportError.Io { message: io_message(e) }),
+            }
+        } else {
+            return .Ok(out)
+        }
+        if !has_buffered && readable == 0u64 { break }
+        let frame: std.bytes.Bytes = if c.fd is .Some(fd) {
+            let read_res: Result<std.bytes.Bytes, procheiro_core.TransportError> = try {
+                .Ok(c.reader.read_frame(fd)?)
+            } catch {
+                e => .Err(e)
+            }
+            match read_res {
+                .Ok(bytes) => move bytes,
+                .Err(e) => return .Err(e),
+            }
+        } else {
+            return .Ok(out)
+        }
+        match decode_any(frame.view_of()) {
+            .Ok(kind) => match kind {
+                FrameKind.Event(event) => out.push(move event),
+                FrameKind.Response(_) => {
+                    return .Err(procheiro_core.TransportError.Protocol { message: "unexpected response frame" })
+                }
+            },
+            .Err(error) => return .Err(procheiro_core.TransportError.Frame { error }),
+        }
+    }
+    .Ok(out)
+}
+
+/// Marks the client subscribed after a successful Subscribe response.
+pub fn Client.mark_subscribed(mut c: Client) {
+    c.subscribed = true
+}
+
+/// Closes the socket if connected.
+pub fn Client.close(move c: Client) needs { std.sys.Net } {
+    match move c.fd {
+        .Some(fd) => std.sys.Net.close_quiet(move fd),
+        .None => (),
+    }
+}

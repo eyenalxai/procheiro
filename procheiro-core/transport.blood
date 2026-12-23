@@ -17,6 +17,12 @@ pub struct FrameReader {
     priv max_frame_bytes: u64,
 }
 
+/// True when the reader already holds a complete newline-terminated frame from an earlier
+/// pipelined read, so callers can drain frames without blocking on the socket.
+pub fn FrameReader.has_buffered_frame(r: FrameReader) -> bool {
+    find_newline(r.buf.view_of()) is .Some(_)
+}
+
 /// Creates a frame reader bounded by `max_frame_bytes`, capped at the protocol hard limit.
 pub fn FrameReader.new(max_frame_bytes: u64) -> FrameReader {
     let limit: u64 = if max_frame_bytes > procheiro_core.MAX_FRAME_BYTES {

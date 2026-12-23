@@ -1,0 +1,123 @@
+/// Preview image decoding and aspect-fit sizing. Decoding runs in the picker's
+/// deferred loop stage, never inside `draw` or key handling.
+namespace procheiro_picker
+
+/// Decoded, aspect-fitted RGBA8 image ready for `Window.upload_image`.
+pub struct DecodedPreview {
+    pub entry_id: u64
+    pub w: u64
+    pub h: u64
+    pub rgba: Vec<u8>
+}
+
+/// Target dimensions for containing a source image in a box, preserving aspect ratio.
+@derive(Copy, Eq, Show)
+pub struct FitSize {
+    pub w: u32
+    pub h: u32
+}
+
+/// Aspect-fits `src_w x src_h` inside `box_w x box_h` (contain), rounding the
+/// non-constrained axis to the nearest pixel and keeping at least 1 px.
+pub fn fit_dimensions(src_w: u32, src_h: u32, box_w: u32, box_h: u32) -> FitSize {
+    if src_w == 0u32 || src_h == 0u32 || box_w == 0u32 || box_h == 0u32 {
+        return FitSize { w: 0u32, h: 0u32 }
+    }
+    let sw = src_w.to_u64()
+    let sh = src_h.to_u64()
+    let bw = box_w.to_u64()
+    let bh = box_h.to_u64()
+    if bw * sh <= bh * sw {
+        let out_h: u64 = std.num.max<u64>(1u64, std.num.min<u64>(bh, (sh * bw + sw / 2u64) / sw))
+        FitSize { w: box_w, h: out_h.to_u32() }
+    } else {
+        let out_w: u64 = std.num.max<u64>(1u64, std.num.min<u64>(bw, (sw * bh + sh / 2u64) / sh))
+        FitSize { w: out_w.to_u32(), h: box_h }
+    }
+}
+
+/// Decodes a base64 PNG/RGBA thumbnail, aspect-fits it into the preview box, and
+/// resamples only when the target differs from the source. Returns `None` on bad
+/// base64, unsupported/malformed images, or pixel-limit failures.
+pub fn decode_image_preview(entry_id: u64, thumbnail_base64: str, box_w: u32, box_h: u32) -> Option<DecodedPreview> {
+    if thumbnail_base64.trim().is_empty() { return .None }
+    let encoded = std.bytes.of_str(thumbnail_base64.trim())
+    let bytes = try {
+        std.enc.base64_decode_vec_with(encoded.view_of(), .Standard, .Lenient)?
+    } catch {
+        std.Malformed { .. } => return .None
+    }
+    if bytes.len() == 0u64 { return .None }
+    let img = try {
+        image.decode(bytes.view_of(), image.Caps.default())?
+    } catch {
+        image.Error.Malformed => return .None,
+        image.Error.Unsupported => return .None,
+        image.Error.PixelLimit { w: _, h: _ } => return .None,
+    }
+    let fit = fit_dimensions(img.w, img.h, box_w, box_h)
+    if fit.w == 0u32 || fit.h == 0u32 { return .None }
+    if img.w == fit.w && img.h == fit.h {
+        return .Some(DecodedPreview {
+            entry_id
+            w: img.w.to_u64()
+            h: img.h.to_u64()
+            rgba: move img.pixels
+        })
+    }
+    let resized = try {
+        image.resize(img, fit.w, fit.h)?
+    } catch {
+        image.Error.Malformed => return .None,
+        image.Error.Unsupported => return .None,
+        image.Error.PixelLimit { w: _, h: _ } => return .None,
+    }
+    .Some(DecodedPreview {
+        entry_id
+        w: resized.w.to_u64()
+        h: resized.h.to_u64()
+        rgba: move resized.pixels
+    })
+}
+
+/// Clips preview text at a UTF-8 boundary for on-screen rendering without changing
+/// the stored entry.
+pub fn clip_preview_text(text: str, limit: u64) -> str {
+    if text.len() <= limit { return text.clone() }
+    let end = std.text.floor_char_boundary(text, limit)
+    let out = text[0u64..end].clone()
+    out.push("…")
+    out
+}
+
+/// Shortens a single line for a list row, appending an ellipsis when clipped.
+pub fn shorten_line(text: str, max_chars: u64) -> str {
+    let one_line: str = ""
+    let prev_space = false
+    let count: u64 = 0u64
+    let truncated = false
+    for c: u32 in text.chars() {
+        if c == '\n' || c == '\r' || c == '\t' {
+            if !prev_space {
+                one_line.push(" ")
+                prev_space = true
+                count = count + 1u64
+            }
+        } else {
+            if c == ' ' {
+                if prev_space { continue }
+                prev_space = true
+            } else {
+                prev_space = false
+            }
+            if count >= max_chars {
+                truncated = true
+                break
+            }
+            std.text.push_scalar(mut one_line, c)
+            count = count + 1u64
+        }
+    }
+    if truncated { one_line.push("…") }
+    one_line
+}

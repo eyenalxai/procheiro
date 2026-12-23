@@ -21,12 +21,26 @@ pub enum FrameError {
     ErrorMessageTooLong { limit: u64 },
 }
 
+/// Case-folding mode for search commands. Mirrors the picker's case-cycle control.
+@derive(std.Json, Copy, std.Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum SearchCaseMode {
+    Smart,
+    Sensitive,
+    Insensitive,
+}
+
 /// A request command.
 @derive(std.Json, std.Eq, std.Show)
 @std.Json(rename_all: "snake_case")
 pub enum Command {
     Status,
-    Search { query: str, limit: u64 = 50 },
+    Search {
+        query: str,
+        limit: u64 = 50,
+        regex: bool = false,
+        case_mode: SearchCaseMode = SearchCaseMode.Smart,
+    },
     Preview { id: u64 },
     Copy { id: u64 },
     Pin { id: u64, pinned: bool },

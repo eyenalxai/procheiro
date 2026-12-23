@@ -1,8 +1,8 @@
-/// Procheiro picker entry point. The layer-shell UI lands in a later work item.
+/// Procheiro picker: layer-shell history UI, theme loading, preview rendering, and IPC client.
 Package {
     name: "procheiro-picker"
     version: "0.1.0"
     src: "."
     entry: "procheiro_picker.main"
-    deps: [Dep { name: "procheiro-core", source: .Path { path: "../procheiro-core" }, caps: [.Clock, .Fs, .Stdio] }]
+    deps: [Dep { name: "procheiro-core", source: .Path { path: "../procheiro-core" } }, Dep { name: "ui", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "c6c40ac9fc8c09987c90d1bf3676a7407b7cc3ef", path: "pkg/ui" }, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "image", source: .Blood }, Dep { name: "ui.tokens", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "c6c40ac9fc8c09987c90d1bf3676a7407b7cc3ef", path: "pkg/ui/tokens" } }]
 }
