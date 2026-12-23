@@ -1,4 +1,4 @@
-/// Daemon-side owner-only Unix socket server, single-daemon lock, and connection framing.
+/// Owner-only Unix socket server, single-daemon lock, and connection framing.
 namespace procheiro_core
 
 /// Server lifecycle and connection failures with bounded messages.
@@ -18,8 +18,8 @@ pub enum ServerError {
 /// Defaults and bounds for starting a server.
 @derive(std.Eq, std.Show, Copy)
 pub struct ServerOptions {
-    pub backlog: i32 = 16i32,
-    pub max_frame_bytes: u64 = procheiro_core.MAX_FRAME_BYTES,
+    pub backlog: i32 = 16i32
+    pub max_frame_bytes: u64 = procheiro_core.MAX_FRAME_BYTES
 }
 
 /// Outcome of processing one frame from a connection.
@@ -28,24 +28,6 @@ pub enum ServeOutcome {
     Closed,
     Replied { id: u64, subscribed: bool },
     Rejected,
-}
-
-priv fn server_io_message(e: std.sys.IoError) -> str {
-    procheiro_core.bound_message(std.text.show(e), procheiro_core.MAX_ERROR_MESSAGE_BYTES)
-}
-
-/// Maps an unencodable frame to an absent optional result for best-effort send paths.
-priv fn frame_failure_none(error: procheiro_core.FrameError) -> Option<str> {
-    match error {
-        .Empty => .None,
-        .MissingNewline => .None,
-        .EmbeddedNewline => .None,
-        .TooLarge { .. } => .None,
-        .MalformedJson => .None,
-        .UnsupportedVersion { .. } => .None,
-        .InvalidResponse => .None,
-        .ErrorMessageTooLong { .. } => .None,
-    }
 }
 
 priv fn remove_quiet(path: str) -> bool needs { std.sys.Fs } {
@@ -76,7 +58,7 @@ priv fn ensure_runtime_dir(path: str) needs { std.sys.Fs, procheiro_core.FilePer
         error => if error.kind is std.sys.IoKind.NotFound {
             .None
         } else {
-            fail ServerError.Io { message: server_io_message(error) }
+            fail ServerError.Io { message: io_message(error) }
         },
     };
     match existing {
@@ -91,14 +73,14 @@ priv fn ensure_runtime_dir(path: str) needs { std.sys.Fs, procheiro_core.FilePer
                 error => if error.kind is std.sys.IoKind.Exists {
                     false
                 } else {
-                    fail ServerError.Io { message: server_io_message(error) }
+                    fail ServerError.Io { message: io_message(error) }
                 },
             };
             if !created {
                 let stat: std.sys.Stat = try {
                     std.sys.Fs.lstat(path)?
                 } catch {
-                    error => fail ServerError.Io { message: server_io_message(error) },
+                    error => fail ServerError.Io { message: io_message(error) },
                 };
                 if !(stat.kind is std.sys.FileKind.Dir) {
                     fail ServerError.RuntimeDirUnsafe
@@ -110,7 +92,7 @@ priv fn ensure_runtime_dir(path: str) needs { std.sys.Fs, procheiro_core.FilePer
     let checked: std.sys.Stat = try {
         std.sys.Fs.lstat(path)?
     } catch {
-        error => fail ServerError.Io { message: server_io_message(error) },
+        error => fail ServerError.Io { message: io_message(error) },
     };
     if !(checked.kind is std.sys.FileKind.Dir) || (checked.mode & 0o777u16) != 0o700u16 {
         fail ServerError.RuntimeDirUnsafe
@@ -121,7 +103,7 @@ priv fn acquire_lock(lock_path: str) -> std.os.Fd needs { std.sys.Fs } fails { S
     let fd: std.os.Fd = try {
         std.sys.Fs.open(lock_path, std.sys.OpenHow.ReadWriteCreateNoFollow)?
     } catch {
-        error => fail ServerError.Io { message: server_io_message(error) },
+        error => fail ServerError.Io { message: io_message(error) },
     };
     let setup_error: Option<std.sys.IoError> = try {
         let stat: std.sys.Stat = std.sys.Fs.stat_fd(fd)?
@@ -139,7 +121,7 @@ priv fn acquire_lock(lock_path: str) -> std.os.Fd needs { std.sys.Fs } fails { S
         if error.kind is std.sys.IoKind.WouldBlock {
             fail ServerError.Locked
         }
-        fail ServerError.Io { message: server_io_message(error) }
+        fail ServerError.Io { message: io_message(error) }
     }
     fd
 }
@@ -151,7 +133,7 @@ priv fn remove_stale_socket(socket_path: str) needs { std.sys.Fs, std.sys.Unix }
         error => if error.kind is std.sys.IoKind.NotFound {
             .None
         } else {
-            fail ServerError.Io { message: server_io_message(error) }
+            fail ServerError.Io { message: io_message(error) }
         },
     };
     let .Some(stat) = existing else {
@@ -180,14 +162,14 @@ priv fn remove_stale_socket(socket_path: str) needs { std.sys.Fs, std.sys.Unix }
                 false
             };
             if !stale {
-                fail ServerError.Io { message: server_io_message(error) }
+                fail ServerError.Io { message: io_message(error) }
             }
         },
     }
     try {
         std.sys.Fs.remove(socket_path)?
     } catch {
-        error => fail ServerError.Io { message: server_io_message(error) },
+        error => fail ServerError.Io { message: io_message(error) },
     };
 }
 
@@ -195,7 +177,7 @@ priv fn bind_socket(socket_path: str, backlog: i32) -> std.os.Fd needs { std.sys
     let listener: std.os.Fd = try {
         std.sys.Unix.listen(socket_path, backlog)?
     } catch {
-        error => fail ServerError.Io { message: server_io_message(error) },
+        error => fail ServerError.Io { message: io_message(error) },
     };
     errdefer {
         std.sys.Fs.close_quiet(move listener)
@@ -205,7 +187,7 @@ priv fn bind_socket(socket_path: str, backlog: i32) -> std.os.Fd needs { std.sys
     let stat: std.sys.Stat = try {
         std.sys.Fs.lstat(socket_path)?
     } catch {
-        error => fail ServerError.Io { message: server_io_message(error) },
+        error => fail ServerError.Io { message: io_message(error) },
     };
     if !is_socket_mode(stat.mode) || (stat.mode & 0o777u16) != 0o600u16 {
         fail ServerError.SocketPathUnsafe
@@ -219,7 +201,7 @@ pub fn peer_uid(fd: std.os.Fd) -> u32 needs { std.sys.Unix } fails { ServerError
         let peer = std.sys.Unix.peer(fd)?
         peer.uid()
     } catch {
-        _ => fail ServerError.PeerUnverified,
+        std.sys.IoError { .. } => fail ServerError.PeerUnverified,
     }
 }
 
@@ -315,7 +297,7 @@ pub fn Server.accept(server: Server) -> Connection needs { std.sys.Unix, std.sys
     let fd: std.os.Fd = try {
         std.sys.Unix.accept(server.listener)?
     } catch {
-        error => fail ServerError.Io { message: server_io_message(error) },
+        error => fail ServerError.Io { message: io_message(error) },
     };
     let actual_uid: u32 = try {
         procheiro_core.verify_peer(fd, server.expected_uid)?
@@ -355,42 +337,21 @@ pub fn Connection.subscribed(conn: Connection) -> bool {
     conn.subscribed
 }
 
-pub fn Connection.close(move conn: Connection) needs { std.sys.Net } {
+/// Unsubscribes the connection and closes its descriptor. Every close path goes through here so a
+/// closed descriptor never remains in a subscriber list or receives later events.
+pub fn Connection.close(move conn: Connection, mut subscribers: Subscribers) needs { std.sys.Net } {
     let Connection { fd, reader, max_frame_bytes, subscribed, peer_uid } = conn
     let _ = reader
     let _ = max_frame_bytes
     let _ = subscribed
     let _ = peer_uid
+    subscribers.unsubscribe(std.os.Fd.borrow(fd))
     std.sys.Net.close_quiet(move fd)
-}
-
-priv fn frame_error_response(id: u64, error: procheiro_core.FrameError) -> procheiro_core.Response {
-    match error {
-        .TooLarge { .. } => procheiro_core.Response.err(
-            id,
-            procheiro_core.ErrorObject.new(procheiro_core.ErrorCode.TooLarge, "request frame exceeds the configured limit"),
-        ),
-        .UnsupportedVersion { expected, found } => procheiro_core.Response.err(
-            id,
-            procheiro_core.ErrorObject.new(
-                procheiro_core.ErrorCode.UnsupportedVersion,
-                "unsupported protocol version: expected ${expected}, found ${found}",
-            ),
-        ),
-        _ => procheiro_core.Response.err(
-            id,
-            procheiro_core.ErrorObject.new(procheiro_core.ErrorCode.MalformedFrame, "request frame is malformed"),
-        ),
-    }
 }
 
 priv fn send_response(fd: std.os.Fd, response: procheiro_core.Response) -> bool needs { std.sys.Net } {
     let response_id: u64 = response.id
-    let encoded: Option<str> = try {
-        .Some(procheiro_core.encode_response_frame(response)?)
-    } catch {
-        error => procheiro_core.frame_failure_none(error),
-    };
+    let encoded: Option<str> = encode_response_for_send(response)
     let frame: str = match encoded {
         .Some(line) => line,
         .None => {
@@ -398,11 +359,7 @@ priv fn send_response(fd: std.os.Fd, response: procheiro_core.Response) -> bool 
                 response_id,
                 procheiro_core.ErrorObject.new(procheiro_core.ErrorCode.TooLarge, "response frame exceeds the configured limit"),
             )
-            let fallback_encoded: Option<str> = try {
-                .Some(procheiro_core.encode_response_frame(fallback)?)
-            } catch {
-                error => procheiro_core.frame_failure_none(error),
-            };
+            let fallback_encoded: Option<str> = encode_response_for_send(fallback)
             match fallback_encoded {
                 .Some(line) => line,
                 .None => return false,
@@ -410,36 +367,23 @@ priv fn send_response(fd: std.os.Fd, response: procheiro_core.Response) -> bool 
         },
     };
     let bytes: Vec<u8> = std.bytes.of_str(frame)
-    try {
-        std.sys.Net.send(fd, bytes.view_of())?
-        true
-    } catch {
-        std.sys.IoError { .. } => false,
-    }
+    send_bytes_raw(std.os.Fd.borrow(fd).raw_fd(), bytes.view_of())
 }
 
 /// Sends one event frame on this connection, answering whether it was written.
 pub fn Connection.send_event(conn: Connection, event: procheiro_core.Event) -> bool needs { std.sys.Net } {
-    let encoded: Option<str> = try {
-        .Some(procheiro_core.encode_event_frame(event)?)
-    } catch {
-        error => procheiro_core.frame_failure_none(error),
-    };
+    let encoded: Option<str> = encode_event_for_send(event)
     let .Some(frame) = encoded else {
         return false
     };
     let bytes: Vec<u8> = std.bytes.of_str(frame)
-    try {
-        std.sys.Net.send(conn.fd, bytes.view_of())?
-        true
-    } catch {
-        std.sys.IoError { .. } => false,
-    }
+    send_bytes_raw(Connection.fd(conn).raw_fd(), bytes.view_of())
 }
 
 /// Reads and routes one request frame, writing its response. Protocol errors get a bounded error
-/// response and `Rejected`, after which the caller closes the connection.
-pub fn Connection.process_request(mut conn: Connection, router: Router, mut subscribers: Subscribers) -> ServeOutcome needs { std.sys.Net } {
+/// response and `Rejected`, after which the caller closes the connection. Handler dispatch uses
+/// the ambient [[Router]] service.
+pub fn Connection.process_request(mut conn: Connection, mut subscribers: Subscribers) -> ServeOutcome needs { std.sys.Net, Router } {
     let read_result: std.Result<std.bytes.Bytes, procheiro_core.TransportError> = try {
         .Ok(procheiro_core.FrameReader.read_frame(mut conn.reader, conn.fd)?)
     } catch {
@@ -456,7 +400,9 @@ pub fn Connection.process_request(mut conn: Connection, router: Router, mut subs
                 }
                 return ServeOutcome.Rejected
             },
-            _ => return ServeOutcome.Closed,
+            procheiro_core.TransportError.Connect { .. }
+            | procheiro_core.TransportError.Io { .. }
+            | procheiro_core.TransportError.Protocol { .. } => return ServeOutcome.Closed,
         },
     };
     let decoded: std.Result<procheiro_core.Request, procheiro_core.FrameError> = try {
@@ -475,26 +421,18 @@ pub fn Connection.process_request(mut conn: Connection, router: Router, mut subs
         },
     };
     let request_id: u64 = request.id
-    if request.version != procheiro_core.PROTOCOL_VERSION {
-        let response = procheiro_core.Response.err(
-            request_id,
-            procheiro_core.ErrorObject.new(
-                procheiro_core.ErrorCode.UnsupportedVersion,
-                "unsupported protocol version: expected ${procheiro_core.PROTOCOL_VERSION}, found ${request.version}",
-            ),
-        )
-        if !send_response(conn.fd, response) {
-            return ServeOutcome.Closed
-        }
-        return ServeOutcome.Rejected
-    }
-    let outcome: RouteOutcome = procheiro_core.Router.route(router, request)
+    let outcome: RouteOutcome = route_request(move request)
     if !send_response(conn.fd, outcome.response) {
         return ServeOutcome.Closed
     }
-    if outcome.subscribe {
-        subscribers.subscribe(procheiro_core.Connection.fd(conn))
-        conn.subscribed = true
+    match outcome.disposition {
+        RouteDisposition.Close => return ServeOutcome.Rejected,
+        RouteDisposition.KeepOpen => {
+            if outcome.subscribe {
+                conn.subscribed = true
+                subscribers.subscribe(Connection.fd(conn))
+            }
+            ServeOutcome.Replied { id: request_id, subscribed: outcome.subscribe }
+        },
     }
-    ServeOutcome.Replied { id: request_id, subscribed: outcome.subscribe }
 }

@@ -12,7 +12,8 @@ priv extern service PosixChmod {
     fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod";
 }
 
-/// Sets exact permission bits on a filesystem path.
+/// Sets exact permission bits on a filesystem path. Root entries wire [[FilePermissions.Live]]
+/// alongside `std.mem.Arena`.
 pub service FilePermissions {
     fn set_mode(path: str, mode: u32) -> () fails { PermissionError };
 }
@@ -23,12 +24,12 @@ pub layer FilePermissions.Live: FilePermissions needs { std.mem.Arena, PosixChmo
         let c_path: std.ffi.CStr = try {
             std.ffi.CStr.from_str(path)?
         } catch {
-            _ => fail PermissionError.InvalidPath,
+            std.Malformed { .. } => fail PermissionError.InvalidPath,
         };
         try {
             let _ = PosixChmod.chmod(c_path, mode)?
         } catch {
-            _ => fail PermissionError.Failed,
+            std.os.Errno { .. } => fail PermissionError.Failed,
         }
     }
 }

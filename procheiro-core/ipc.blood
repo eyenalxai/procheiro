@@ -1,0 +1,92 @@
+/// Daemon-side IPC: owner-only Unix socket lifecycle, request router service, and subscriber events.
+///
+/// # Daemon integration
+/// Implement [[procheiro_core.Router]] as a layer that holds the daemon's state and declares its
+/// ambient capabilities:
+/// `layer DaemonRouter: Router needs { Store, Search, Wayland } { fn status(request_id: u64) -> Option<Response> { ... } }`.
+/// Override only the command operations the daemon handles; omitted operations return `.None` and
+/// the transport answers `unsupported`. `Subscribe` and routing envelopes are handled by
+/// [[procheiro_core.route_request]].
+///
+/// In the root entry, wire the router and permission layer alongside host services:
+/// `provide { std.sys.Host, std.mem.Arena, procheiro_core.FilePermissions.Live, DaemonRouter }`.
+/// Drive a connection with `Connection.process_request(mut subscribers)` (it needs the ambient
+/// `Router`), close it with `Connection.close(move connection, mut subscribers)` so its
+/// subscription is removed before the descriptor closes, and publish changes with
+/// `Subscribers.broadcast(event)`.
+namespace procheiro_core
+
+priv fn version_error_message(expected: u32, found: u32) -> str {
+    "unsupported protocol version: expected $expected, found $found"
+}
+
+priv fn version_error_response(id: u64, expected: u32, found: u32) -> procheiro_core.Response {
+    procheiro_core.Response.err(
+        id,
+        procheiro_core.ErrorObject.new(
+            procheiro_core.ErrorCode.UnsupportedVersion,
+            version_error_message(expected, found),
+        ),
+    )
+}
+
+priv fn frame_error_response(id: u64, error: procheiro_core.FrameError) -> procheiro_core.Response {
+    match error {
+        .TooLarge { .. } => procheiro_core.Response.err(
+            id,
+            procheiro_core.ErrorObject.new(procheiro_core.ErrorCode.TooLarge, "request frame exceeds the configured limit"),
+        ),
+        .UnsupportedVersion { expected, found } => version_error_response(id, expected, found),
+        .Empty
+        | .MissingNewline
+        | .EmbeddedNewline
+        | .MalformedJson
+        | .InvalidResponse
+        | .ErrorMessageTooLong { .. } => procheiro_core.Response.err(
+            id,
+            procheiro_core.ErrorObject.new(procheiro_core.ErrorCode.MalformedFrame, "request frame is malformed"),
+        ),
+    }
+}
+
+priv fn encode_response_for_send(response: procheiro_core.Response) -> Option<str> {
+    try {
+        .Some(procheiro_core.encode_response_frame(response)?)
+    } catch {
+        procheiro_core.FrameError.Empty
+        | procheiro_core.FrameError.MissingNewline
+        | procheiro_core.FrameError.EmbeddedNewline
+        | procheiro_core.FrameError.MalformedJson
+        | procheiro_core.FrameError.InvalidResponse
+        | procheiro_core.FrameError.TooLarge { .. }
+        | procheiro_core.FrameError.UnsupportedVersion { .. }
+        | procheiro_core.FrameError.ErrorMessageTooLong { .. } => .None,
+    }
+}
+
+priv fn encode_event_for_send(event: procheiro_core.Event) -> Option<str> {
+    try {
+        .Some(procheiro_core.encode_event_frame(event)?)
+    } catch {
+        procheiro_core.FrameError.Empty
+        | procheiro_core.FrameError.MissingNewline
+        | procheiro_core.FrameError.EmbeddedNewline
+        | procheiro_core.FrameError.MalformedJson
+        | procheiro_core.FrameError.InvalidResponse
+        | procheiro_core.FrameError.TooLarge { .. }
+        | procheiro_core.FrameError.UnsupportedVersion { .. }
+        | procheiro_core.FrameError.ErrorMessageTooLong { .. } => .None,
+    }
+}
+
+priv fn send_bytes_raw(raw_fd: i32, bytes: [u8]) -> bool needs { std.sys.Net } {
+    let owned: std.os.Fd = std.os.from_raw(raw_fd)
+    let sent: bool = try {
+        let _ = std.sys.Net.send(owned, bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    let _ = std.os.into_raw(move owned)
+    sent
+}

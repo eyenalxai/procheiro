@@ -1,0 +1,175 @@
+/// Request routing and subscriber event delivery for the daemon IPC server.
+namespace procheiro_core
+
+/// Whether the connection remains open after a routed reply.
+@derive(Copy, std.Eq, std.Show)
+pub enum RouteDisposition {
+    KeepOpen,
+    Close,
+}
+
+/// Result of routing one request.
+@derive(std.Eq, std.Show)
+pub struct RouteOutcome {
+    pub response: procheiro_core.Response,
+    pub subscribe: bool,
+    pub disposition: RouteDisposition,
+}
+
+/// Daemon command router. Implement as a layer with the daemon's state and `needs`; override only
+/// the operations the daemon handles. An omitted operation answers `.None`, which the transport
+/// maps to an `unsupported` error response. `Subscribe` is built into [[route_request]].
+pub service Router default Router.Unhandled {
+    fn status(request_id: u64) -> Option<procheiro_core.Response> { .None }
+    fn search(request_id: u64, query: str, limit: u64) -> Option<procheiro_core.Response> { .None }
+    fn preview(request_id: u64, entry_id: u64) -> Option<procheiro_core.Response> { .None }
+    fn copy(request_id: u64, entry_id: u64) -> Option<procheiro_core.Response> { .None }
+    fn pin(request_id: u64, entry_id: u64, pinned: bool) -> Option<procheiro_core.Response> { .None }
+    fn delete(request_id: u64, entry_id: u64) -> Option<procheiro_core.Response> { .None }
+    fn pause(request_id: u64) -> Option<procheiro_core.Response> { .None }
+    fn resume(request_id: u64) -> Option<procheiro_core.Response> { .None }
+    fn clear(request_id: u64) -> Option<procheiro_core.Response> { .None }
+    fn doctor(request_id: u64) -> Option<procheiro_core.Response> { .None }
+}
+
+/// Default router where every command is unhandled.
+pub layer Router.Unhandled: Router {}
+
+priv fn bounded_response(move response: procheiro_core.Response, id: u64) -> procheiro_core.Response {
+    if response.error is .Some(error) {
+        if error.message.len() > procheiro_core.MAX_ERROR_MESSAGE_BYTES {
+            return procheiro_core.Response.err(
+                id,
+                procheiro_core.ErrorObject.new(error.code, error.message),
+            )
+        }
+    }
+    response
+}
+
+priv fn unhandled_response(id: u64) -> procheiro_core.Response {
+    procheiro_core.Response.err(
+        id,
+        procheiro_core.ErrorObject.new(procheiro_core.ErrorCode.Unsupported, "command is not handled"),
+    )
+}
+
+priv fn route_reply(move reply: Option<procheiro_core.Response>, id: u64) -> RouteOutcome {
+    let response: procheiro_core.Response = match move reply {
+        .Some(value) => value,
+        .None => unhandled_response(id),
+    }
+    RouteOutcome {
+        response: bounded_response(move response, id),
+        subscribe: false,
+        disposition: RouteDisposition.KeepOpen,
+    }
+}
+
+/// Routes a validated request envelope to the ambient [[Router]] service. `Subscribe` is built in.
+pub fn route_request(move request: procheiro_core.Request) -> RouteOutcome needs { Router } {
+    let id: u64 = request.id
+    if request.version != procheiro_core.PROTOCOL_VERSION {
+        return RouteOutcome {
+            response: version_error_response(id, procheiro_core.PROTOCOL_VERSION, request.version),
+            subscribe: false,
+            disposition: RouteDisposition.Close,
+        }
+    }
+    match move request.command {
+        .Status => route_reply(Router.status(id), id),
+        .Search { query, limit } => route_reply(Router.search(id, query, limit), id),
+        .Preview { id: entry_id } => route_reply(Router.preview(id, entry_id), id),
+        .Copy { id: entry_id } => route_reply(Router.copy(id, entry_id), id),
+        .Pin { id: entry_id, pinned } => route_reply(Router.pin(id, entry_id, pinned), id),
+        .Delete { id: entry_id } => route_reply(Router.delete(id, entry_id), id),
+        .Pause => route_reply(Router.pause(id), id),
+        .Resume => route_reply(Router.resume(id), id),
+        .Clear => route_reply(Router.clear(id), id),
+        .Doctor => route_reply(Router.doctor(id), id),
+        .Subscribe => RouteOutcome {
+            response: procheiro_core.Response.ok(
+                id,
+                procheiro_core.ResultBody.Subscribe(procheiro_core.SubscribeResult { subscribed: true }),
+            ),
+            subscribe: true,
+            disposition: RouteDisposition.KeepOpen,
+        },
+    }
+}
+
+/// Outcome of one event broadcast.
+@derive(Copy, std.Eq, std.Show)
+pub struct BroadcastReport {
+    pub delivered: u64,
+    pub dropped: u64,
+}
+
+/// Stored socket identity for a subscriber. The owning Connection keeps the descriptor alive and
+/// [[Connection.close]] removes this entry before closing; the raw id is copied because a stored
+/// BorrowedFd cannot outlive the borrow of its Connection.
+@derive(Copy, std.Eq)
+priv struct SubscriberSocket {
+    priv raw: i32,
+}
+
+/// Tracked subscriber sockets. Subscribers reference connection descriptors; closing a
+/// [[Connection]] through [[Connection.close]] removes its subscription before the descriptor
+/// closes. Failing writes drop the subscriber.
+pub struct Subscribers {
+    priv fds: Vec<SubscriberSocket>,
+}
+
+pub fn Subscribers.new() -> Subscribers {
+    Subscribers { fds: Vec.new<SubscriberSocket>() }
+}
+
+priv fn subscriber_index(s: Subscribers, raw: i32) -> Option<u64> {
+    s.fds.find_index { value => value.raw == raw }
+}
+
+pub fn Subscribers.subscribe(mut s: Subscribers, fd: std.os.BorrowedFd) -> () {
+    let raw: i32 = fd.raw_fd()
+    if subscriber_index(s, raw) is .None {
+        s.fds.push(SubscriberSocket { raw })
+    }
+}
+
+pub fn Subscribers.unsubscribe(mut s: Subscribers, fd: std.os.BorrowedFd) -> () {
+    let raw: i32 = fd.raw_fd()
+    let index: Option<u64> = subscriber_index(s, raw)
+    if index is .Some(i) {
+        let _ = s.fds.try_remove(i)
+    }
+}
+
+pub fn Subscribers.contains(s: Subscribers, fd: std.os.BorrowedFd) -> bool {
+    subscriber_index(s, fd.raw_fd()) is .Some(_)
+}
+
+pub fn Subscribers.len(s: Subscribers) -> u64 {
+    s.fds.len()
+}
+
+/// Sends one event frame to every subscriber, dropping descriptors that fail to accept it.
+pub fn Subscribers.broadcast(mut s: Subscribers, event: procheiro_core.Event) -> BroadcastReport needs { std.sys.Net } {
+    let encoded: Option<str> = encode_event_for_send(event)
+    let .Some(line) = encoded else {
+        return BroadcastReport { delivered: 0u64, dropped: 0u64 }
+    };
+    let bytes: Vec<u8> = std.bytes.of_str(line)
+    let delivered: u64 = 0u64
+    let dropped: u64 = 0u64
+    let index: u64 = 0u64
+    while index < s.fds.len() {
+        let subscriber: SubscriberSocket = s.fds[index]
+        if send_bytes_raw(subscriber.raw, bytes.view_of()) {
+            delivered += 1u64
+            index += 1u64
+        } else {
+            let _ = s.fds.try_remove(index)
+            dropped += 1u64
+        }
+    }
+    BroadcastReport { delivered, dropped }
+}
