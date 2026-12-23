@@ -12,8 +12,19 @@ pub struct Rgba {
     pub a: f32 = 1.0
 }
 
+@derive(Copy, Eq, Show)
+pub enum PalettePolarity {
+    Dark,
+    Light,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ThemeOrigin {
+    Omarchy,
+    Fallback,
+}
+
 /// Picker colour palette derived from Omarchy tokens or the built-in fallback.
-@derive(Copy)
 pub struct Palette {
     pub bg: Rgba
     pub surface: Rgba
@@ -25,21 +36,31 @@ pub struct Palette {
     pub selected_text: Rgba
     pub selected_border: Rgba
     pub danger: Rgba
-    pub is_light: bool
-    pub fallback: bool
+    pub polarity: PalettePolarity
+    pub origin: ThemeOrigin
 }
 
-pub const CONTRAST_TEXT_MIN: f32 = 4.5
-pub const CONTRAST_ACCENT_MIN: f32 = 4.5
-pub const CONTRAST_BORDER_MIN: f32 = 1.5
+priv const CONTRAST_TEXT_MIN: f32 = 4.5
+priv const CONTRAST_ACCENT_MIN: f32 = 4.5
+priv const CONTRAST_BORDER_MIN: f32 = 1.5
 
-/// Builds a packed `0xRRGGBB` value from channels.
-pub fn Rgba.rgb(r: u8, g: u8, b: u8, a: f32 = 1.0) -> Rgba {
-    Rgba { r, g, b, a }
-}
+priv const BG_HEX: str = "#1a1b26"
+priv const TEXT_HEX: str = "#a9b1d6"
+priv const ACCENT_HEX: str = "#7aa2f7"
+priv const BORDER_HEX: str = "#7aa2f7"
+priv const SELECTED_BG_HEX: str = "#a9b1d6"
+priv const SELECTED_TEXT_HEX: str = "#7aa2f7"
+priv const SELECTED_BORDER_HEX: str = "#7aa2f7"
+priv const DANGER_HEX: str = "#f7768e"
+priv const BG_RGB: u32 = 0x1a1b26u32
+priv const TEXT_RGB: u32 = 0xa9b1d6u32
+priv const ACCENT_RGB: u32 = 0x7aa2f7u32
+priv const DANGER_RGB: u32 = 0xf7768eu32
+priv const SELECTED_BG_ALPHA: f32 = 0.08
+priv const SELECTED_BORDER_ALPHA: f32 = 0.25
 
 /// Builds an opaque colour from packed `0xRRGGBB`.
-pub fn Rgba.from_rgb(rgb: u32, a: f32 = 1.0) -> Rgba {
+priv fn Rgba.from_rgb(rgb: u32, a: f32 = 1.0) -> Rgba {
     Rgba {
         r: ((rgb >> 16u32) & 0xFFu32).to_u8()
         g: ((rgb >> 8u32) & 0xFFu32).to_u8()
@@ -63,7 +84,7 @@ priv fn mix_ch(x: u8, y: u8, k: f32) -> u8 {
 }
 
 /// Interpolates `a` toward `b` in encoded sRGB at `t`, preserving `a`'s alpha.
-pub fn Rgba.mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
+priv fn Rgba.mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
     let k = std.f32.clamp(t, 0.0, 1.0)
     Rgba {
         r: mix_ch(a.r, b.r, k)
@@ -74,17 +95,9 @@ pub fn Rgba.mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
 }
 
 /// Composites `fg` over opaque `bg` and returns an opaque colour.
-pub fn Rgba.over(bg: Rgba, fg: Rgba) -> Rgba {
+priv fn Rgba.over(bg: Rgba, fg: Rgba) -> Rgba {
     let k = std.f32.clamp(fg.a, 0.0, 1.0)
     Rgba { r: mix_ch(bg.r, fg.r, k), g: mix_ch(bg.g, fg.g, k), b: mix_ch(bg.b, fg.b, k), a: 1.0 }
-}
-
-/// WCAG contrast ratio of `fg` drawn over `bg`; translucent backgrounds are flattened
-/// onto the built-in fallback background first.
-pub fn contrast_on(bg: Rgba, fg: Rgba) -> f32 {
-    let base = Rgba.over(Palette.fallback().bg, bg)
-    let ink = Rgba.over(base, fg)
-    ui.tokens.contrast_ratio(base.packed(), ink.packed())
 }
 
 priv fn lin_ch(v: u8) -> f32 {
@@ -97,13 +110,13 @@ priv fn lin_ch(v: u8) -> f32 {
 }
 
 /// Relative luminance of an opaque colour, used to pick a light/dark fallback.
-pub fn Rgba.luminance(c: Rgba) -> f32 {
+priv fn Rgba.luminance(c: Rgba) -> f32 {
     0.2126 * lin_ch(c.r) + 0.7152 * lin_ch(c.g) + 0.0722 * lin_ch(c.b)
 }
 
-fn fallback_palette(light: bool) -> Palette {
-    if light {
-        Palette {
+priv fn fallback_palette(polarity: PalettePolarity) -> Palette {
+    match polarity {
+        .Light => Palette {
             bg: Rgba.from_rgb(0xf4f5fa)
             surface: Rgba.from_rgb(0xe9ebf3)
             border: Rgba.from_rgb(0x8b94ab)
@@ -114,46 +127,42 @@ fn fallback_palette(light: bool) -> Palette {
             selected_text: Rgba.from_rgb(0x1b3f80)
             selected_border: Rgba.from_rgb(0x2b5db3, 0.35)
             danger: Rgba.from_rgb(0xb3261e)
-            is_light: true
-            fallback: true
+            polarity: .Light
+            origin: .Fallback
         }
-    } else {
-        Palette {
-            bg: Rgba.from_rgb(0x1a1b26)
+        .Dark => Palette {
+            bg: Rgba.from_rgb(BG_RGB)
             surface: Rgba.from_rgb(0x24283b)
-            border: Rgba.from_rgb(0x7aa2f7)
-            text: Rgba.from_rgb(0xa9b1d6)
+            border: Rgba.from_rgb(ACCENT_RGB)
+            text: Rgba.from_rgb(TEXT_RGB)
             muted: Rgba.from_rgb(0x848cb0)
-            accent: Rgba.from_rgb(0x7aa2f7)
-            selected_bg: Rgba.from_rgb(0xa9b1d6, 0.08)
-            selected_text: Rgba.from_rgb(0x7aa2f7)
-            selected_border: Rgba.from_rgb(0x7aa2f7, 0.25)
-            danger: Rgba.from_rgb(0xf7768e)
-            is_light: false
-            fallback: true
+            accent: Rgba.from_rgb(ACCENT_RGB)
+            selected_bg: Rgba.from_rgb(0xa9b1d6u32, SELECTED_BG_ALPHA)
+            selected_text: Rgba.from_rgb(ACCENT_RGB)
+            selected_border: Rgba.from_rgb(ACCENT_RGB, SELECTED_BORDER_ALPHA)
+            danger: Rgba.from_rgb(DANGER_RGB)
+            polarity: .Dark
+            origin: .Fallback
         }
     }
 }
 
-/// Built-in dark fallback matching the default Omarchy dark menu tokens.
 pub fn Palette.fallback() -> Palette {
-    fallback_palette(false)
+    fallback_palette(.Dark)
 }
 
-/// Built-in fallback for a light or dark theme.
-pub fn Palette.fallback_for(light: bool) -> Palette {
-    fallback_palette(light)
+pub fn Palette.fallback_for(polarity: PalettePolarity) -> Palette {
+    fallback_palette(polarity)
 }
 
-fn hex_nibble(c: u32) -> i32 {
+priv fn hex_nibble(c: u32) -> i32 {
     if c >= 48u32 && c <= 57u32 { (c - 48u32).to_i32() }
     else if c >= 97u32 && c <= 102u32 { (c - 97u32 + 10u32).to_i32() }
     else if c >= 65u32 && c <= 70u32 { (c - 65u32 + 10u32).to_i32() }
     else { -1i32 }
 }
 
-/// Parses the first `#rrggbb` token (or a bare 6-digit hex string) in `raw`.
-pub fn parse_hex_color(raw: str) -> Option<u32> {
+priv fn parse_hex_color(raw: str) -> Option<u32> {
     let t = raw.trim()
     if t.is_empty() { return .None }
     let start: u64 = try { t.find("#")? + 1u64 } catch { NotFound {} => 0u64 }
@@ -167,7 +176,7 @@ pub fn parse_hex_color(raw: str) -> Option<u32> {
     .Some(v)
 }
 
-fn strip_quotes(raw: str) -> str {
+priv fn strip_quotes(raw: str) -> str {
     let t = raw.trim()
     if t.len() >= 2u64 && t.starts_with("\"") && t.ends_with("\"") {
         return t[1u64..t.len() - 1u64].clone()
@@ -178,15 +187,13 @@ fn strip_quotes(raw: str) -> str {
     t.clone()
 }
 
-/// Reads one key's raw value from a TOML section (empty section = root keys).
-pub fn toml_value(text: str, section: str, key: str) -> Option<str> {
+priv fn toml_value(text: str, section: str, key: str) -> Option<str> {
     let in_section: bool = section.is_empty()
     for raw in text.lines() {
         let line = raw.trim()
         if line.is_empty() || line.starts_with("#") { continue }
         if line.starts_with("[") && line.ends_with("]") {
-            let name = line[1u64..line.len() - 1u64].trim()
-            in_section = name == section
+            in_section = line[1u64..line.len() - 1u64].trim() == section
             continue
         }
         if !in_section { continue }
@@ -201,8 +208,8 @@ pub fn toml_value(text: str, section: str, key: str) -> Option<str> {
     .None
 }
 
-fn parse_alpha(shell: str, key: str, fallback: f32) -> f32 {
-    let Some(raw) = toml_value(shell, "menu", key) else { return fallback }
+priv fn parse_alpha(shell: str, key: str, fallback: f32) -> f32 {
+    let .Some(raw) = toml_value(shell, "menu", key) else { return fallback }
     let v: f64 = try { std.num.parse_f64(raw.trim())? } catch {
         std.Malformed { .. } => return fallback,
     }
@@ -210,15 +217,14 @@ fn parse_alpha(shell: str, key: str, fallback: f32) -> f32 {
     if !std.f32.is_finite(fv) || fv < 0.0 || fv > 1.0 { fallback } else { fv }
 }
 
-fn colors_hex(colors: str, key: str, fallback: str) -> str {
+priv fn colors_hex(colors: str, key: str, fallback: str) -> str {
     match toml_value(colors, "", key) {
         .Some(v) => v,
         .None => fallback.clone(),
     }
 }
 
-/// Resolves a raw colour token, including `hyprland.*` placeholders, to packed RGB.
-pub fn resolve_color(colors: str, shell: str, raw: str, fallback_rgb: u32) -> u32 {
+priv fn resolve_color(colors: str, shell: str, raw: str, fallback_rgb: u32) -> u32 {
     let t = raw.trim()
     if t.starts_with("hyprland.") {
         let suffix = t[9u64..t.len()].trim()
@@ -245,23 +251,22 @@ pub fn resolve_color(colors: str, shell: str, raw: str, fallback_rgb: u32) -> u3
     }
 }
 
-fn menu_color(
-    colors: str,
-    shell: str,
-    menu_key: str,
-    colors_key: str,
-    fallback_hex: str,
-    fallback_rgb: u32,
-    alpha_key: str,
-    fallback_alpha: f32,
-) -> Rgba {
-    let fallback_value: str = fallback_hex.clone()
-    let raw: str = match toml_value(shell, "menu", menu_key) {
+priv struct MenuToken {
+    menu_key: str
+    colors_key: str
+    fallback_hex: str
+    fallback_rgb: u32
+    alpha_key: str
+    fallback_alpha: f32
+}
+
+priv fn menu_color(colors: str, shell: str, token: MenuToken) -> Rgba {
+    let raw: str = match toml_value(shell, "menu", token.menu_key) {
         .Some(v) => v,
-        .None => colors_hex(colors, colors_key, fallback_value),
+        .None => colors_hex(colors, token.colors_key, token.fallback_hex),
     }
-    let rgb = resolve_color(colors, shell, raw, fallback_rgb)
-    let alpha = parse_alpha(shell, alpha_key, fallback_alpha)
+    let rgb = resolve_color(colors, shell, raw, token.fallback_rgb)
+    let alpha = parse_alpha(shell, token.alpha_key, token.fallback_alpha)
     Rgba.from_rgb(rgb, alpha)
 }
 
@@ -272,19 +277,36 @@ pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
     if colors.trim().is_empty() && shell.trim().is_empty() {
         return Palette.fallback()
     }
-    let bg = menu_color(colors, shell, "background", "background", "#1a1b26", 0x1a1b26u32, "background-alpha", 1.0)
-    let text = menu_color(colors, shell, "text", "foreground", "#a9b1d6", 0xa9b1d6u32, "text-alpha", 1.0)
-    let border = menu_color(colors, shell, "border", "accent", "#7aa2f7", 0x7aa2f7u32, "border-alpha", 1.0)
-    let selected_bg = menu_color(colors, shell, "selected-background", "foreground", "#a9b1d6", 0xa9b1d6u32, "selected-background-alpha", 0.08)
-    let selected_text = menu_color(colors, shell, "selected-text", "accent", "#7aa2f7", 0x7aa2f7u32, "selected-text-alpha", 1.0)
-    let selected_border = menu_color(colors, shell, "selected-border", "accent", "#7aa2f7", 0x7aa2f7u32, "selected-border-alpha", 0.25)
-    let danger_rgb = resolve_color(colors, shell, colors_hex(colors, "red", "#f7768e"), 0xf7768eu32)
-    let danger = Rgba.from_rgb(danger_rgb, 1.0)
+    let bg = menu_color(colors, shell, MenuToken {
+        menu_key: "background", colors_key: "background", fallback_hex: BG_HEX
+        fallback_rgb: BG_RGB, alpha_key: "background-alpha", fallback_alpha: 1.0
+    })
+    let text = menu_color(colors, shell, MenuToken {
+        menu_key: "text", colors_key: "foreground", fallback_hex: TEXT_HEX
+        fallback_rgb: TEXT_RGB, alpha_key: "text-alpha", fallback_alpha: 1.0
+    })
+    let border = menu_color(colors, shell, MenuToken {
+        menu_key: "border", colors_key: "accent", fallback_hex: BORDER_HEX
+        fallback_rgb: ACCENT_RGB, alpha_key: "border-alpha", fallback_alpha: 1.0
+    })
+    let selected_bg = menu_color(colors, shell, MenuToken {
+        menu_key: "selected-background", colors_key: "foreground", fallback_hex: SELECTED_BG_HEX
+        fallback_rgb: TEXT_RGB, alpha_key: "selected-background-alpha", fallback_alpha: SELECTED_BG_ALPHA
+    })
+    let selected_text = menu_color(colors, shell, MenuToken {
+        menu_key: "selected-text", colors_key: "accent", fallback_hex: SELECTED_TEXT_HEX
+        fallback_rgb: ACCENT_RGB, alpha_key: "selected-text-alpha", fallback_alpha: 1.0
+    })
+    let selected_border = menu_color(colors, shell, MenuToken {
+        menu_key: "selected-border", colors_key: "accent", fallback_hex: SELECTED_BORDER_HEX
+        fallback_rgb: ACCENT_RGB, alpha_key: "selected-border-alpha", fallback_alpha: SELECTED_BORDER_ALPHA
+    })
+    let danger_rgb = resolve_color(colors, shell, colors_hex(colors, "red", DANGER_HEX), DANGER_RGB)
     let blended_surface = Rgba.mix(bg, text, 0.07)
     let surface = Rgba { r: blended_surface.r, g: blended_surface.g, b: blended_surface.b, a: 1.0 }
-    let light_mode = match toml_value(colors, "", "mode") {
-        .Some(mode) => mode.trim() == "light",
-        .None => Rgba.luminance(bg) > 0.5,
+    let polarity: PalettePolarity = match toml_value(colors, "", "mode") {
+        .Some(mode) => if mode.trim() == "light" { PalettePolarity.Light } else { PalettePolarity.Dark },
+        .None => if Rgba.luminance(bg) > 0.5 { PalettePolarity.Light } else { PalettePolarity.Dark },
     }
     let p = Palette {
         bg
@@ -292,23 +314,21 @@ pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
         border
         text
         muted: Rgba.from_rgb(resolve_color(colors, shell, colors_hex(colors, "muted", ""), 0u32), 1.0)
-        accent: Rgba.from_rgb(resolve_color(colors, shell, colors_hex(colors, "accent", "#7aa2f7"), 0x7aa2f7u32), 1.0)
+        accent: Rgba.from_rgb(resolve_color(colors, shell, colors_hex(colors, "accent", ACCENT_HEX), ACCENT_RGB), 1.0)
         selected_bg
         selected_text
         selected_border
-        danger
-        is_light: light_mode
-        fallback: false
+        danger: Rgba.from_rgb(danger_rgb, 1.0)
+        polarity
+        origin: .Omarchy
     }
     p.validated()
 }
 
-/// Validates contrast floors, correcting low-contrast secondary inks or falling back
-/// to the built-in palette when the primary surface pair is unreadable.
-pub fn Palette.validated(p: Palette) -> Palette {
+priv fn Palette.validated(p: Palette) -> Palette {
     let base = Rgba.over(Palette.fallback().bg, p.bg)
     if ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, p.text).packed()) < CONTRAST_TEXT_MIN {
-        return Palette.fallback_for(p.is_light)
+        return Palette.fallback_for(p.polarity)
     }
     let out = p
     let muted_ok = ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, out.muted).packed()) >= CONTRAST_TEXT_MIN
@@ -340,7 +360,6 @@ pub fn Palette.validated(p: Palette) -> Palette {
     out
 }
 
-/// True when every required palette pair meets its contrast floor.
 pub fn Palette.contrast_ok(p: Palette) -> bool {
     let base = Rgba.over(Palette.fallback().bg, p.bg)
     let selected_eff = Rgba.over(base, p.selected_bg)
@@ -353,12 +372,14 @@ pub fn Palette.contrast_ok(p: Palette) -> bool {
         && ui.tokens.contrast_ratio(selected_eff.packed(), Rgba.over(selected_eff, p.selected_border).packed()) >= CONTRAST_BORDER_MIN
 }
 
-/// Window chrome theme matching the palette polarity.
 pub fn Palette.ui_theme(p: Palette) -> ui.tokens.Theme {
-    if p.is_light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+    match p.polarity {
+        .Light => ui.tokens.Theme.Light,
+        .Dark => ui.tokens.Theme.Dark,
+    }
 }
 
-fn read_text_or(path: str, fallback: str) -> str needs { std.sys.Fs } {
+priv fn read_text_or(path: str, fallback: str) -> str needs { std.sys.Fs } {
     try {
         std.sys.Fs.read_text(path)?
     } catch {
@@ -367,14 +388,12 @@ fn read_text_or(path: str, fallback: str) -> str needs { std.sys.Fs } {
     }
 }
 
-/// Loads Omarchy `colors.toml` and `shell.toml` from a theme directory.
 pub fn Palette.load_from_dir(dir: str) -> Palette needs { std.sys.Fs } {
     let colors = read_text_or(std.path.join(dir, "colors.toml"), "")
     let shell = read_text_or(std.path.join(dir, "shell.toml"), "")
     Palette.from_omarchy(colors, shell)
 }
 
-/// Loads the current Omarchy theme under `$XDG_STATE_HOME/omarchy/current/theme`.
 pub fn Palette.load_current() -> Palette needs { std.sys.Env, std.sys.Fs } {
     match std.sys.state_dir() {
         .Some(base) => Palette.load_from_dir(std.path.join(base, "omarchy/current/theme")),

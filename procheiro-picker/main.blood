@@ -1,389 +1,301 @@
 /// Procheiro picker entry point: layer-shell `FloatingPanel` with exclusive keyboard,
-/// no open/close motion, shared-transport search/preview/actions/events, and deferred
-/// off-keystroke image preview decoding.
+/// no open/close motion, shared-transport search/preview/actions/events, and a
+/// background image decode worker whose results are uploaded on the main thread.
 namespace procheiro_picker
 
-fn trace_enabled() -> bool needs { std.sys.Env } {
+priv const DAEMON_LOST: str = "Daemon connection lost"
+priv const DAEMON_START_HINT: str = "Daemon unavailable — start procheiro-daemon"
+priv const RUNTIME_UNAVAILABLE: str = "Runtime directory unavailable"
+priv const LAYER_OPEN_FAILED: str = "procheiro-picker: failed to open layer surface"
+
+priv fn trace_enabled() -> bool needs { std.sys.Env } {
     match std.sys.Env.var("PROCHEIRO_PICKER_TRACE") {
         .Some(v) => v == "1",
         .None => false,
     }
 }
 
-fn trace(msg: str) needs { std.sys.Stdio, std.sys.Env } {
+priv fn trace(msg: str) needs { std.sys.Stdio, std.sys.Env } {
     if trace_enabled() { std.sys.Stdio.eprintln(msg) }
 }
 
-fn handle_search_response(mut s: PickerState, move response: procheiro_core.Response) -> bool {
+priv fn handle_search_response(
+    mut s: PickerState,
+    move response: procheiro_core.Response,
+    policy: SelectionPolicy,
+) -> bool {
     if response.error is .Some(_) {
-        s.status = "Search failed"
+        s.status = .Some("Search failed")
         return true
     }
     match response.result {
         .Some(body) => match body {
-            procheiro_core.ResultBody.Search(results) => {
-                s.apply_search(move results)
-                true
-            }
-            _ => {
-                s.status = "Unexpected search response"
-                true
+            .Search(results) => s.apply_search(move results, policy),
+            .Status(_) | .Preview(_) | .Copy(_) | .Pin(_) | .Delete(_) | .Pause(_) | .Resume(_) | .Clear(_) | .Doctor(_) | .Subscribe(_) => {
+                s.status = .Some("Unexpected search response")
             }
         }
-        .None => {
-            s.status = "Empty search response"
-            true
-        }
+        .None => s.status = .Some("Empty search response"),
     }
+    true
 }
 
-fn handle_preview_response(mut s: PickerState, move response: procheiro_core.Response) -> bool {
+priv fn handle_preview_response(mut s: PickerState, move response: procheiro_core.Response) -> bool {
     if response.error is .Some(_) {
-        s.preview.loading = false
-        s.preview.error = .Some("Preview unavailable")
+        s.preview_request_failed(PREVIEW_UNAVAILABLE)
         return true
     }
     match response.result {
         .Some(body) => match body {
-            procheiro_core.ResultBody.Preview(info) => {
-                s.apply_preview(move info)
-                true
-            }
-            _ => {
-                s.preview.loading = false
-                true
+            .Preview(info) => s.apply_preview(move info),
+            .Status(_) | .Search(_) | .Copy(_) | .Pin(_) | .Delete(_) | .Pause(_) | .Resume(_) | .Clear(_) | .Doctor(_) | .Subscribe(_) => {
+                s.preview_request_failed(PREVIEW_UNAVAILABLE)
             }
         }
-        .None => {
-            s.preview.loading = false
-            true
-        }
+        .None => s.preview_request_failed(PREVIEW_UNAVAILABLE),
     }
+    true
 }
 
-fn handle_pin_response(mut s: PickerState, move response: procheiro_core.Response) -> bool {
+priv fn handle_pin_response(mut s: PickerState, move response: procheiro_core.Response) -> bool {
     if response.error is .Some(_) {
-        s.status = "Pin failed"
+        s.status = .Some("Pin failed")
         return true
     }
     match response.result {
         .Some(body) => match body {
-            procheiro_core.ResultBody.Pin(result) => {
-                let entry = result.entry
-                s.apply_pin_result(move entry)
-                true
-            }
-            _ => {
-                s.status = "Pin failed"
-                true
+            .Pin(result) => s.apply_pin_result(move result.entry),
+            .Status(_) | .Search(_) | .Preview(_) | .Copy(_) | .Delete(_) | .Pause(_) | .Resume(_) | .Clear(_) | .Doctor(_) | .Subscribe(_) => {
+                s.status = .Some("Pin failed")
             }
         }
-        .None => {
-            s.status = "Pin failed"
-            true
-        }
+        .None => s.status = .Some("Pin failed"),
     }
+    true
 }
 
-fn handle_delete_response(mut s: PickerState, id: u64, move response: procheiro_core.Response) -> bool {
+priv fn handle_delete_response(mut s: PickerState, id: u64, move response: procheiro_core.Response) -> bool {
     if response.error is .Some(_) {
         s.apply_delete_result(id, false)
         return true
     }
     match response.result {
         .Some(body) => match body {
-            procheiro_core.ResultBody.Delete(result) => {
-                s.apply_delete_result(id, result.deleted)
-                true
-            }
-            _ => {
+            .Delete(result) => s.apply_delete_result(id, result.deleted),
+            .Status(_) | .Search(_) | .Preview(_) | .Copy(_) | .Pin(_) | .Pause(_) | .Resume(_) | .Clear(_) | .Doctor(_) | .Subscribe(_) => {
                 s.apply_delete_result(id, false)
-                true
             }
         }
-        .None => {
-            s.apply_delete_result(id, false)
-            true
-        }
+        .None => s.apply_delete_result(id, false),
     }
+    true
 }
 
-fn handle_copy_response(mut s: PickerState, move response: procheiro_core.Response) -> bool {
+priv fn handle_copy_response(mut s: PickerState, move response: procheiro_core.Response) -> bool {
     if response.error is .Some(_) {
         s.apply_copy_result(false)
         return true
     }
     match response.result {
         .Some(body) => match body {
-            procheiro_core.ResultBody.Copy(result) => {
-                s.apply_copy_result(result.copied)
-                true
-            }
-            _ => {
+            .Copy(result) => s.apply_copy_result(result.copied),
+            .Status(_) | .Search(_) | .Preview(_) | .Pin(_) | .Delete(_) | .Pause(_) | .Resume(_) | .Clear(_) | .Doctor(_) | .Subscribe(_) => {
                 s.apply_copy_result(false)
-                true
             }
         }
-        .None => {
-            s.apply_copy_result(false)
+        .None => s.apply_copy_result(false),
+    }
+    true
+}
+
+priv fn fail_pending_actions(mut s: PickerState) -> bool {
+    if s.pending_actions.is_empty() { return false }
+    let actions = move s.pending_actions
+    s.pending_actions = Vec.new<Action>()
+    for action in actions {
+        match action {
+            .Copy { id: _ } => s.apply_copy_result(false),
+            .Pin { id: _, pinned: _ } => s.status = .Some("Pin failed"),
+            .Delete { id } => s.apply_delete_result(id, false),
+        }
+    }
+    true
+}
+
+priv fn drain_events(mut s: PickerState, mut client: Client) -> Result<bool, procheiro_core.TransportError> needs { std.sys.Net } {
+    let events = Client.poll_events(mut client)?
+    let changed = false
+    for ev in events {
+        match ev.event {
+            procheiro_core.EventBody.Changed { revision: _ } => {
+                s.request_search(.KeepEntry)
+                changed = true
+            }
+        }
+    }
+    .Ok(changed)
+}
+
+priv fn pump_search(mut s: PickerState, mut client: Client) -> bool needs { std.sys.Net } {
+    let policy = match s.pending_search {
+        .Some(policy) => policy,
+        .None => return false,
+    }
+    s.pending_search = .None
+    let command = s.search_command()
+    match Client.call(mut client, move command) {
+        .Ok(response) => handle_search_response(mut s, move response, policy),
+        .Err(error) => {
+            let _ = error
+            s.mark_daemon_unavailable(DAEMON_LOST)
             true
         }
     }
 }
 
-fn call_result(mut client: Client, move command: procheiro_core.Command) -> Result<procheiro_core.Response, procheiro_core.TransportError> needs { std.sys.Net } {
-    Client.call(mut client, move command)
+priv fn pump_preview_fetch(mut s: PickerState, mut client: Client) -> bool needs { std.sys.Net } {
+    if !s.mark_preview_fetching() { return false }
+    let .Some(id) = s.preview.entry_id() else { return false }
+    match Client.call(mut client, procheiro_core.Command.Preview { id }) {
+        .Ok(response) => handle_preview_response(mut s, move response),
+        .Err(error) => {
+            let _ = error
+            s.mark_daemon_unavailable(DAEMON_LOST)
+            true
+        }
+    }
 }
 
-/// Executes pending search/preview/actions and consumes subscription events.
-/// Returns true when picker state changed and the frame must rebuild.
-fn pump_client(mut s: PickerState, mut client: Client) -> bool needs { std.sys.Net } {
-    let changed = false
-    if s.daemon_missing || !Client.is_connected(client) {
-        if s.pending_copy is .Some(_) {
-            s.pending_copy = .None
-            s.apply_copy_result(false)
-            changed = true
-        }
-        if s.pending_pin is .Some(_) {
-            s.pending_pin = .None
-            s.status = "Pin failed"
-            changed = true
-        }
-        if s.pending_delete is .Some(_) {
-            let del_id = match s.pending_delete {
-                .Some(v) => v,
-                .None => 0u64,
+priv fn pump_action(mut s: PickerState, mut client: Client, move action: Action) -> bool needs { std.sys.Net } {
+    match action {
+        .Copy { id } => match Client.call(mut client, procheiro_core.Command.Copy { id }) {
+            .Ok(response) => handle_copy_response(mut s, move response),
+            .Err(error) => {
+                let _ = error
+                s.mark_daemon_unavailable(DAEMON_LOST)
+                s.apply_copy_result(false)
+                true
             }
-            s.pending_delete = .None
-            s.apply_delete_result(del_id, false)
-            changed = true
-        }
-        return changed
+        },
+        .Pin { id, pinned } => match Client.call(mut client, procheiro_core.Command.Pin { id, pinned }) {
+            .Ok(response) => handle_pin_response(mut s, move response),
+            .Err(error) => {
+                let _ = error
+                s.mark_daemon_unavailable(DAEMON_LOST)
+                s.status = .Some("Pin failed")
+                true
+            }
+        },
+        .Delete { id } => match Client.call(mut client, procheiro_core.Command.Delete { id }) {
+            .Ok(response) => handle_delete_response(mut s, id, move response),
+            .Err(error) => {
+                let _ = error
+                s.mark_daemon_unavailable(DAEMON_LOST)
+                s.apply_delete_result(id, false)
+                true
+            }
+        },
     }
+}
 
-    let events_result: Result<Vec<procheiro_core.Event>, procheiro_core.TransportError> = try {
-        .Ok(Client.poll_events(mut client)?)
-    } catch {
-        e => .Err(e)
+priv fn pump_client(mut s: PickerState, mut client: Client) -> bool needs { std.sys.Net } {
+    if s.daemon is .Unavailable { .. } || !Client.is_connected(client) {
+        return fail_pending_actions(mut s)
     }
-    match events_result {
-        .Ok(events) => {
-            for ev in events {
-                match ev.event {
-                    procheiro_core.EventBody.Changed { revision } => {
-                        let _ = revision
-                        s.needs_search = true
-                        s.reset_selection = false
-                        changed = true
-                    }
-                }
-            }
-        }
-        .Err(e) => {
-            let _ = e
-            s.mark_daemon_unavailable("Daemon connection lost")
+    let changed = match drain_events(mut s, mut client) {
+        .Ok(did) => did,
+        .Err(error) => {
+            let _ = error
+            s.mark_daemon_unavailable(DAEMON_LOST)
             return true
         }
     }
+    let search_changed = pump_search(mut s, mut client)
+    let preview_changed = pump_preview_fetch(mut s, mut client)
+    let action_changed = drain_pending_actions(mut s, mut client)
+    changed || search_changed || preview_changed || action_changed
+}
 
-    if s.needs_search {
-        s.needs_search = false
-        let command = s.search_command()
-        let res = call_result(mut client, move command)
-        match res {
-            .Ok(response) => {
-                if handle_search_response(mut s, move response) { changed = true }
-            }
-            .Err(e) => {
-                let _ = e
-                s.mark_daemon_unavailable("Daemon connection lost")
-                changed = true
-            }
-        }
+priv fn drain_pending_actions(mut s: PickerState, mut client: Client) -> bool needs { std.sys.Net } {
+    if s.pending_actions.is_empty() { return false }
+    let actions = move s.pending_actions
+    s.pending_actions = Vec.new<Action>()
+    let changed = false
+    for action in actions {
+        if pump_action(mut s, mut client, action) { changed = true }
+        if s.run_state is .Closing { break }
     }
-
-    if s.needs_preview && !s.daemon_missing {
-        s.needs_preview = false
-        let selected: Option<u64> = match s.selected_slot() {
-            .Some(ix) => Option<u64>.Some(s.entries[ix].id),
-            .None => Option<u64>.None,
-        }
-        match selected {
-            .Some(id) => {
-                if s.preview_visible && s.preview.entry_id == id {
-                    let res = call_result(mut client, procheiro_core.Command.Preview { id })
-                    match res {
-                        .Ok(response) => {
-                            if handle_preview_response(mut s, move response) { changed = true }
-                        }
-                        .Err(e) => {
-                            let _ = e
-                            s.mark_daemon_unavailable("Daemon connection lost")
-                            changed = true
-                        }
-                    }
-                } else {
-                    s.sync_preview_for_selection()
-                    changed = true
-                }
-            }
-            .None => ()
-        }
-    }
-
-    if s.pending_copy is .Some(_) {
-        let copy_id = match s.pending_copy {
-            .Some(v) => v,
-            .None => 0u64,
-        }
-        s.pending_copy = .None
-        let res = call_result(mut client, procheiro_core.Command.Copy { id: copy_id })
-        match res {
-            .Ok(response) => {
-                if handle_copy_response(mut s, move response) { changed = true }
-            }
-            .Err(e) => {
-                let _ = e
-                s.mark_daemon_unavailable("Daemon connection lost")
-                s.apply_copy_result(false)
-                changed = true
-            }
-        }
-    }
-
-    if s.pending_pin is .Some(_) {
-        let req = match s.pending_pin {
-            .Some(v) => v,
-            .None => PinRequest { id: 0u64, pinned: false },
-        }
-        s.pending_pin = .None
-        let res = call_result(mut client, procheiro_core.Command.Pin { id: req.id, pinned: req.pinned })
-        match res {
-            .Ok(response) => {
-                if handle_pin_response(mut s, move response) { changed = true }
-            }
-            .Err(e) => {
-                let _ = e
-                s.mark_daemon_unavailable("Daemon connection lost")
-                s.status = "Pin failed"
-                changed = true
-            }
-        }
-    }
-
-    if s.pending_delete is .Some(_) {
-        let del_id = match s.pending_delete {
-            .Some(v) => v,
-            .None => 0u64,
-        }
-        s.pending_delete = .None
-        let res = call_result(mut client, procheiro_core.Command.Delete { id: del_id })
-        match res {
-            .Ok(response) => {
-                if handle_delete_response(mut s, del_id, move response) { changed = true }
-            }
-            .Err(e) => {
-                let _ = e
-                s.mark_daemon_unavailable("Daemon connection lost")
-                s.apply_delete_result(del_id, false)
-                changed = true
-            }
-        }
-    }
-
     changed
 }
 
-fn release_unused_image(mut sh: ui.Window, mut s: PickerState) needs { ui.WindowHost } {
-    if !s.preview.has_image && !s.preview.image_id.is_none() {
-        sh.release_image(s.preview.image_id)
-        s.preview.image_id = ui.ImageId.none()
+priv fn release_stale_images(mut sh: ui.Window, mut s: PickerState) needs { ui.WindowHost } {
+    let images = s.take_stale_images()
+    for image_id in images {
+        sh.release_image(image_id)
     }
 }
 
-/// Decodes and uploads the selected image preview in the deferred loop stage, after
-/// the keystroke frame has been painted. Returns true when a frame update is needed.
-fn decode_and_upload_preview(mut sh: ui.Window, mut s: PickerState) -> bool needs { ui.WindowHost } {
-    if !s.preview.decode_pending || !s.preview_visible {
-        return false
-    }
-    let id = s.preview.entry_id
-    let encoded = match s.preview.thumbnail_base64 {
-        .Some(v) => v.clone(),
-        .None => {
-            s.preview.decode_pending = false
-            return false
-        }
-    }
-    s.preview.decode_pending = false
-    let selected_matches = match s.selected_id() {
-        .Some(cur) => cur == id,
-        .None => false,
-    }
-    if !selected_matches {
-        return false
-    }
-    match decode_image_preview(id, encoded, PREVIEW_IMAGE_W, PREVIEW_IMAGE_H) {
-        .None => {
-            s.preview.decode_done = true
-            s.preview.has_image = false
-            s.preview.error = .Some("Image preview unavailable")
-            true
-        }
-        .Some(decoded) => {
-            let still_selected = match s.selected_id() {
-                .Some(cur) => cur == id,
-                .None => false,
-            }
-            if !still_selected || !s.preview_visible { return false }
-            if !s.preview.image_id.is_none() {
-                sh.release_image(s.preview.image_id)
-                s.preview.image_id = ui.ImageId.none()
-            }
-            let image = sh.upload_image(decoded.rgba.view_of(), decoded.w, decoded.h)
-            s.preview.image_id = image
-            s.preview.image_w = decoded.w.to_f32()
-            s.preview.image_h = decoded.h.to_f32()
-            s.preview.has_image = !image.is_none()
-            s.preview.decode_done = true
-            if image.is_none() {
-                s.preview.error = .Some("Image preview unavailable")
-            } else {
-                s.preview.error = .None
-            }
-            true
-        }
-    }
-}
-
-fn try_subscribe(mut client: Client) -> bool needs { std.sys.Net } {
-    let res = call_result(mut client, procheiro_core.Command.Subscribe)
-    match res {
-        .Ok(response) => {
-            if response.error is .Some(_) { return false }
-            match response.result {
-                .Some(body) => match body {
-                    procheiro_core.ResultBody.Subscribe(result) => {
-                        if result.subscribed {
-                            Client.mark_subscribed(mut client)
-                            return true
-                        }
-                        false
-                    }
-                    _ => false,
+priv fn pump_decode(
+    mut sh: ui.Window,
+    mut s: PickerState,
+    jobs: std.sync.Channel<DecodeJob>,
+    outcomes: std.sync.Channel<DecodeOutcome>,
+    job_seq: u64,
+) -> (bool, u64) needs { ui.WindowHost, std.sys.Env, std.sys.Stdio } {
+    let changed = false
+    let seq = job_seq
+    loop {
+        let next = outcomes.try_recv()
+        if move next is .Ok(outcome) {
+            match s.accept_decode_outcome(move outcome) {
+                .Stale => (),
+                .Failed => changed = true,
+                .Image(image) => {
+                    let image_id = sh.upload_image(image.rgba.view_of(), image.w, image.h)
+                    s.complete_image_upload(image_id, image.w.to_f32(), image.h.to_f32())
+                    trace("picker: image ready w=${image.w} h=${image.h}")
+                    changed = true
                 }
-                .None => false,
             }
+        } else {
+            break
         }
-        .Err(e) => {
-            let _ = e
-            false
+    }
+    match s.try_enqueue_decode(jobs, seq) {
+        .Idle | .Busy => ()
+        .Queued => {
+            seq += 1u64
+            changed = true
         }
+        .Failed => changed = true,
+    }
+    (changed, seq)
+}
+
+priv fn render_frame(mut sh: ui.Window, mut w: ui.Scene<Msg>, s: PickerState) needs { ui.WindowHost } {
+    let kind = w.step_host_with(s, mut sh, draw_picker)
+    if !(kind is .Idle) || sh.has_pending_submit() {
+        let _ = sh.present(mut w, kind, w.wants_frame())
     }
 }
 
-fn connect_daemon() -> Result<Client, str> needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+priv fn poll_inputs(
+    mut sh: ui.Window,
+    mut w: ui.Scene<Msg>,
+    mut s: PickerState,
+    mut ev_storage: buf<ui.engine.HostEvent>,
+) -> bool needs { ui.WindowHost } {
+    let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_storage, 0u64, 32u64)
+    sh.poll_inputs_with(16u64, mut into, mut w, mut s, ui.OutlineText {}, draw_picker, on_picker)
+}
+
+priv fn subscribe_events(mut client: Client) needs { std.sys.Net } {
+    match Client.call(mut client, procheiro_core.Command.Subscribe) {
+        .Ok(_) | .Err(_) => (),
+    }
+}
+
+priv fn connect_daemon() -> Result<Client, str> needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
     let paths_result: Result<procheiro_core.Paths, procheiro_core.PathError> = try {
         .Ok(procheiro_core.Paths.resolve()?)
     } catch {
@@ -391,102 +303,114 @@ fn connect_daemon() -> Result<Client, str> needs { std.sys.Env, std.sys.Unix, st
     }
     let paths = match paths_result {
         .Ok(p) => p,
-        .Err(e) => {
-            let _ = e
-            return .Err("Runtime directory unavailable")
+        .Err(error) => {
+            let _ = error
+            return .Err(RUNTIME_UNAVAILABLE)
         }
     }
     match Client.open(paths.socket_path) {
         .Ok(client) => .Ok(move client),
-        .Err(e) => {
-            let _ = e
-            .Err("Daemon unavailable — start procheiro-daemon")
+        .Err(error) => {
+            let _ = error
+            .Err(DAEMON_START_HINT)
         }
     }
 }
 
-fn run_live(mut sh: ui.Window, mut state: PickerState, move client: Client) -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Stdio, std.sys.Net } {
+priv fn run_live(
+    mut sh: ui.Window,
+    mut s: PickerState,
+    move client: Client,
+) -> u8 needs { ui.WindowHost, std.tasks.Tasks, std.sys.Env, std.sys.Stdio, std.sys.Net } {
+    let jobs: std.sync.Channel<DecodeJob> = std.sync.Channel.new<DecodeJob>(1u64)
+    let outcomes: std.sync.Channel<DecodeOutcome> = std.sync.Channel.new<DecodeOutcome>(8u64)
     let w = ui.Scene.open<Msg>(512u64, WIN_W, WIN_H)
     w.prefer(.Instant)
 
-    // Prime search/preview before the first frame so it is complete, then focus the
-    // search field explicitly after that frame using the full field id.
-    if pump_client(mut state, mut client) { w.invalidate() }
-    release_unused_image(mut sh, mut state)
-    let first_kind = w.step_host_with(state, mut sh, draw_picker)
-    if !(first_kind is ui.engine.FrameKind.Idle) {
-        let _ = sh.present(mut w, first_kind, w.wants_frame())
-    }
-    w.input_with(mut state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
-
-    let empty_ev = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
-    let ev_storage: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32u64, empty_ev)
-    let client_owned = move client
-
-    loop {
-        let changed = pump_client(mut state, mut client_owned)
-        release_unused_image(mut sh, mut state)
-        if changed { w.invalidate() }
-        if state.exit_requested { break }
-
-        let kind = w.step_host_with(state, mut sh, draw_picker)
-        if !(kind is ui.engine.FrameKind.Idle) || sh.has_pending_submit() {
-            let _ = sh.present(mut w, kind, w.wants_frame())
+    let code = scope {
+        let worker: std.tasks.Task<(), std.tasks.NoError> = fork {
+            decode_worker_loop(jobs, outcomes)
         }
-        if state.exit_requested { break }
+        if pump_client(mut s, mut client) { w.invalidate() }
+        release_stale_images(mut sh, mut s)
+        render_frame(mut sh, mut w, s)
+        w.input_with(mut s, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
 
-        let before_seq = state.event_seq
-        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_storage, 0u64, 32u64)
-        let alive = sh.poll_inputs_with(16u64, mut into, mut w, mut state, ui.OutlineText {}, draw_picker, on_picker)
-        if !alive { break }
-        if state.event_seq == before_seq {
-            // Idle after the poll timeout: decode/upload one image preview off the keystroke path.
-            if decode_and_upload_preview(mut sh, mut state) {
-                w.invalidate()
-            }
+        let empty_ev = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+        let ev_storage: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32u64, empty_ev)
+        let decode_seq = 1u64
+        loop {
+            let changed = pump_client(mut s, mut client)
+            release_stale_images(mut sh, mut s)
+            let (decoded_changed, next_decode_seq) = pump_decode(mut sh, mut s, jobs, outcomes, decode_seq)
+            decode_seq = next_decode_seq
+            release_stale_images(mut sh, mut s)
+            if changed || decoded_changed { w.invalidate() }
+            if s.run_state is .Closing { break }
+            render_frame(mut sh, mut w, s)
+            if s.run_state is .Closing { break }
+            if !poll_inputs(mut sh, mut w, mut s, mut ev_storage) { break }
         }
+        std.sync.Channel.close(jobs)
+        let joined = std.tasks.Task.join(move worker)
+        let _ = joined
+        0u8
     }
 
-    let had_image = !state.preview.image_id.is_none()
-    if had_image {
-        sh.release_image(state.preview.image_id)
-        state.preview.image_id = ui.ImageId.none()
+    std.sync.Channel.release(jobs)
+    std.sync.Channel.release(outcomes)
+    release_stale_images(mut sh, mut s)
+    let current_image = s.preview.image_id()
+    let had_image = current_image is .Some(_)
+    if current_image is .Some(image_id) { sh.release_image(image_id) }
+    let action = match s.last_action {
+        .Some(value) => value.clone(),
+        .None => "none",
     }
-    trace("picker: keys=${state.key_events} edits=${state.query_edits} action=${state.last_action} entries=${state.entries.len()} missing=${state.daemon_missing} image=${had_image}")
-    Client.close(move client_owned)
+    let missing = match s.daemon {
+        .Connected => false,
+        .Unavailable { .. } => true,
+    }
+    trace("picker: keys=${s.key_events} edits=${s.query_edits} action=${action} entries=${s.entries.len()} missing=${missing} image=${had_image}")
+    Client.close(move client)
     sh.close()
-    0u8
+    code
+}
+
+priv fn run_picker() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.tasks.Tasks, ui.WindowHost, ui.WaylandHost } {
+    let palette = Palette.load_current()
+    let sh = ui.Window.open_layer(WIN_W, WIN_H, "Procheiro", palette.ui_theme(), ui.SurfaceMode.FloatingPanel {}, ui.WaylandOptions {
+        layer: .Some(ui.WaylandLayer.Overlay)
+        keyboard: ui.WaylandKeyboard.Exclusive
+        exclusive_zone: 0
+    })
+    if !sh.is_open() {
+        std.sys.Stdio.eprintln(LAYER_OPEN_FAILED)
+        return 2u8
+    }
+    let layer_ok = sh.uses_layer_shell()
+    let theme_source = match palette.origin {
+        .Omarchy => "omarchy",
+        .Fallback => "fallback",
+    }
+    let contrast_ok = Palette.contrast_ok(palette)
+    trace("picker: layer_shell=${layer_ok} theme=${theme_source} contrast_ok=${contrast_ok}")
+    let state = PickerState.new(palette)
+    match connect_daemon() {
+        .Ok(client) => {
+            subscribe_events(mut client)
+            run_live(mut sh, mut state, move client)
+        }
+        .Err(message) => {
+            state.mark_daemon_unavailable(message)
+            let client = Client.disconnected()
+            run_live(mut sh, mut state, move client)
+        }
+    }
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net } {
-    provide { ui.WindowHost, ui.WaylandHost } {
-        let palette = Palette.load_current()
-        let sh = ui.Window.open_layer(WIN_W, WIN_H, "Procheiro", palette.ui_theme(), ui.SurfaceMode.FloatingPanel {}, ui.WaylandOptions {
-            layer: .Some(ui.WaylandLayer.Overlay)
-            keyboard: ui.WaylandKeyboard.Exclusive
-            exclusive_zone: 0
-        })
-        if !sh.is_open() {
-            std.sys.Stdio.eprintln("procheiro-picker: failed to open layer surface")
-            return 2u8
-        }
-        let layer_ok = sh.uses_layer_shell()
-        let theme_source = if palette.fallback { "fallback" } else { "omarchy" }
-        let contrast_ok = Palette.contrast_ok(palette)
-        trace("picker: layer_shell=${layer_ok} theme=${theme_source} contrast_ok=${contrast_ok}")
-        let state = PickerState.new(palette)
-        let connected = connect_daemon()
-        match connected {
-            .Ok(client) => {
-                let subscribed = try_subscribe(mut client)
-                let _ = subscribed
-                run_live(mut sh, mut state, move client)
-            }
-            .Err(message) => {
-                state.mark_daemon_unavailable(message)
-                let client = Client.disconnected()
-                run_live(mut sh, mut state, move client)
-            }
-        }
+    provide { std.tasks.PoolTasks, ui.WindowHost, ui.WaylandHost } {
+        run_picker()
     }
 }

@@ -8,69 +8,73 @@ priv fn sample_shell() -> str {
     "[hyprland]\nactive-border = \"#7aa2f7\"\nactive-border-foreground = \"#b4bee6\"\n\n[menu]\nbackground = \"#1a1b26\"\nbackground-alpha = 0.95\ntext = \"#a9b1d6\"\ntext-alpha = 1.0\nborder = \"hyprland.active-border-foreground\"\nborder-alpha = 1.0\nselected-background = \"#a9b1d6\"\nselected-background-alpha = 0.08\nselected-text = \"#7aa2f7\"\nselected-text-alpha = 1.0\nselected-border = \"hyprland.active-border-foreground\"\nselected-border-alpha = 0.25\n"
 }
 
-test "theme: parses Omarchy menu tokens, resolves hyprland placeholders, validates contrast" {
+test "the Omarchy menu tokens resolve placeholders and repair contrast" {
     let p = procheiro_picker.Palette.from_omarchy(sample_colors(), sample_shell())
-    assert !p.fallback
+    assert p.origin is .Omarchy
+    assert p.polarity is .Dark
     assert p.bg.packed() == 0x1a1b26u32
-    assert p.bg.a > 0.949 && p.bg.a < 0.951
+    assert p.bg.a > 0.949
+    assert p.bg.a < 0.951
     assert p.text.packed() == 0xa9b1d6u32
     assert p.border.packed() == 0xb4bee6u32
     assert p.selected_border.packed() == 0xb4bee6u32
-    assert p.selected_border.a > 0.249 && p.selected_border.a < 0.251
-    assert p.selected_bg.a > 0.079 && p.selected_bg.a < 0.081
+    assert p.selected_border.a > 0.249
+    assert p.selected_border.a < 0.251
+    assert p.selected_bg.a > 0.079
+    assert p.selected_bg.a < 0.081
     assert p.accent.packed() == 0x7aa2f7u32
     assert p.danger.packed() == 0xf7768eu32
-    // The raw Omarchy `muted` (#414868) fails AA on this background; validation repairs it.
     assert p.muted.packed() != 0x414868u32
     assert procheiro_picker.Palette.contrast_ok(p)
 }
 
-test "theme: hyprland placeholder falls back through colors.toml to accent" {
+test "hyprland placeholders fall back through colors.toml to the accent" {
     let shell = "[menu]\nbackground = \"#1a1b26\"\nborder = \"hyprland.active-border\"\nborder-alpha = 1.0\n"
     let p = procheiro_picker.Palette.from_omarchy(sample_colors(), shell)
     assert p.border.packed() == 0x7aa2f7u32
     assert procheiro_picker.Palette.contrast_ok(p)
 }
 
-test "theme: unreadable primary contrast falls back to built-in palette" {
+test "unreadable primary contrast falls back to the built-in palette" {
     let colors = "mode = \"dark\"\nbackground = \"#000000\"\nforeground = \"#000000\"\nmuted = \"#000000\"\n"
     let p = procheiro_picker.Palette.from_omarchy(colors, "")
-    assert p.fallback
+    assert p.origin is .Fallback
     assert p.bg.packed() == 0x1a1b26u32
     assert p.text.packed() == 0xa9b1d6u32
     assert procheiro_picker.Palette.contrast_ok(p)
-    assert procheiro_picker.Palette.fallback().fallback
-    assert procheiro_picker.Palette.contrast_ok(procheiro_picker.Palette.fallback())
-    assert procheiro_picker.Palette.contrast_ok(procheiro_picker.Palette.fallback_for(true))
+    let dark = procheiro_picker.Palette.fallback()
+    assert dark.origin is .Fallback
+    assert dark.polarity is .Dark
+    assert procheiro_picker.Palette.contrast_ok(dark)
+    let light = procheiro_picker.Palette.fallback_for(.Light)
+    assert light.polarity is .Light
+    assert procheiro_picker.Palette.contrast_ok(light)
 }
 
-test "theme: empty tokens use fallback and missing directory loads fallback" {
+test "empty tokens and a missing theme directory load the built-in fallback" {
     let empty = procheiro_picker.Palette.from_omarchy("", "")
-    assert empty.fallback
+    assert empty.origin is .Fallback
     provide { std.sys.Host } {
         let missing = procheiro_picker.Palette.load_from_dir("/nonexistent/procheiro/theme")
-        assert missing.fallback
+        assert missing.origin is .Fallback
         let td = std.r#test.TempDir.with_prefix("picker_theme")?
         defer std.r#test.TempDir.close_quiet(move td)
         let dir = std.r#test.TempDir.path(td)
         std.sys.write_text(std.path.join(dir, "colors.toml"), sample_colors())?
         std.sys.write_text(std.path.join(dir, "shell.toml"), sample_shell())?
         let loaded = procheiro_picker.Palette.load_from_dir(dir)
-        assert !loaded.fallback
+        assert loaded.origin is .Omarchy
         assert loaded.bg.packed() == 0x1a1b26u32
         assert loaded.border.packed() == 0xb4bee6u32
         assert procheiro_picker.Palette.contrast_ok(loaded)
     }
 }
 
-test "theme: placeholder parser handles quotes, comments, and invalid alpha" {
-    assert procheiro_picker.parse_hex_color("#7aa2f7") == .Some(0x7aa2f7u32)
-    assert procheiro_picker.parse_hex_color("7aa2f7") == .Some(0x7aa2f7u32)
-    assert procheiro_picker.parse_hex_color("hyprland.active-border") == .None
+test "quoted values comments and invalid alpha use token defaults" {
     let shell = "[menu]\nbackground = \"#1a1b26\" # trailing comment\nbackground-alpha = 3.0\ntext = '#a9b1d6'\n"
-    assert procheiro_picker.toml_value(shell, "menu", "background") is .Some(v) && v == "#1a1b26"
-    assert procheiro_picker.toml_value(shell, "menu", "text") is .Some(v) && v == "#a9b1d6"
     let p = procheiro_picker.Palette.from_omarchy(sample_colors(), shell)
+    assert p.bg.packed() == 0x1a1b26u32
     assert p.bg.a == 1.0
+    assert p.text.packed() == 0xa9b1d6u32
     assert procheiro_picker.Palette.contrast_ok(p)
 }
