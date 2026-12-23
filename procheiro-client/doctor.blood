@@ -23,32 +23,12 @@ priv fn make_check(name: str, passed: bool, detail: str) -> procheiro_core.Docto
     }
 }
 
-priv fn oct_digit(value: u16) -> str {
-    if value == 0u16 {
-        "0"
-    } else if value == 1u16 {
-        "1"
-    } else if value == 2u16 {
-        "2"
-    } else if value == 3u16 {
-        "3"
-    } else if value == 4u16 {
-        "4"
-    } else if value == 5u16 {
-        "5"
-    } else if value == 6u16 {
-        "6"
-    } else {
-        "7"
-    }
-}
-
 priv fn oct_mode(mode: u16) -> str {
     let bits: u16 = mode & 0o777u16
     let out: str = "0"
-    out.push(oct_digit((bits >> 6u16) & 7u16))
-    out.push(oct_digit((bits >> 3u16) & 7u16))
-    out.push(oct_digit(bits & 7u16))
+    out.push(std.text.show((bits >> 6u16) & 7u16))
+    out.push(std.text.show((bits >> 3u16) & 7u16))
+    out.push(std.text.show(bits & 7u16))
     out
 }
 
@@ -121,23 +101,6 @@ priv fn check_daemon_version(info: procheiro_core.StatusInfo) -> procheiro_core.
     }
 }
 
-priv fn status_from_result(move response: procheiro_core.Response) -> Option<procheiro_core.StatusInfo> {
-    match response.result {
-        .Some(procheiro_core.ResultBody.Status(info)) => .Some(info),
-        .Some(procheiro_core.ResultBody.Search(_))
-        | .Some(procheiro_core.ResultBody.Preview(_))
-        | .Some(procheiro_core.ResultBody.Copy(_))
-        | .Some(procheiro_core.ResultBody.Pin(_))
-        | .Some(procheiro_core.ResultBody.Delete(_))
-        | .Some(procheiro_core.ResultBody.Pause(_))
-        | .Some(procheiro_core.ResultBody.Resume(_))
-        | .Some(procheiro_core.ResultBody.Clear(_))
-        | .Some(procheiro_core.ResultBody.Doctor(_))
-        | .Some(procheiro_core.ResultBody.Subscribe(_)) => .None,
-        .None => .None,
-    }
-}
-
 priv fn state_dir_check(
     paths_opt: Option<procheiro_core.Paths>,
     path_problem: Option<str>,
@@ -158,7 +121,7 @@ priv fn state_dir_check(
                     "state directory is not accessible: ${std.sys.IoKind.message(error.kind)}",
                 ),
             }
-            if info.kind != std.sys.FileKind.Dir {
+            if info.kind != .Dir {
                 return make_check("state_dir_permissions", false, "state directory path is not a directory")
             }
             let mode: u16 = info.mode & 0o777u16
@@ -176,11 +139,97 @@ priv fn state_dir_check(
 
 priv fn check_role(name: str) -> CheckRole {
     if name == "database" || name == "db" || name == "storage" || name == "sqlite" {
-        CheckRole.Database
+        .Database
     } else if name == "wayland" || name == "data_control" || name == "data-control" {
-        CheckRole.Wayland
+        .Wayland
     } else {
-        CheckRole.Other
+        .Other
+    }
+}
+
+priv fn probe_connection(
+    socket_path: str,
+) -> (procheiro_core.DoctorCheck, procheiro_core.DoctorCheck, bool) needs { std.sys.Unix, std.sys.Net } {
+    match call_daemon(socket_path, 1u64, procheiro_core.Command.Status) {
+        .Ok { response } => {
+            let socket_check = make_check("socket", true, "connected to ${socket_path}")
+            if response.error is .Some(err) {
+                let version = make_check(
+                    "daemon_version",
+                    false,
+                    "daemon rejected status request (${error_code_name(err.code)}): ${procheiro_core.bound_message(err.message)}",
+                )
+                return (socket_check, version, true)
+            }
+            let .Some(.Status(info)) = response.result else {
+                let version = make_check("daemon_version", false, "daemon returned an unexpected status response")
+                return (socket_check, version, true)
+            }
+            (socket_check, check_daemon_version(info), true)
+        },
+        .Failed { connected, message, .. } => {
+            if connected {
+                (
+                    make_check("socket", true, "connected to ${socket_path}"),
+                    make_check("daemon_version", false, message),
+                    true,
+                )
+            } else {
+                (
+                    make_check("socket", false, message),
+                    make_check("daemon_version", false, "daemon unreachable"),
+                    false,
+                )
+            }
+        },
+    }
+}
+
+priv fn probe_doctor(
+    socket_path: str,
+) -> (Vec<procheiro_core.DoctorCheck>, Option<str>) needs { std.sys.Unix, std.sys.Net } {
+    let checks: Vec<procheiro_core.DoctorCheck> = Vec.new<procheiro_core.DoctorCheck>()
+    match call_daemon(socket_path, 2u64, procheiro_core.Command.Doctor) {
+        .Failed { message, .. } => (checks, .Some(message)),
+        .Ok { response } => {
+            if response.error is .Some(err) {
+                let problem: str = "daemon rejected doctor request (${error_code_name(err.code)}): ${procheiro_core.bound_message(err.message)}"
+                return (checks, .Some(problem))
+            }
+            let .Some(.Doctor(report)) = response.result else {
+                return (checks, .Some("daemon returned an unexpected doctor response"))
+            }
+            for source in report.checks {
+                checks.push(make_check(source.name, source.passed, source.detail))
+            }
+            (checks, .None)
+        },
+    }
+}
+
+priv fn probe_daemon(
+    paths_opt: Option<procheiro_core.Paths>,
+    path_problem: Option<str>,
+) -> (procheiro_core.DoctorCheck, procheiro_core.DoctorCheck, Vec<procheiro_core.DoctorCheck>, Option<str>) needs { std.sys.Unix, std.sys.Net } {
+    match paths_opt {
+        .None => {
+            let problem: str = reason_or(path_problem, "path resolution failed")
+            (
+                make_check("socket", false, "cannot resolve socket path: ${problem}"),
+                make_check("daemon_version", false, "cannot resolve daemon socket path"),
+                Vec.new<procheiro_core.DoctorCheck>(),
+                .Some(problem),
+            )
+        },
+        .Some(paths) => {
+            let (socket_check, version_check, connected) = probe_connection(paths.socket_path)
+            if !connected {
+                let checks: Vec<procheiro_core.DoctorCheck> = Vec.new<procheiro_core.DoctorCheck>()
+                return (socket_check, version_check, checks, .Some("daemon unreachable"))
+            }
+            let (checks, failure) = probe_doctor(paths.socket_path)
+            (socket_check, version_check, checks, failure)
+        },
     }
 }
 
@@ -197,106 +246,20 @@ pub fn run_doctor() -> procheiro_core.DoctorReport needs { std.sys.Env, std.sys.
         },
     }
 
-    let socket_check: procheiro_core.DoctorCheck = make_check("socket", false, "not checked")
-    let daemon_version_check: procheiro_core.DoctorCheck = make_check("daemon_version", false, "not checked")
-    let daemon_checks: Vec<procheiro_core.DoctorCheck> = Vec.new<procheiro_core.DoctorCheck>()
-    let daemon_failure: Option<str> = .None
-
-    if paths_opt is .Some(paths) {
-        let connected: bool = false
-        match call_daemon(paths.socket_path, 1u64, procheiro_core.Command.Status) {
-            CallResult.Ok { response } => {
-                connected = true
-                socket_check = make_check("socket", true, "connected to ${paths.socket_path}")
-                if response.error is .Some(err) {
-                    daemon_version_check = make_check(
-                        "daemon_version",
-                        false,
-                        "daemon rejected status request (${error_code_name(err.code)}): ${procheiro_core.bound_message(err.message)}",
-                    )
-                } else {
-                    match status_from_result(response) {
-                        .Some(info) => daemon_version_check = check_daemon_version(info),
-                        .None => {
-                            daemon_version_check = make_check(
-                                "daemon_version",
-                                false,
-                                "daemon returned an unexpected status response",
-                            )
-                        },
-                    }
-                }
-            },
-            CallResult.Failed { connected: was_connected, message, .. } => {
-                connected = was_connected
-                if was_connected {
-                    socket_check = make_check("socket", true, "connected to ${paths.socket_path}")
-                    daemon_version_check = make_check("daemon_version", false, message)
-                } else {
-                    socket_check = make_check("socket", false, message)
-                    daemon_version_check = make_check("daemon_version", false, "daemon unreachable")
-                }
-            },
-        }
-        if connected {
-            match call_daemon(paths.socket_path, 2u64, procheiro_core.Command.Doctor) {
-                CallResult.Ok { response: doctor_response } => {
-                    if doctor_response.error is .Some(err) {
-                        daemon_failure = .Some(
-                            "daemon rejected doctor request (${error_code_name(err.code)}): ${procheiro_core.bound_message(err.message)}",
-                        )
-                    } else {
-                        match doctor_response.result {
-                            .Some(procheiro_core.ResultBody.Doctor(report)) => {
-                                for source in report.checks {
-                                    daemon_checks.push(make_check(source.name, source.passed, source.detail))
-                                }
-                            },
-                            .Some(procheiro_core.ResultBody.Status(_))
-                            | .Some(procheiro_core.ResultBody.Search(_))
-                            | .Some(procheiro_core.ResultBody.Preview(_))
-                            | .Some(procheiro_core.ResultBody.Copy(_))
-                            | .Some(procheiro_core.ResultBody.Pin(_))
-                            | .Some(procheiro_core.ResultBody.Delete(_))
-                            | .Some(procheiro_core.ResultBody.Pause(_))
-                            | .Some(procheiro_core.ResultBody.Resume(_))
-                            | .Some(procheiro_core.ResultBody.Clear(_))
-                            | .Some(procheiro_core.ResultBody.Subscribe(_)) => {
-                                daemon_failure = .Some("daemon returned an unexpected doctor response")
-                            },
-                            .None => {
-                                daemon_failure = .Some("daemon returned an empty doctor response")
-                            },
-                        }
-                    }
-                },
-                CallResult.Failed { message, .. } => {
-                    daemon_failure = .Some(message)
-                },
-            }
-        } else {
-            daemon_failure = .Some("daemon unreachable")
-        }
-    } else {
-        let problem: str = reason_or(path_problem, "path resolution failed")
-        socket_check = make_check("socket", false, "cannot resolve socket path: ${problem}")
-        daemon_version_check = make_check("daemon_version", false, "cannot resolve daemon socket path")
-        daemon_failure = .Some(problem)
-    }
-
+    let (socket_check, version_check, daemon_checks, daemon_failure) = probe_daemon(paths_opt, path_problem)
     let database_reported: bool = false
     let wayland_reported: bool = false
     let checks: Vec<procheiro_core.DoctorCheck> = Vec.with_capacity(6u64 + daemon_checks.len())
     checks.push(socket_check)
-    checks.push(daemon_version_check)
+    checks.push(version_check)
     checks.push(state_dir_check(paths_opt, path_problem))
-    for source in daemon_checks {
+    for source in move daemon_checks {
         match check_role(source.name) {
-            CheckRole.Database => database_reported = true,
-            CheckRole.Wayland => wayland_reported = true,
-            CheckRole.Other => (),
+            .Database => database_reported = true,
+            .Wayland => wayland_reported = true,
+            .Other => (),
         }
-        checks.push(make_check(source.name, source.passed, source.detail))
+        checks.push(source)
     }
     if !database_reported {
         let reason: str = reason_or(daemon_failure, "daemon doctor did not report database status")

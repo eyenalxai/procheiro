@@ -97,11 +97,7 @@ pub fn PinView.from_result(result: procheiro_core.EntryResult) -> PinView {
 pub fn safe_doctor_report(report: procheiro_core.DoctorReport) -> procheiro_core.DoctorReport {
     let checks: Vec<procheiro_core.DoctorCheck> = Vec.with_capacity(report.checks.len())
     for source in report.checks {
-        checks.push(procheiro_core.DoctorCheck {
-            name: source.name.clone(),
-            passed: source.passed,
-            detail: procheiro_core.bound_message(source.detail),
-        })
+        checks.push(make_check(source.name, source.passed, source.detail))
     }
     procheiro_core.DoctorReport { checks }
 }
@@ -162,28 +158,28 @@ priv fn format_doctor_human(report: procheiro_core.DoctorReport) -> Rendered {
 /// Renders an outcome in JSON or human form.
 pub fn render(move outcome: Outcome, mode: OutputMode) -> Rendered {
     match mode {
-        OutputMode.Json => render_json(outcome),
-        OutputMode.Human => render_human(outcome),
+        .Json => render_json(outcome),
+        .Human => render_human(outcome),
     }
 }
 
 priv fn render_json(move outcome: Outcome) -> Rendered {
     let code: u8 = EXIT_OK
     let body: str = match outcome {
-        Outcome.Status(info) => std.json.encode(info),
-        Outcome.Search(view) => {
+        .Status(info) => std.json.encode(info),
+        .Search(view) => {
             if view.regex_error is .Some(_) {
                 code = EXIT_USAGE
             }
             std.json.encode(view)
         },
-        Outcome.Copy(result) => std.json.encode(result),
-        Outcome.Pin(view) => std.json.encode(view),
-        Outcome.Delete(result) => std.json.encode(result),
-        Outcome.Pause(result) => std.json.encode(result),
-        Outcome.Resume(result) => std.json.encode(result),
-        Outcome.Clear(result) => std.json.encode(result),
-        Outcome.Doctor(report) => {
+        .Copy(result) => std.json.encode(result),
+        .Pin(view) => std.json.encode(view),
+        .Delete(result) => std.json.encode(result),
+        .Pause(result) => std.json.encode(result),
+        .Resume(result) => std.json.encode(result),
+        .Clear(result) => std.json.encode(result),
+        .Doctor(report) => {
             for check in report.checks {
                 if !check.passed {
                     code = EXIT_DOCTOR_FAILED
@@ -199,8 +195,8 @@ priv fn render_json(move outcome: Outcome) -> Rendered {
 
 priv fn render_human(move outcome: Outcome) -> Rendered {
     match outcome {
-        Outcome.Status(info) => Rendered { stdout: format_status(info), stderr: .None, code: EXIT_OK },
-        Outcome.Search(view) => {
+        .Status(info) => Rendered { stdout: format_status(info), stderr: .None, code: EXIT_OK },
+        .Search(view) => {
             let out: str = ""
             if view.entries.is_empty() {
                 out.push("no entries\n")
@@ -216,7 +212,7 @@ priv fn render_human(move outcome: Outcome) -> Rendered {
             let code: u8 = if view.regex_error is .Some(_) { EXIT_USAGE } else { EXIT_OK }
             Rendered { stdout: out, stderr, code }
         },
-        Outcome.Copy(result) => {
+        .Copy(result) => {
             let out: str = if result.copied {
                 "copied entry ${result.id}\n"
             } else {
@@ -224,7 +220,7 @@ priv fn render_human(move outcome: Outcome) -> Rendered {
             }
             Rendered { stdout: out, stderr: .None, code: EXIT_OK }
         },
-        Outcome.Pin(view) => {
+        .Pin(view) => {
             let out: str = if view.entry.pinned {
                 "pinned entry ${view.entry.id}\n"
             } else {
@@ -232,7 +228,7 @@ priv fn render_human(move outcome: Outcome) -> Rendered {
             }
             Rendered { stdout: out, stderr: .None, code: EXIT_OK }
         },
-        Outcome.Delete(result) => {
+        .Delete(result) => {
             let out: str = if result.deleted {
                 "deleted entry ${result.id}\n"
             } else {
@@ -240,7 +236,7 @@ priv fn render_human(move outcome: Outcome) -> Rendered {
             }
             Rendered { stdout: out, stderr: .None, code: EXIT_OK }
         },
-        Outcome.Pause(result) => {
+        .Pause(result) => {
             let out: str = if result.paused {
                 "capture paused\n"
             } else {
@@ -248,7 +244,7 @@ priv fn render_human(move outcome: Outcome) -> Rendered {
             }
             Rendered { stdout: out, stderr: .None, code: EXIT_OK }
         },
-        Outcome.Resume(result) => {
+        .Resume(result) => {
             let out: str = if !result.paused {
                 "capture resumed\n"
             } else {
@@ -256,7 +252,7 @@ priv fn render_human(move outcome: Outcome) -> Rendered {
             }
             Rendered { stdout: out, stderr: .None, code: EXIT_OK }
         },
-        Outcome.Clear(result) => {
+        .Clear(result) => {
             let out: str = ""
             out.push("entries_removed: ${result.entries_removed}\n")
             out.push("blobs_removed: ${result.blobs_removed}\n")
@@ -268,6 +264,6 @@ priv fn render_human(move outcome: Outcome) -> Rendered {
             out.push("note: removal is logical, not guaranteed physical erasure\n")
             Rendered { stdout: out, stderr: .None, code: EXIT_OK }
         },
-        Outcome.Doctor(report) => format_doctor_human(report),
+        .Doctor(report) => format_doctor_human(report),
     }
 }

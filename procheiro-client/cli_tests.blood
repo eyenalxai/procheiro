@@ -119,7 +119,7 @@ priv fn serve_one_connection(
         error => fail serve_failure(std.text.show(error)),
     }
     match reply {
-        Reply.Frame(response) => {
+        .Frame(response) => {
             let encoded = try {
                 procheiro_core.encode_response_frame(response)?
             } catch {
@@ -127,8 +127,8 @@ priv fn serve_one_connection(
             }
             send_raw(server, encoded)?
         },
-        Reply.Raw(text) => send_raw(server, text)?,
-        Reply.Close => (),
+        .Raw(text) => send_raw(server, text)?,
+        .Close => (),
     }
     request
 }
@@ -198,8 +198,8 @@ priv fn run_case_replies(
                 let run_code: u8 = procheiro_client.run_args(args)
                 let joined = std.tasks.Task.join(move server)
                 let seen_requests: Vec<procheiro_core.Request> = match joined {
-                    std.Result.Ok { value } => value,
-                    std.Result.Err { error } => fail error,
+                    .Ok(value) => value,
+                    .Err(error) => fail error,
                 }
                 (run_code, seen_requests)
             }
@@ -744,6 +744,35 @@ test "doctor fails on missing or unparseable daemon versions" {
     }
 }
 
+priv fn assert_usage_human(
+    args: [str],
+    category: str,
+    forbidden: str,
+) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
+    let result = run_case(args, Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
+    assert result.probed_code == procheiro_client.EXIT_USAGE
+    assert result.stdout.is_empty()
+    assert result.stderr.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES
+    assert result.stderr.contains("usage: ${category}")
+    assert !result.stderr.contains(forbidden)
+    result
+}
+
+priv fn assert_usage_json(
+    args: [str],
+    category: str,
+    forbidden: str,
+) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
+    let result = run_case(args, Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
+    assert result.probed_code == procheiro_client.EXIT_USAGE
+    assert result.stdout.is_empty()
+    assert result.stderr.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES
+    assert result.stderr.contains("\"code\":\"usage\"")
+    assert result.stderr.contains("usage: ${category}")
+    assert !result.stderr.contains(forbidden)
+    result
+}
+
 test "usage errors exit 2 without echoing search queries" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         let human = run_case(
@@ -753,7 +782,7 @@ test "usage errors exit 2 without echoing search queries" {
         )?
         assert human.probed_code == procheiro_client.EXIT_USAGE
         assert human.stdout.is_empty()
-        assert human.stderr.contains("error:")
+        assert human.stderr.contains("usage: invalid option value")
         assert !human.stderr.contains(SECRET_QUERY)
 
         let json = run_case(
@@ -764,7 +793,7 @@ test "usage errors exit 2 without echoing search queries" {
         assert json.probed_code == procheiro_client.EXIT_USAGE
         let body = std.json.decode<procheiro_client.ErrorBody>(json.stderr.trim())?
         assert body.code == "usage"
-        assert body.message.contains("missing required")
+        assert body.message == "usage: missing required argument"
 
         let missing_query = run_case(
             ["--json", "search"],
@@ -775,6 +804,47 @@ test "usage errors exit 2 without echoing search queries" {
         let missing_body = std.json.decode<procheiro_client.ErrorBody>(missing_query.stderr.trim())?
         assert missing_body.code == "usage"
         assert missing_body.message == "search requires a query"
+    }
+}
+
+test "parse usage errors are bounded and redact raw tokens in both modes" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let bad_limit = "not-a-number-MARKER"
+        let human_limit = assert_usage_human(
+            ["search", "--limit", bad_limit.clone(), SECRET_QUERY],
+            "invalid option value",
+            bad_limit,
+        )?
+        assert !human_limit.stderr.contains(SECRET_QUERY)
+        let json_limit = assert_usage_json(
+            ["--json", "search", "--limit", bad_limit.clone(), SECRET_QUERY],
+            "invalid option value",
+            bad_limit,
+        )?
+        assert !json_limit.stderr.contains(SECRET_QUERY)
+
+        let flag = "--unknown-flag-MARKER"
+        let human_flag = assert_usage_human(["status", flag.clone()], "unknown option", flag)?
+        assert human_flag.stderr.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES
+        let json_flag = assert_usage_json(["--json", "status", flag.clone()], "unknown option", flag)?
+        assert json_flag.stderr.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES
+
+        let command = "unknown-command-MARKER"
+        let human_command = assert_usage_human([command.clone()], "unknown command", command)?
+        assert human_command.stderr.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES
+        let json_command = assert_usage_json(["--json", command.clone()], "unknown command", command)?
+        assert json_command.stderr.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES
+
+        let huge: str = ""
+        for _ in 0..2000u64 {
+            huge.push("z")
+        }
+        let human_huge = assert_usage_human([huge.clone()], "unknown command", "zzzz")?
+        assert !human_huge.stderr.contains("zzzzzzzz")
+        assert human_huge.stderr.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES
+        let json_huge = assert_usage_json(["--json", huge], "unknown command", "zzzz")?
+        assert !json_huge.stderr.contains("zzzzzzzz")
+        assert json_huge.stderr.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES
     }
 }
 
@@ -936,10 +1006,16 @@ test "broken stdout pipe is normal while other output errors are internal" {
             assert broken == procheiro_client.EXIT_DOCTOR_FAILED
             let version = procheiro_client.run_args(["--version"])
             assert version == procheiro_client.EXIT_OK
+            let help = procheiro_client.run_args(["--help"])
+            assert help == procheiro_client.EXIT_OK
         }
         provide { std.sys.Env.Empty, std.sys.Stdio.Full } {
             let full = procheiro_client.run_args(["doctor"])
             assert full == procheiro_client.EXIT_INTERNAL
+            let full_version = procheiro_client.run_args(["--version"])
+            assert full_version == procheiro_client.EXIT_INTERNAL
+            let full_help = procheiro_client.run_args(["--help"])
+            assert full_help == procheiro_client.EXIT_INTERNAL
         }
     }
 }

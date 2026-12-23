@@ -97,7 +97,9 @@ pub fn after_help() -> str {
     out
 }
 
-/// Scans `--json`/`--human` before parsing so usage errors honor the requested mode.
+/// Pre-reads only the two output flags so a refused parse can pick JSON vs human error rendering.
+/// Full option parsing and validation stay in `cli.parse_spec`; this narrow scan neither accepts
+/// nor rejects arguments, and exists because a refused parse has no decoded `OutputMode`.
 pub fn requested_output(args: [str]) -> OutputMode {
     let mode: OutputMode = .Human
     let end_opts = false
@@ -118,14 +120,28 @@ pub fn requested_output(args: [str]) -> OutputMode {
     mode
 }
 
+/// Stable, token-free category for a refused command line.
+pub fn usage_category(error: cli.ParseError) -> str {
+    match error {
+        .UnknownFlag { .. } => "unknown option",
+        .UnknownSubcommand { .. } => "unknown command",
+        .UnexpectedArgument { .. } => "unexpected argument",
+        .UnexpectedValue { .. } => "unexpected value",
+        .MissingValue { .. } => "missing option value",
+        .InvalidValue { .. } => "invalid option value",
+        .Duplicate { .. } => "duplicate option",
+        .MissingRequired { .. } => "missing required argument",
+        .MissingSubcommand { .. } => "missing command",
+        .Conflict { .. } => "conflicting options",
+        .MissingDependency { .. } => "missing required option",
+        .Custom { .. } => "invalid command line",
+    }
+}
+
 pub fn parse_args(args: [str]) -> Cli fails { cli.Usage } {
-    let base: cli.Spec = cli.with_after_help(
+    let spec: cli.Spec = cli.with_after_help(
         cli.with_version(cli.describe<Cli>(PROGRAM_NAME), "${PROGRAM_NAME} ${CLIENT_VERSION}"),
         after_help(),
     )
-    let spec: cli.Spec = match requested_output(args) {
-        OutputMode.Human => cli.with_error_style(move base, cli.ErrorStyle.Clap),
-        OutputMode.Json => cli.with_error_style(move base, cli.ErrorStyle.Compact { prefix: "" }),
-    }
     cli.parse_spec<Cli>(move spec, args)?
 }

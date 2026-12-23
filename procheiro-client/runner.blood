@@ -24,6 +24,12 @@ priv enum Expect {
     Doctor,
 }
 
+@derive(Copy)
+priv enum WriteOutcome {
+    Normal,
+    Failed { exit_code: u8 },
+}
+
 priv struct ErrorDetails {
     priv exit_code: u8,
     priv code: str,
@@ -43,66 +49,62 @@ priv fn outcome_from_response(move response: procheiro_core.Response, expect: Ex
         }
     }
     match response.result {
-        .Some(procheiro_core.ResultBody.Status(info)) => {
+        .Some(.Status(info)) => {
             if expect != Expect.Status {
                 fail unexpected_result("daemon returned an unexpected status result")
             }
             Outcome.Status(info)
         },
-        .Some(procheiro_core.ResultBody.Search(results)) => {
+        .Some(.Search(results)) => {
             if expect != Expect.Search {
                 fail unexpected_result("daemon returned an unexpected search result")
             }
             Outcome.Search(SearchView.from_results(results))
         },
-        .Some(procheiro_core.ResultBody.Preview(_)) => {
-            fail unexpected_result("daemon returned an unexpected preview result")
-        },
-        .Some(procheiro_core.ResultBody.Copy(result)) => {
+        .Some(.Preview(_)) => fail unexpected_result("daemon returned an unexpected preview result"),
+        .Some(.Copy(result)) => {
             if expect != Expect.Copy {
                 fail unexpected_result("daemon returned an unexpected copy result")
             }
             Outcome.Copy(result)
         },
-        .Some(procheiro_core.ResultBody.Pin(result)) => {
+        .Some(.Pin(result)) => {
             if expect != Expect.Pin {
                 fail unexpected_result("daemon returned an unexpected pin result")
             }
             Outcome.Pin(PinView.from_result(result))
         },
-        .Some(procheiro_core.ResultBody.Delete(result)) => {
+        .Some(.Delete(result)) => {
             if expect != Expect.Delete {
                 fail unexpected_result("daemon returned an unexpected delete result")
             }
             Outcome.Delete(result)
         },
-        .Some(procheiro_core.ResultBody.Pause(result)) => {
+        .Some(.Pause(result)) => {
             if expect != Expect.Pause {
                 fail unexpected_result("daemon returned an unexpected pause result")
             }
             Outcome.Pause(result)
         },
-        .Some(procheiro_core.ResultBody.Resume(result)) => {
+        .Some(.Resume(result)) => {
             if expect != Expect.Resume {
                 fail unexpected_result("daemon returned an unexpected resume result")
             }
             Outcome.Resume(result)
         },
-        .Some(procheiro_core.ResultBody.Clear(result)) => {
+        .Some(.Clear(result)) => {
             if expect != Expect.Clear {
                 fail unexpected_result("daemon returned an unexpected clear result")
             }
             Outcome.Clear(result)
         },
-        .Some(procheiro_core.ResultBody.Doctor(report)) => {
+        .Some(.Doctor(report)) => {
             if expect != Expect.Doctor {
                 fail unexpected_result("daemon returned an unexpected doctor result")
             }
             Outcome.Doctor(safe_doctor_report(report))
         },
-        .Some(procheiro_core.ResultBody.Subscribe(_)) => {
-            fail unexpected_result("daemon returned an unexpected subscribe result")
-        },
+        .Some(.Subscribe(_)) => fail unexpected_result("daemon returned an unexpected subscribe result"),
         .None => fail unexpected_result("daemon response has no result"),
     }
 }
@@ -117,8 +119,8 @@ priv fn execute_wire(
         error => fail RunError.Path { message: path_error_text(error) },
     }
     match call_daemon(paths.socket_path, 1u64, command) {
-        CallResult.Failed { code, message, .. } => fail RunError.Transport { code, message },
-        CallResult.Ok { response } => outcome_from_response(response, expect)?,
+        .Failed { code, message, .. } => fail RunError.Transport { code, message },
+        .Ok { response } => outcome_from_response(response, expect)?,
     }
 }
 
@@ -130,9 +132,9 @@ priv fn validate_limit(limit: u64) -> () fails { RunError } {
 
 pub fn execute_command(move command: Subcommand) -> Outcome needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } fails { RunError } {
     match command {
-        Subcommand.Doctor => Outcome.Doctor(safe_doctor_report(run_doctor())),
-        Subcommand.Status => execute_wire(procheiro_core.Command.Status, Expect.Status)?,
-        Subcommand.Search { query, limit } => {
+        .Doctor => Outcome.Doctor(safe_doctor_report(run_doctor())),
+        .Status => execute_wire(procheiro_core.Command.Status, Expect.Status)?,
+        .Search { query, limit } => {
             if query.is_empty() {
                 fail RunError.Usage { message: "search requires a query" }
             }
@@ -140,57 +142,64 @@ pub fn execute_command(move command: Subcommand) -> Outcome needs { std.sys.Env,
             let text: str = std.text.join(query, " ")
             execute_wire(procheiro_core.Command.Search { query: text, limit }, Expect.Search)?
         },
-        Subcommand.List { limit } => {
+        .List { limit } => {
             validate_limit(limit)?
             execute_wire(procheiro_core.Command.Search { query: "", limit }, Expect.Search)?
         },
-        Subcommand.Copy { id } => execute_wire(procheiro_core.Command.Copy { id }, Expect.Copy)?,
-        Subcommand.Pin { id, unpin } => {
+        .Copy { id } => execute_wire(procheiro_core.Command.Copy { id }, Expect.Copy)?,
+        .Pin { id, unpin } => {
             execute_wire(procheiro_core.Command.Pin { id, pinned: !unpin }, Expect.Pin)?
         },
-        Subcommand.Delete { id } => execute_wire(procheiro_core.Command.Delete { id }, Expect.Delete)?,
-        Subcommand.Pause => execute_wire(procheiro_core.Command.Pause, Expect.Pause)?,
-        Subcommand.Resume => execute_wire(procheiro_core.Command.Resume, Expect.Resume)?,
-        Subcommand.Clear => execute_wire(procheiro_core.Command.Clear, Expect.Clear)?,
+        .Delete { id } => execute_wire(procheiro_core.Command.Delete { id }, Expect.Delete)?,
+        .Pause => execute_wire(procheiro_core.Command.Pause, Expect.Pause)?,
+        .Resume => execute_wire(procheiro_core.Command.Resume, Expect.Resume)?,
+        .Clear => execute_wire(procheiro_core.Command.Clear, Expect.Clear)?,
     }
 }
 
 priv fn report_usage(move usage: cli.Usage, mode: OutputMode) -> u8 needs { std.sys.Stdio } {
     if usage.code == 0 {
-        return cli.report(usage)
-    }
-    if mode is OutputMode.Json {
-        let body: ErrorBody = ErrorBody {
-            code: "usage",
-            message: procheiro_core.bound_message(usage.message.trim()),
+        return match write_stdout_or_report(usage.message, mode) {
+            .Normal => EXIT_OK,
+            .Failed { exit_code } => exit_code,
         }
-        std.sys.Stdio.eprintln(std.json.encode(body))
-        return EXIT_USAGE
     }
-    cli.report(usage)
+    let category: str = match usage.kind {
+        .Error { err } => procheiro_client.usage_category(err),
+        .Help { .. } => "help",
+        .Version => "version",
+        .Completion { .. } => "completion",
+    }
+    if mode is .Json {
+        let body: ErrorBody = ErrorBody { code: "usage", message: "usage: ${category}" }
+        let encoded: str = std.json.encode(body)
+        return cli.report(cli.refuse(move encoded))
+    }
+    let message: str = "usage: ${category}; run 'procheiro-client --help' for usage"
+    cli.report(cli.refuse(move message))
 }
 
 priv fn error_details(move error: RunError) -> ErrorDetails {
     match error {
-        RunError.Usage { message } => ErrorDetails {
+        .Usage { message } => ErrorDetails {
             exit_code: EXIT_USAGE,
             code: "usage",
             message,
             prefix: .None,
         },
-        RunError.Path { message } => ErrorDetails {
+        .Path { message } => ErrorDetails {
             exit_code: EXIT_DAEMON_UNAVAILABLE,
             code: "path_error",
             message,
             prefix: .None,
         },
-        RunError.Transport { code, message } => ErrorDetails {
+        .Transport { code, message } => ErrorDetails {
             exit_code: EXIT_DAEMON_UNAVAILABLE,
             code,
             message,
             prefix: .None,
         },
-        RunError.Daemon { code, message } => {
+        .Daemon { code, message } => {
             let prefix: str = "daemon error (${code}): "
             ErrorDetails {
                 exit_code: EXIT_DAEMON_ERROR,
@@ -199,7 +208,7 @@ priv fn error_details(move error: RunError) -> ErrorDetails {
                 prefix: .Some(prefix),
             }
         },
-        RunError.Internal { message } => ErrorDetails {
+        .Internal { message } => ErrorDetails {
             exit_code: EXIT_INTERNAL,
             code: "internal",
             message,
@@ -211,7 +220,7 @@ priv fn error_details(move error: RunError) -> ErrorDetails {
 priv fn emit_run_error(mode: OutputMode, move error: RunError) -> u8 needs { std.sys.Stdio } {
     let details: ErrorDetails = error_details(move error)
     let message: str = procheiro_core.bound_message(details.message)
-    if mode is OutputMode.Json {
+    if mode is .Json {
         let body: ErrorBody = ErrorBody { code: details.code, message }
         std.sys.Stdio.eprintln(std.json.encode(body))
     } else {
@@ -231,6 +240,22 @@ priv fn report_output_error(mode: OutputMode, error: std.sys.IoError) -> u8 need
     )
 }
 
+priv fn write_stdout_or_report(text: str, mode: OutputMode) -> WriteOutcome needs { std.sys.Stdio } {
+    if text.is_empty() {
+        return .Normal
+    }
+    let io_failure: Option<std.sys.IoError> = try {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
+        .None
+    } catch {
+        error => .Some(error),
+    }
+    match io_failure {
+        .Some(error) => .Failed { exit_code: report_output_error(mode, error) },
+        .None => .Normal,
+    }
+}
+
 pub fn run_args(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net } {
     let parsed: Cli = try {
         parse_args(args)?
@@ -244,16 +269,9 @@ pub fn run_args(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.F
         error => return emit_run_error(mode, move error),
     }
     let rendered: Rendered = render(outcome, mode)
-    if !rendered.stdout.is_empty() {
-        let io_failure: Option<std.sys.IoError> = try {
-            let _ = std.sys.Stdio.write_out_or_broken_pipe(rendered.stdout)?
-            .None
-        } catch {
-            error => .Some(error),
-        }
-        if io_failure is .Some(error) {
-            return report_output_error(mode, error)
-        }
+    match write_stdout_or_report(rendered.stdout, mode) {
+        .Failed { exit_code } => return exit_code,
+        .Normal => (),
     }
     if rendered.stderr is .Some(text) {
         std.sys.Stdio.eprintln(text)
