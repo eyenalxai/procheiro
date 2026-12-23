@@ -1,0 +1,552 @@
+/// Throwaway PROCH-10 prototype: layer-shell clipboard picker with mock entries.
+/// Not part of Procheiro v1 and not a source of truth.
+namespace picker
+
+const W: f32 = 720.0
+const H: f32 = 480.0
+const ROW_H: f32 = 44.0
+
+enum Msg {
+    Query(str),
+    Select(u64),
+    Filter(u64),
+    Up,
+    Down,
+    Paste,
+    Copy,
+    Plain,
+    Pin,
+    Delete,
+    Close,
+}
+
+struct Row {
+    kind: str,
+    title: str,
+    detail: str,
+    preview: str,
+    pinned: bool,
+}
+
+struct Palette {
+    bg: ui.Color,
+    surface: ui.Color,
+    border: ui.Color,
+    text: ui.Color,
+    muted: ui.Color,
+    accent: ui.Color,
+    selected_bg: ui.Color,
+    selected_text: ui.Color,
+    selected_border: ui.Color,
+}
+
+struct Picker {
+    query: str,
+    rows: Vec<Row>,
+    visible: Vec<u64>,
+    selected: u64,
+    filter: u64,
+    last: str,
+    query_edits: u64,
+    key_events: u64,
+    image: ui.ImageId,
+    has_image: bool,
+    pal: Palette,
+    list: ui.VList,
+    list_height: f32,
+}
+
+fn read_file_or(path: str, fallback: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => fallback.clone(),
+        std.Malformed { .. } => fallback.clone(),
+    }
+}
+
+fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
+    try { std.os.env(name)? } catch { NotFound {} => fallback.clone() }
+}
+
+fn trim_quotes(raw: str) -> str {
+    let t = raw.trim()
+    if t.len() >= 2u64 && t.starts_with("\"") && t.ends_with("\"") {
+        return t[1u64..t.len() - 1u64].clone()
+    }
+    t.clone()
+}
+
+fn toml_value(text: str, section: str, key: str) -> Option<str> {
+    let in_section: bool = section.is_empty()
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        if line.starts_with("[") && line.ends_with("]") {
+            let name = line[1u64..line.len() - 1u64].trim()
+            in_section = name == section
+            continue
+        }
+        if !in_section { continue }
+        let eq = line.find("=") catch { NotFound {} => continue }
+        if line[0u64..eq].trim() != key { continue }
+        let raw_value = line[eq + 1u64..line.len()].trim()
+        let hash_at = raw_value.find(" #") catch { NotFound {} => return .Some(trim_quotes(raw_value)) }
+        return .Some(trim_quotes(raw_value[0u64..hash_at]))
+    }
+    .None
+}
+
+fn hex_digit(c: u32) -> u32 {
+    if c >= 48u32 && c <= 57u32 { c - 48u32 }
+    else if c >= 97u32 && c <= 102u32 { c - 97u32 + 10u32 }
+    else if c >= 65u32 && c <= 70u32 { c - 65u32 + 10u32 }
+    else { 0u32 }
+}
+
+fn parse_hex(raw: str, fallback: u32) -> u32 {
+    let t = raw.trim()
+    let h = if t.starts_with("#") { t[1u64..t.len()].clone() } else { t.clone() }
+    if h.len() != 6u64 { return fallback }
+    let v: u32 = 0u32
+    for c: u32 in h.chars() {
+        v = (v << 4u32) | hex_digit(c)
+    }
+    v
+}
+
+fn resolve_named(colors: str, raw: str, fallback: u32) -> u32 {
+    if raw.starts_with("hyprland.") {
+        if toml_value(colors, "", "active_border_color") is .Some(v) { return parse_hex(v, fallback) }
+        if toml_value(colors, "", "accent") is .Some(v) { return parse_hex(v, fallback) }
+        if toml_value(colors, "", "foreground") is .Some(v) { return parse_hex(v, fallback) }
+        return fallback
+    }
+    parse_hex(raw, fallback)
+}
+
+fn parse_alpha(shell: str, key: str, fallback: f32) -> f32 {
+    let Some(raw) = toml_value(shell, "menu", key) else { return fallback }
+    let v: f64 = try { std.num.parse_f64(raw)? } catch { std.Malformed { .. } => fallback.to_f64() }
+    let fv = v.to_f32()
+    if !(fv >= 0.0 && fv <= 1.0) { fallback } else { fv }
+}
+
+fn menu_color(colors: str, shell: str, key: str, fallback_hex: str, alpha_key: str, fallback_alpha: f32, fallback_rgb: u32) -> ui.Color {
+    let alpha = parse_alpha(shell, alpha_key, fallback_alpha)
+    let raw: str = match toml_value(shell, "menu", key) {
+        .Some(v) => v,
+        .None => match toml_value(colors, "", key) {
+            .Some(v) => v,
+            .None => fallback_hex.clone(),
+        },
+    }
+    let rgb = resolve_named(colors, raw, fallback_rgb)
+    ui.Color.from_rgb(rgb, alpha)
+}
+
+fn palette_from_omarchy(colors: str, shell: str) -> Palette {
+    let bg = menu_color(colors, shell, "background", "#1a1b26", "background-alpha", 1.0, 0x1a1b26u32)
+    let text = menu_color(colors, shell, "text", "#a9b1d6", "text-alpha", 1.0, 0xa9b1d6u32)
+    let border = menu_color(colors, shell, "border", "#7aa2f7", "border-alpha", 1.0, 0x7aa2f7u32)
+    let selected_bg = menu_color(colors, shell, "selected-background", "#a9b1d6", "selected-background-alpha", 0.08, 0xa9b1d6u32)
+    let selected_text = menu_color(colors, shell, "selected-text", "#7aa2f7", "selected-text-alpha", 1.0, 0x7aa2f7u32)
+    let selected_border = menu_color(colors, shell, "selected-border", "#7aa2f7", "selected-border-alpha", 0.25, 0x7aa2f7u32)
+    let muted_raw = match toml_value(colors, "", "muted") { .Some(v) => v, .None => "" }
+    let accent_raw = match toml_value(colors, "", "accent") { .Some(v) => v, .None => "" }
+    let muted = if muted_raw.is_empty() { ui.Color.mix_srgb(text, bg, 0.45) } else { ui.Color.from_rgb(parse_hex(muted_raw, 0x565f89u32), 1.0) }
+    let accent = if accent_raw.is_empty() { ui.Color.from_rgb(0x7aa2f7u32, 1.0) } else { ui.Color.from_rgb(parse_hex(accent_raw, 0x7aa2f7u32), 1.0) }
+    let surface = ui.Color.mix_srgb(bg, text, 0.07)
+    Palette { bg, surface, border, text, muted, accent, selected_bg, selected_text, selected_border }
+}
+
+fn make_rows() -> Vec<Row> {
+    let rows: Vec<Row> = Vec.new<Row>()
+    rows.push(Row { kind: "text", title: "git rebase -i origin/main", detail: "text/plain · pinned · 2 min ago", preview: "git rebase -i origin/main\n\n# Rebase commits and edit the todo list.\n# Save and close to start.", pinned: true })
+    rows.push(Row { kind: "url", title: "https://example.com/docs/procheiro/picker", detail: "text/uri-list · 8 min ago", preview: "example.com\n/docs/procheiro/picker\nOffline preview; no network fetch.", pinned: false })
+    rows.push(Row { kind: "image", title: "image.png", detail: "image/png · 2400×1600 · 1.4 MB", preview: "Uploaded image preview via pkg/ui texture.", pinned: false })
+    rows.push(Row { kind: "text", title: "layer-shell 720×480 FloatingPanel ready", detail: "text/plain · 12 min ago", preview: "layer-shell 720×480 FloatingPanel ready\nExclusive keyboard · Overlay layer · no open/close motion", pinned: false })
+    rows.push(Row { kind: "file", title: "3 files: notes.md, spec.md, picker.blood", detail: "text/uri-list · 20 min ago", preview: "file:///tmp/notes.md\nfile:///tmp/spec.md\nfile:///tmp/picker.blood", pinned: false })
+    for i in 0..495u64 {
+        let kind = if i % 11u64 == 0u64 { "url" } else { "text" }
+        let title = if kind == "url" {
+            "https://example.org/item/${i + 1u64}/details?token=demo"
+        } else {
+            "clipboard entry ${i + 6u64}: $ cargo test --workspace --all-targets"
+        }
+        let detail = if kind == "url" { "text/uri-list · ${i + 6u64} min ago" } else { "text/plain · ${i + 6u64} min ago" }
+        let preview = title.clone()
+        rows.push(Row { kind, title, detail, preview, pinned: false })
+    }
+    rows
+}
+
+fn build_list(visible_count: u64, height: f32) -> ui.VList {
+    let heights: Vec<i64> = Vec.with_capacity(visible_count)
+    let heads: Vec<bool> = Vec.with_capacity(visible_count)
+    for _ in 0..visible_count {
+        heights.push(ui.engine.units(ROW_H))
+        heads.push(false)
+    }
+    ui.VList.from(visible_count + 64u64, 0u64, heights, heads, height, 0.0)
+}
+
+fn row_matches(s: Picker, idx: u64) -> bool {
+    let row = s.rows[idx]
+    if s.filter == 1u64 && !row.pinned { return false }
+    if s.filter == 2u64 && row.kind != "text" { return false }
+    if s.filter == 3u64 && row.kind != "url" { return false }
+    if s.filter == 4u64 && row.kind != "image" { return false }
+    if s.query.is_empty() { return true }
+    let q = s.query.trim()
+    if q.is_empty() { return true }
+    row.title.contains(q) || row.preview.contains(q) || row.detail.contains(q)
+}
+
+fn recompute(mut s: Picker) {
+    let next: Vec<u64> = Vec.new<u64>()
+    for i in 0..s.rows.len() {
+        if row_matches(s, i) { next.push(i) }
+    }
+    let count = next.len()
+    s.visible = move next
+    if count == 0u64 { s.selected = 0u64 }
+    else if s.selected >= count { s.selected = count - 1u64 }
+    s.list = build_list(count, s.list_height)
+    if count > 0u64 {
+        let _ = s.list.scroll_to(ui.engine.units(ROW_H) * s.selected.to_i64())
+    }
+}
+
+fn selected_row(s: Picker) -> Option<u64> {
+    if s.visible.is_empty() { return .None }
+    let at = if s.selected >= s.visible.len() { s.visible.len() - 1u64 } else { s.selected }
+    .Some(s.visible[at])
+}
+
+fn scroll_selected(mut s: Picker) {
+    if s.visible.is_empty() { return }
+    let _ = s.list.scroll_to(ui.engine.units(ROW_H) * s.selected.to_i64())
+}
+
+fn checker(side: u64) -> Vec<u8> {
+    let px: Vec<u8> = Vec.with_capacity(side * side * 4u64)
+    for y in 0..side {
+        for x in 0..side {
+            let on = ((x / 8u64) + (y / 8u64)) % 2u64 == 0u64
+            let r: u8 = if on { 122u8 } else { 38u8 }
+            let g: u8 = if on { 162u8 } else { 46u8 }
+            let b: u8 = if on { 247u8 } else { 72u8 }
+            px.push(r)
+            px.push(g)
+            px.push(b)
+            px.push(255u8)
+        }
+    }
+    px
+}
+
+fn draw_chip(mut v: ui.View<Msg>, key: str, label: str, active: bool, idx: u64, pal: Palette) {
+    let st = if active {
+        v.style(ui.Style {
+            bg: .Some(pal.selected_bg), color: .Some(pal.selected_text)
+            radius: 8.0, border_w: 1.0, border: .Some(pal.selected_border)
+            pad: ui.Insets.xy(10.0, 4.0), font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(pal.surface), color: .Some(pal.muted)
+            radius: 8.0, border_w: 1.0, border: .Some(pal.border)
+            pad: ui.Insets.xy(10.0, 4.0), font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+        })
+    }
+    v.button_styled(key, label, st, Msg.Filter(idx))
+}
+
+fn row_visuals(s: Picker) -> u64 {
+    let _ = s
+    0u64
+}
+
+fn draw_picker(s: Picker, mut v: ui.View<Msg>) {
+    let pal = s.pal
+    let root_st = v.style(ui.Style {
+        bg: .Some(pal.bg), color: .Some(pal.text)
+        radius: 12.0, border_w: 1.0, border: .Some(pal.border)
+        clip_children: true, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.35
+    })
+    let search_bar_st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 8.0) })
+    let search_st = v.style(ui.Style {
+        bg: .Some(pal.surface), color: .Some(pal.text)
+        radius: 8.0, border_w: 1.0, border: .Some(pal.border)
+        font: ui.Font.sized(14.0, ui.FACE_REGULAR)
+    })
+    let filter_bar_st = v.style(ui.Style { pad: ui.Insets { left: 16.0, right: 16.0, top: 0.0, bottom: 8.0, specified: true } })
+    let body_st = v.style(ui.Style { pad: ui.Insets { left: 12.0, right: 12.0, top: 0.0, bottom: 8.0, specified: true } })
+    let preview_st = v.style(ui.Style {
+        bg: .Some(pal.surface), radius: 10.0, border_w: 1.0, border: .Some(pal.border)
+        pad: ui.Insets.all(14.0), clip_children: true
+    })
+    let footer_st = v.style(ui.Style {
+        pad: ui.Insets.xy(16.0, 8.0), border_w: 1.0, border: .Some(pal.border)
+    })
+    let title_st = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+    let detail_st = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+    let mono_st = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    let label_st = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) })
+    let accent_st = v.style(ui.Style { color: .Some(pal.accent), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
+    let hint_st = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root_st }, |mut v| {
+        v.key(.Escape, ui.Mods {}, Msg.Close)
+        v.key(.Up, ui.Mods {}, Msg.Up)
+        v.key(.Down, ui.Mods {}, Msg.Down)
+        v.key(.Enter, ui.Mods {}, Msg.Paste)
+        v.key(.Enter, ui.Mods { cmd: true }, Msg.Copy)
+        v.key(.Enter, ui.Mods { shift: true }, Msg.Plain)
+        v.key(.Char { ch: 112u32 }, ui.Mods { cmd: true }, Msg.Pin)
+        v.key(.Delete, ui.Mods {}, Msg.Delete)
+
+        v.row("searchbar", ui.Box { w: .Fill, h: .Fixed(52.0), align: .Center, gap: 10.0, style: search_bar_st }, |mut v| {
+            v.text("glyph", "⌕", accent_st)
+            v.field("search", "Search clipboard", s.query, ui.FieldSpec { w: .Fill, h: .Fixed(34.0), style: search_st }, |move next| .Query(move next))
+            v.text("count", "${s.visible.len()} / ${s.rows.len()}", detail_st)
+        })
+
+        v.row("filters", ui.Box { w: .Fill, h: .Fixed(32.0), align: .Center, gap: 6.0, style: filter_bar_st }, |mut v| {
+            draw_chip(mut v, "all", "All", s.filter == 0u64, 0u64, pal)
+            draw_chip(mut v, "pinned", "Pinned", s.filter == 1u64, 1u64, pal)
+            draw_chip(mut v, "text", "Text", s.filter == 2u64, 2u64, pal)
+            draw_chip(mut v, "links", "Links", s.filter == 3u64, 3u64, pal)
+            draw_chip(mut v, "images", "Images", s.filter == 4u64, 4u64, pal)
+            v.space()
+            v.text("mode", "Fuzzy · smart case", detail_st)
+        })
+
+        v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: body_st }, |mut v| {
+            v.col("listpane", ui.Box { w: .Fixed(300.0), h: .Fill }, |mut v| {
+                let at = s.list.shown()
+                v.list("rows", ui.Box { w: .Fill, h: .Fill }, at, |mut v| {
+                    for r in at.first..at.end {
+                        if r >= s.visible.len() { continue }
+                        let row = s.rows[s.visible[r]]
+                        let selected = r == s.selected
+                        let row_style = if selected {
+                            v.style(ui.Style {
+                                bg: .Some(pal.selected_bg), border_w: 1.0, border: .Some(pal.selected_border)
+                                radius: 8.0, pad: ui.Insets.xy(8.0, 0.0)
+                            })
+                        } else {
+                            v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(8.0, 0.0) })
+                        }
+                        let kind_st = v.style(ui.Style {
+                            color: .Some(if selected { pal.selected_text } else { pal.accent })
+                            font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD)
+                        })
+                        let row_title = if selected {
+                            v.style(ui.Style { color: .Some(pal.selected_text), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+                        } else { title_st }
+                        v.row_ix(r, ui.Box { w: .Fill, h: .Fixed(ROW_H), align: .Center, gap: 8.0, style: row_style }, |mut v| {
+                            v.text_box("kind", if row.kind == "text" { "TXT" } else if row.kind == "url" { "URL" } else if row.kind == "image" { "IMG" } else { "FILE" }, .Fixed(34.0), .Hug, kind_st)
+                            v.col("txt", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                                let title = if row.pinned { "★ ${row.title}" } else { row.title.clone() }
+                                v.text("title", title, row_title)
+                                v.text("detail", row.detail, detail_st)
+                            })
+                        })
+                        v.on_click(Msg.Select(r))
+                    }
+                })
+            })
+
+            v.col("preview", ui.Box { w: .Fill, h: .Fill, style: preview_st, gap: 10.0 }, |mut v| {
+                match selected_row(s) {
+                    .Some(idx) => {
+                        let row = s.rows[idx]
+                        v.row("phead", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                            v.text("pkind", if row.kind == "text" { "TEXT" } else if row.kind == "url" { "LINK" } else if row.kind == "image" { "IMAGE" } else { "FILE" }, accent_st)
+                            if row.pinned { v.text("ppin", "PINNED", label_st) }
+                            v.space()
+                            v.text("poffline", "offline preview", label_st)
+                        })
+                        if row.kind == "image" {
+                            if s.has_image {
+                                v.image("thumb", ui.Size { w: 220.0, h: 160.0 }, s.image)
+                            } else {
+                                v.text("thumb_missing", "image upload unavailable", mono_st)
+                            }
+                            v.text("imgtitle", row.title, title_st)
+                            v.text("imgdetail", row.detail, detail_st)
+                        } else if row.kind == "url" {
+                            v.text("url_title", "example.com", title_st)
+                            v.text("url_path", "/docs/procheiro/picker", mono_st)
+                            v.text("url_full", row.title, detail_st)
+                            v.text("url_note", "Offline card: no metadata or favicon fetched.", detail_st)
+                        } else {
+                            v.text("preview_text", row.preview, mono_st)
+                        }
+                        v.space()
+                        v.text("pmeta", "entry ${idx + 1u64} · ${row.detail}", label_st)
+                    },
+                    .None => {
+                        v.text("empty", "No matching clipboard entries", detail_st)
+                    },
+                }
+            })
+        })
+
+        v.row("footer", ui.Box { w: .Fill, h: .Fixed(34.0), align: .Center, gap: 10.0, style: footer_st }, |mut v| {
+            v.text("hints", "↑↓ Move · Enter Paste · Ctrl+Enter Copy · Shift+Enter Plain · Ctrl+P Pin · Del Delete · Esc Close", hint_st)
+            v.space()
+            v.text("status", "last=${s.last} · keys=${s.key_events} · edits=${s.query_edits}", detail_st)
+        })
+    })
+}
+
+impl ui.App<Msg> for Picker {
+    fn draw(s: Picker, mut v: ui.View<Msg>) {
+        draw_picker(s, mut v)
+    }
+
+    fn on(mut s: Picker, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Query(next) => {
+                s.query = next.clone()
+                s.query_edits += 1u64
+                s.last = "query"
+                recompute(mut s)
+            },
+            .Select(r) => {
+                if r < s.visible.len() {
+                    s.selected = r
+                    s.last = "select"
+                    s.key_events += 1u64
+                    scroll_selected(mut s)
+                }
+            },
+            .Filter(f) => {
+                s.filter = f
+                s.last = "filter"
+                s.selected = 0u64
+                recompute(mut s)
+            },
+            .Up => {
+                if s.visible.len() > 0u64 && s.selected > 0u64 { s.selected -= 1u64 }
+                s.last = "up"
+                s.key_events += 1u64
+                scroll_selected(mut s)
+            },
+            .Down => {
+                if s.visible.len() > 0u64 && s.selected + 1u64 < s.visible.len() { s.selected += 1u64 }
+                s.last = "down"
+                s.key_events += 1u64
+                scroll_selected(mut s)
+            },
+            .Paste => {
+                s.last = "paste"
+                s.key_events += 1u64
+            },
+            .Copy => {
+                s.last = "copy-only"
+                s.key_events += 1u64
+            },
+            .Plain => {
+                s.last = "paste-plain"
+                s.key_events += 1u64
+            },
+            .Pin => {
+                if selected_row(s) is .Some(idx) {
+                    let cur = s.rows[idx].pinned
+                    s.rows[idx].pinned = !cur
+                }
+                s.last = "pin"
+                s.key_events += 1u64
+                recompute(mut s)
+            },
+            .Delete => {
+                s.last = "delete"
+                s.key_events += 1u64
+            },
+            .Close => {
+                cmds.quit()
+            },
+        }
+    }
+}
+
+fn say(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(s)
+}
+
+fn run_picker() -> u8 needs { ui.WindowHost, ui.WaylandHost, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let state_home = env_or("XDG_STATE_HOME", "/home/ulezot/.local/state")
+    let theme_dir = "${state_home}/omarchy/current/theme"
+    let colors = read_file_or("${theme_dir}/colors.toml", "")
+    let shell = read_file_or("${theme_dir}/shell.toml", "")
+    let pal = palette_from_omarchy(colors, shell)
+
+    let sh = ui.Window.open_layer(W, H, "Procheiro", ui.tokens.Theme.Dark, .FloatingPanel {}, ui.WaylandOptions {
+        layer: .Some(.Overlay)
+        keyboard: .Exclusive
+        exclusive_zone: 0
+    })
+    if !sh.is_open() {
+        say("picker: open_layer failed\n")
+        return 2u8
+    }
+    let layer_ok = sh.uses_layer_shell()
+    let px = sh.pixel_size()
+    let metrics = match sh.window_display() {
+        .Some(m) => "scale=${m.scale}"
+        .None => "scale=unknown"
+    }
+    say("picker: open layer_shell=${layer_ok} pixel_size=${px.w}x${px.h} ${metrics}\n")
+
+    let pixels = checker(32u64)
+    let image = sh.upload_image(pixels.view_of(), 32u64, 32u64)
+    let has_image = !image.is_none()
+    say("picker: upload_image ok=${has_image}\n")
+
+    let rows = make_rows()
+    let row_count = rows.len()
+    let heights: Vec<i64> = Vec.with_capacity(row_count)
+    let heads: Vec<bool> = Vec.with_capacity(row_count)
+    for _ in 0..row_count {
+        heights.push(ui.engine.units(ROW_H))
+        heads.push(false)
+    }
+    let visible: Vec<u64> = Vec.with_capacity(row_count)
+    for i in 0..row_count { visible.push(i) }
+    let list_height = 312.0
+    let list = ui.VList.from(row_count + 64u64, 0u64, heights, heads, list_height, 0.0)
+    let app = Picker {
+        query: ""
+        rows
+        visible
+        selected: 0u64
+        filter: 0u64
+        last: "ready"
+        query_edits: 0u64
+        key_events: 0u64
+        image
+        has_image
+        pal
+        list
+        list_height
+    }
+
+    let w = ui.Scene.open<Msg>(512, W, H)
+    let kind = w.step_host(app, mut sh)
+    if !(kind is ui.engine.FrameKind.Idle) {
+        let _ = sh.present(mut w, kind, w.wants_frame())
+    }
+    w.input(mut app, ui.Input.Focus { id: ui.key("root").child("searchbar").child("search") })
+    sh.run_app(mut w, mut app, 16u64)
+    sh.close()
+    say("picker: final query=\"${app.query}\" selected=${app.selected} last=${app.last} edits=${app.query_edits} keys=${app.key_events} visible=${app.visible.len()}\n")
+    0u8
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    provide { ui.WindowHost, ui.WaylandHost } {
+        run_picker()
+    }
+}

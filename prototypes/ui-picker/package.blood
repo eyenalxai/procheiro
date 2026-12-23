@@ -1,0 +1,11 @@
+/// Throwaway prototype for PROCH-10: Blood pkg/ui layer-shell clipboard picker.
+/// Built inside a temporary workspace that includes Blood's pkg/** members.
+Package {
+    name: "picker_prototype"
+    entry: "picker.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+    ]
+}
