@@ -1,0 +1,657 @@
+/// Daemon runtime: content-policy seam, in-memory search index, command handlers,
+/// capture ingestion, and the Router layer wired to the IPC server. No payloads or
+/// previews are ever logged or copied into error messages.
+namespace procheiro_daemon.runtime
+
+/// Daemon package/app version reported by status and doctor.
+priv const DAEMON_VERSION: str = "0.1.0"
+/// Maximum preview text returned by the preview command.
+priv const PREVIEW_TEXT_LIMIT: u64 = 16_384u64
+/// Maximum search result count accepted over IPC.
+priv const MAX_RESULTS: u64 = 1_000u64
+
+/// Content-policy seam for turning a captured payload into an `EntryDraft`.
+pub service Policy {
+    fn draft(
+        mime: str,
+        payload: [u8],
+        config: procheiro_core.Config,
+        app_id: Option<str>,
+    ) -> Result<procheiro_core.EntryDraft, procheiro_core.PolicyError>;
+}
+
+/// Production policy adapter over `procheiro_core.build_draft`.
+pub layer Policy.Core: Policy {
+    fn draft(
+        mime: str,
+        payload: [u8],
+        config: procheiro_core.Config,
+        app_id: Option<str>,
+    ) -> Result<procheiro_core.EntryDraft, procheiro_core.PolicyError> {
+        let offer = procheiro_core.MimePayload {
+            mime: mime.clone(),
+            bytes: payload.to_vec(),
+        }
+        let result: Result<procheiro_core.EntryDraft, procheiro_core.PolicyError> = try {
+            .Ok(procheiro_core.build_draft_for_payload(move offer, config, app_id)?)
+        } catch {
+            error => .Err(error),
+        }
+        result
+    }
+}
+
+/// Daemon event-loop control surface used by `main` and integration tests.
+pub service Control {
+    /// Polls the clipboard backend and ingests any completed captures. Returns the
+    /// backend health after the poll.
+    fn tick() -> bool;
+    /// Returns the latest unpublished revision when a history mutation occurred.
+    fn take_changed() -> Option<u64>;
+    /// Whether the clipboard backend still has capture or restore work to pump.
+    fn busy() -> bool;
+    /// Releases the clipboard backend resources.
+    fn shutdown() -> ();
+}
+
+/// Mutable daemon state guarded by the runtime lock.
+priv struct RuntimeState {
+    priv paused: bool,
+    priv config: procheiro_core.Config,
+    priv docs: Vec<procheiro_core.SearchDoc>,
+    priv revision: u64,
+    priv changed_pending: bool,
+    priv backend_failed: bool,
+}
+
+priv fn mark_changed(mut st: RuntimeState) {
+    st.revision += 1u64
+    st.changed_pending = true
+}
+
+priv fn new_layer_state(move config: procheiro_core.Config) -> std.sync.Mutex<RuntimeState> needs { procheiro_core.Store } {
+    let docs = load_index()
+    let state = RuntimeState {
+        paused: false,
+        config,
+        docs,
+        revision: 0u64,
+        changed_pending: false,
+        backend_failed: false,
+    }
+    std.sync.Mutex.new(move state)
+}
+
+priv fn find_doc_index(st: RuntimeState, id: u64) -> Option<u64> {
+    for i in 0..st.docs.len() {
+        if st.docs[i].entry.id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn remove_doc(mut st: RuntimeState, id: u64) {
+    if find_doc_index(st, id) is .Some(index) {
+        let _ = st.docs.try_remove(index)
+    }
+}
+
+priv fn replace_doc_entry(mut st: RuntimeState, move entry: procheiro_core.Entry) {
+    match find_doc_index(st, entry.id) {
+        .Some(index) => {
+            st.docs[index].entry = move entry
+        },
+        .None => {
+            let search_text: str = entry.preview.clone()
+            st.docs.push(procheiro_core.SearchDoc {
+                entry,
+                search_text,
+                multiline: false,
+            })
+        },
+    }
+}
+
+priv fn entry_multiline(kind: procheiro_core.EntryKind, bytes: [u8]) -> bool {
+    if kind is procheiro_core.EntryKind.Image {
+        false
+    } else {
+        procheiro_core.text_is_multiline(bytes)
+    }
+}
+
+priv fn load_index() -> Vec<procheiro_core.SearchDoc> needs { procheiro_core.Store } {
+    let documents: Vec<procheiro_core.EntryDocument> = try {
+        procheiro_core.Store.documents()?
+    } catch {
+        procheiro_core.StoreError.NotFound
+        | procheiro_core.StoreError.Io { .. }
+        | procheiro_core.StoreError.Database { .. }
+        | procheiro_core.StoreError.InvalidConfig { .. }
+        | procheiro_core.StoreError.InvalidDraft { .. }
+        | procheiro_core.StoreError.TooLarge { .. }
+        | procheiro_core.StoreError.EntryLimitReached { .. }
+        | procheiro_core.StoreError.QuotaExceeded { .. } => Vec.new<procheiro_core.EntryDocument>(),
+    }
+    let out: Vec<procheiro_core.SearchDoc> = Vec.with_capacity(documents.len())
+    for doc in move documents {
+        let multiline = if doc.entry.kind is procheiro_core.EntryKind.Image {
+            false
+        } else {
+            let stored: std.Result<procheiro_core.StoredEntry, procheiro_core.StoreError> = try {
+                .Ok(procheiro_core.Store.get(doc.entry.id)?)
+            } catch {
+                error => .Err(error)
+            }
+            match stored {
+                .Ok(value) => procheiro_core.text_is_multiline(value.payload.view_of()),
+                .Err(_) => false,
+            }
+        }
+        out.push(procheiro_core.SearchDoc {
+            entry: doc.entry,
+            search_text: doc.search_text,
+            multiline,
+        })
+    }
+    out
+}
+
+priv fn ingest_capture(mut st: RuntimeState, move offer: procheiro_daemon.backend.CapturedOffer) needs { procheiro_core.Store, Policy } {
+    if st.paused {
+        return
+    }
+    if procheiro_core.is_app_excluded(st.config, offer.app_id) {
+        return
+    }
+    if procheiro_core.is_sensitive_mime(offer.mime) {
+        return
+    }
+    let built: Result<procheiro_core.EntryDraft, procheiro_core.PolicyError> = Policy.draft(
+        offer.mime,
+        offer.bytes.view_of(),
+        st.config,
+        offer.app_id,
+    )
+    let .Ok(draft) = built else {
+        return
+    }
+    let multiline = entry_multiline(draft.kind, draft.payload.view_of())
+    let new_search_text = draft.search_text.clone()
+    let inserted_result: Result<procheiro_core.InsertResult, procheiro_core.StoreError> = try {
+        .Ok(procheiro_core.Store.insert(move draft)?)
+    } catch {
+        error => .Err(error)
+    }
+    let .Ok(inserted) = inserted_result else {
+        return
+    }
+    let entry = inserted.entry
+    let old_search: Option<str> = match find_doc_index(st, entry.id) {
+        .Some(index) => if !st.docs[index].search_text.is_empty() {
+            .Some(st.docs[index].search_text.clone())
+        } else {
+            .None
+        },
+        .None => .None,
+    }
+    remove_doc(mut st, entry.id)
+    for evicted_id in inserted.evicted {
+        remove_doc(mut st, evicted_id)
+    }
+    let search_text: str = match old_search {
+        .Some(value) => value,
+        .None => new_search_text,
+    }
+    let doc_entry = entry.clone()
+    st.docs.push(procheiro_core.SearchDoc {
+        entry: doc_entry,
+        search_text,
+        multiline,
+    })
+    mark_changed(mut st)
+}
+
+priv fn wall_seconds() -> u64 needs { std.sys.Clock } {
+    let ns: i64 = std.sys.Clock.wall().ns
+    if ns <= 0i64 {
+        0u64
+    } else {
+        ns.to_u64() / 1_000_000_000u64
+    }
+}
+
+priv fn local_offset_seconds() -> i64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    try {
+        std.sys.Clock.zone_offset(now)?
+    } catch {
+        std.sys.IoError { .. } => 0i64,
+    }
+}
+
+priv fn search_state(st: RuntimeState, query: str, limit: u64, pattern_mode: procheiro_core.SearchPatternMode, case_mode: procheiro_core.SearchCaseMode) -> procheiro_core.SearchResults needs { std.sys.Clock } {
+    let capped_limit: u64 = std.num.min(limit, MAX_RESULTS)
+    let options = procheiro_core.SearchOptions {
+        limit: capped_limit,
+        now: wall_seconds(),
+        utc_offset_seconds: local_offset_seconds(),
+    }
+    if pattern_mode is procheiro_core.SearchPatternMode.Regex {
+        options.mode = procheiro_core.SearchMode.Regex
+    } else {
+        options.mode = procheiro_core.SearchMode.Fuzzy
+    }
+    match case_mode {
+        .Smart => options.case_mode = .Smart,
+        .Sensitive => options.case_mode = .Sensitive,
+        .Insensitive => options.case_mode = .Insensitive,
+    }
+    let result = procheiro_core.search(st.docs.view_of(), query, options)
+    let regex_error: Option<str> = match procheiro_core.SearchResult.issue_message(result) {
+        .Some(text) => .Some(procheiro_core.bound_message(text)),
+        .None => .None,
+    }
+    procheiro_core.SearchResults {
+        entries: result.entries,
+        regex_error,
+    }
+}
+
+priv fn preview_text(mut st: RuntimeState, stored: procheiro_core.StoredEntry) -> Option<str> {
+    match stored.entry.kind {
+        .Image => .None,
+        .Url | .File => .Some(procheiro_core.cap_utf8_bytes(stored.entry.preview, PREVIEW_TEXT_LIMIT)),
+        .Text => {
+            let decoded = std.text.from_utf8_lossy(stored.payload.view_of())
+            let normalized = procheiro_core.normalize_line_endings(decoded)
+            let limit = std.num.min(st.config.search_excerpt_bytes, PREVIEW_TEXT_LIMIT)
+            .Some(procheiro_core.cap_utf8_bytes(normalized, limit))
+        },
+    }
+}
+
+priv fn preview_response(request_id: u64, mut st: RuntimeState, id: u64) -> procheiro_core.Response needs { procheiro_core.Store } {
+    let loaded: Result<procheiro_core.StoredEntry, procheiro_core.StoreError> = try {
+        .Ok(procheiro_core.Store.get(id)?)
+    } catch {
+        error => .Err(error),
+    }
+    let .Ok(stored) = loaded else {
+        return store_error_response(request_id, procheiro_core.StoreError.NotFound)
+    }
+    let text = preview_text(mut st, stored)
+    let thumbnail: Option<Vec<u8>> = stored.thumbnail
+    let thumbnail_base64: Option<str> = match thumbnail {
+        .Some(bytes) => if bytes.is_empty() {
+            .None
+        } else {
+            .Some(std.enc.base64_str(bytes.view_of(), std.enc.Base64.Standard))
+        },
+        .None => .None,
+    }
+    let thumbnail_mime: Option<str> = if thumbnail_base64 is .Some(_) {
+        .Some("image/png")
+    } else {
+        .None
+    }
+    procheiro_core.Response.ok(
+        request_id,
+        procheiro_core.ResultBody.Preview(procheiro_core.PreviewInfo {
+            entry: stored.entry,
+            text,
+            thumbnail_base64,
+            thumbnail_mime,
+        }),
+    )
+}
+
+priv fn restore_offers(kind: procheiro_core.EntryKind, mime: str, move payload: Vec<u8>) -> Vec<procheiro_daemon.clipboard.RestoreOffer> {
+    let offers: Vec<procheiro_daemon.clipboard.RestoreOffer> = Vec.new<procheiro_daemon.clipboard.RestoreOffer>()
+    let base = procheiro_core.mime_base(mime)
+    if kind is procheiro_core.EntryKind.Image {
+        offers.push(procheiro_daemon.clipboard.RestoreOffer { mime: mime.clone(), bytes: payload })
+    } else if base == "text/plain" {
+        for alias in procheiro_core.text_mime_aliases() {
+            offers.push(procheiro_daemon.clipboard.RestoreOffer {
+                mime: alias.clone(),
+                bytes: payload.clone(),
+            })
+        }
+    } else {
+        offers.push(procheiro_daemon.clipboard.RestoreOffer { mime: mime.clone(), bytes: payload })
+    }
+    offers
+}
+
+priv fn store_error_parts(error: procheiro_core.StoreError) -> (procheiro_core.ErrorCode, str) {
+    match error {
+        .NotFound => (procheiro_core.ErrorCode.NotFound, "entry not found"),
+        .TooLarge { .. } => (procheiro_core.ErrorCode.InvalidState, "entry exceeds the configured size limit"),
+        .EntryLimitReached { .. } | .QuotaExceeded { .. } => (procheiro_core.ErrorCode.InvalidState, "storage limit reached"),
+        .InvalidDraft { .. } => (procheiro_core.ErrorCode.InvalidState, "store rejected the entry"),
+        .InvalidConfig { .. } => (procheiro_core.ErrorCode.InvalidState, "invalid configuration"),
+        .Io { .. } => (procheiro_core.ErrorCode.Internal, "state directory is unavailable"),
+        .Database { .. } => (procheiro_core.ErrorCode.Internal, "database is unavailable"),
+    }
+}
+
+pub fn store_error_text(error: procheiro_core.StoreError) -> str {
+    let (_, text) = store_error_parts(error)
+    text
+}
+
+priv fn store_error_response(request_id: u64, error: procheiro_core.StoreError) -> procheiro_core.Response {
+    let (code, message) = store_error_parts(error)
+    procheiro_core.Response.err(
+        request_id,
+        procheiro_core.ErrorObject.new(code, message),
+    )
+}
+
+priv fn status_response(request_id: u64, st: RuntimeState) -> procheiro_core.Response needs { procheiro_core.Store } {
+    let usage_result: Result<procheiro_core.Usage, procheiro_core.StoreError> = try {
+        .Ok(procheiro_core.Store.usage()?)
+    } catch {
+        error => .Err(error),
+    }
+    match usage_result {
+        .Ok(usage) => procheiro_core.Response.ok(
+            request_id,
+            procheiro_core.ResultBody.Status(procheiro_core.StatusInfo {
+                paused: st.paused,
+                entries: usage.entries,
+                pinned: usage.pinned,
+                bytes: usage.bytes,
+                daemon_version: DAEMON_VERSION.clone(),
+            }),
+        ),
+        .Err(error) => store_error_response(request_id, error),
+    }
+}
+
+priv fn pin_response(request_id: u64, mut st: RuntimeState, id: u64, pinned: bool) -> procheiro_core.Response needs { procheiro_core.Store } {
+    let result: Result<procheiro_core.Entry, procheiro_core.StoreError> = try {
+        .Ok(procheiro_core.Store.pin(id, pinned)?)
+    } catch {
+        error => .Err(error),
+    }
+    match result {
+        .Ok(entry) => {
+            replace_doc_entry(mut st, entry.clone())
+            mark_changed(mut st)
+            procheiro_core.Response.ok(
+                request_id,
+                procheiro_core.ResultBody.Pin(procheiro_core.EntryResult { entry }),
+            )
+        },
+        .Err(error) => store_error_response(request_id, error),
+    }
+}
+
+priv fn delete_response(request_id: u64, mut st: RuntimeState, id: u64) -> procheiro_core.Response needs { procheiro_core.Store } {
+    let result: Result<bool, procheiro_core.StoreError> = try {
+        .Ok(procheiro_core.Store.delete(id)?)
+    } catch {
+        error => .Err(error),
+    }
+    match result {
+        .Ok(deleted) => {
+            if deleted {
+                remove_doc(mut st, id)
+                mark_changed(mut st)
+            }
+            procheiro_core.Response.ok(
+                request_id,
+                procheiro_core.ResultBody.Delete(procheiro_core.DeleteResult { id, deleted }),
+            )
+        },
+        .Err(error) => store_error_response(request_id, error),
+    }
+}
+
+priv fn copy_response(request_id: u64, mut st: RuntimeState, id: u64) -> procheiro_core.Response needs { procheiro_core.Store, procheiro_daemon.backend.ClipboardBackend } {
+    let loaded: Result<procheiro_core.StoredEntry, procheiro_core.StoreError> = try {
+        .Ok(procheiro_core.Store.get(id)?)
+    } catch {
+        error => .Err(error),
+    }
+    let .Ok(stored) = loaded else {
+        return store_error_response(request_id, procheiro_core.StoreError.NotFound)
+    }
+    let entry = stored.entry
+    let offers = restore_offers(entry.kind, entry.mime, move stored.payload)
+    let copied = procheiro_daemon.backend.ClipboardBackend.restore(move offers)
+    if !copied {
+        return procheiro_core.Response.ok(
+            request_id,
+            procheiro_core.ResultBody.Copy(procheiro_core.CopyResult { id, copied: false }),
+        )
+    }
+    let used: Result<procheiro_core.Entry, procheiro_core.StoreError> = try {
+        .Ok(procheiro_core.Store.mark_used(id)?)
+    } catch {
+        error => .Err(error)
+    }
+    match used {
+        .Ok(updated) => {
+            replace_doc_entry(mut st, move updated)
+            mark_changed(mut st)
+            procheiro_core.Response.ok(
+                request_id,
+                procheiro_core.ResultBody.Copy(procheiro_core.CopyResult { id, copied: true }),
+            )
+        },
+        .Err(error) => store_error_response(request_id, error),
+    }
+}
+
+priv fn clear_response(request_id: u64, mut st: RuntimeState) -> procheiro_core.Response needs { procheiro_core.Store, procheiro_daemon.backend.ClipboardBackend } {
+    let cleared: Result<procheiro_core.ClearReport, procheiro_core.StoreError> = try {
+        .Ok(procheiro_core.Store.clear()?)
+    } catch {
+        error => .Err(error),
+    }
+    let report = match cleared {
+        .Ok(value) => value,
+        .Err(error) => return store_error_response(request_id, error),
+    }
+    let selection_cleared = procheiro_daemon.backend.ClipboardBackend.clear_selection()
+    st.docs.clear()
+    if report.entries_removed > 0u64
+        || report.blobs_removed > 0u64
+        || report.thumbnails_removed > 0u64
+        || report.caches_removed > 0u64
+        || selection_cleared {
+        mark_changed(mut st)
+    }
+    procheiro_core.Response.ok(
+        request_id,
+        procheiro_core.ResultBody.Clear(procheiro_core.ClearResult {
+            entries_removed: report.entries_removed,
+            blobs_removed: report.blobs_removed,
+            thumbnails_removed: report.thumbnails_removed,
+            caches_removed: report.caches_removed,
+            entries_remaining: report.entries_remaining,
+            bytes_remaining: report.bytes_remaining,
+            selection_cleared,
+        }),
+    )
+}
+
+priv fn doctor_response(request_id: u64, st: RuntimeState) -> procheiro_core.Response needs { procheiro_core.Store, procheiro_daemon.backend.ClipboardBackend } {
+    let checks: Vec<procheiro_core.DoctorCheck> = Vec.new<procheiro_core.DoctorCheck>()
+    let db_result: Result<u64, procheiro_core.StoreError> = try {
+        .Ok(procheiro_core.Store.schema_version()?)
+    } catch {
+        error => .Err(error),
+    }
+    match db_result {
+        .Ok(version) => checks.push(procheiro_core.DoctorCheck {
+            name: "database",
+            passed: true,
+            detail: "database open (schema v${version})",
+        }),
+        .Err(error) => checks.push(procheiro_core.DoctorCheck {
+            name: "database",
+            passed: false,
+            detail: procheiro_core.bound_message("database unavailable: ${procheiro_daemon.runtime.store_error_text(error)}"),
+        }),
+    }
+    let protocol = procheiro_daemon.backend.ClipboardBackend.protocol()
+    let protocol_ok = procheiro_daemon.backend.ProtocolState.available(protocol)
+    let wayland_ok = protocol_ok && !st.backend_failed
+    let wayland_detail = if st.backend_failed {
+        procheiro_core.bound_message("clipboard backend failed")
+    } else {
+        procheiro_core.bound_message(procheiro_daemon.backend.ProtocolState.detail(protocol))
+    }
+    checks.push(procheiro_core.DoctorCheck {
+        name: "wayland",
+        passed: wayland_ok,
+        detail: wayland_detail,
+    })
+    procheiro_core.Response.ok(
+        request_id,
+        procheiro_core.ResultBody.Doctor(procheiro_core.DoctorReport { checks }),
+    )
+}
+
+/// Daemon runtime layer implementing both the IPC `Router` and the event-loop `Control`.
+pub layer Control.Daemon(move config: procheiro_core.Config): procheiro_core.Router, Control
+    needs {
+        procheiro_core.Store,
+        procheiro_daemon.backend.ClipboardBackend,
+        Policy,
+        std.sys.Clock,
+    } {
+    let state: std.sync.Mutex<RuntimeState> = new_layer_state(config)
+
+    fn status(request_id: u64) -> Option<procheiro_core.Response> {
+        .Some(std.sync.Mutex.with<RuntimeState, procheiro_core.Response>(
+            state,
+            |mut st: RuntimeState| -> procheiro_core.Response { status_response(request_id, st) },
+        ))
+    }
+
+    fn search(
+        request_id: u64,
+        query: str,
+        limit: u64,
+        pattern_mode: procheiro_core.SearchPatternMode,
+        case_mode: procheiro_core.SearchCaseMode,
+    ) -> Option<procheiro_core.Response> {
+        .Some(std.sync.Mutex.with<RuntimeState, procheiro_core.Response>(
+            state,
+            |mut st: RuntimeState| -> procheiro_core.Response {
+                let results = search_state(st, query, limit, pattern_mode, case_mode)
+                procheiro_core.Response.ok(request_id, procheiro_core.ResultBody.Search(results))
+            },
+        ))
+    }
+
+    fn preview(request_id: u64, entry_id: u64) -> Option<procheiro_core.Response> {
+        .Some(std.sync.Mutex.with<RuntimeState, procheiro_core.Response>(
+            state,
+            |mut st: RuntimeState| -> procheiro_core.Response { preview_response(request_id, mut st, entry_id) },
+        ))
+    }
+
+    fn copy(request_id: u64, entry_id: u64) -> Option<procheiro_core.Response> {
+        .Some(std.sync.Mutex.with<RuntimeState, procheiro_core.Response>(
+            state,
+            |mut st: RuntimeState| -> procheiro_core.Response { copy_response(request_id, mut st, entry_id) },
+        ))
+    }
+
+    fn pin(request_id: u64, entry_id: u64, pinned: bool) -> Option<procheiro_core.Response> {
+        .Some(std.sync.Mutex.with<RuntimeState, procheiro_core.Response>(
+            state,
+            |mut st: RuntimeState| -> procheiro_core.Response { pin_response(request_id, mut st, entry_id, pinned) },
+        ))
+    }
+
+    fn delete(request_id: u64, entry_id: u64) -> Option<procheiro_core.Response> {
+        .Some(std.sync.Mutex.with<RuntimeState, procheiro_core.Response>(
+            state,
+            |mut st: RuntimeState| -> procheiro_core.Response { delete_response(request_id, mut st, entry_id) },
+        ))
+    }
+
+    fn pause(request_id: u64) -> Option<procheiro_core.Response> {
+        .Some(std.sync.Mutex.with<RuntimeState, procheiro_core.Response>(
+            state,
+            |mut st: RuntimeState| -> procheiro_core.Response {
+                st.paused = true
+                procheiro_daemon.backend.ClipboardBackend.set_paused(true)
+                procheiro_core.Response.ok(request_id, procheiro_core.ResultBody.Pause(procheiro_core.PauseResult { paused: true }))
+            },
+        ))
+    }
+
+    fn resume(request_id: u64) -> Option<procheiro_core.Response> {
+        .Some(std.sync.Mutex.with<RuntimeState, procheiro_core.Response>(
+            state,
+            |mut st: RuntimeState| -> procheiro_core.Response {
+                st.paused = false
+                procheiro_daemon.backend.ClipboardBackend.set_paused(false)
+                procheiro_core.Response.ok(request_id, procheiro_core.ResultBody.Resume(procheiro_core.PauseResult { paused: false }))
+            },
+        ))
+    }
+
+    fn clear(request_id: u64) -> Option<procheiro_core.Response> {
+        .Some(std.sync.Mutex.with<RuntimeState, procheiro_core.Response>(
+            state,
+            |mut st: RuntimeState| -> procheiro_core.Response { clear_response(request_id, mut st) },
+        ))
+    }
+
+    fn doctor(request_id: u64) -> Option<procheiro_core.Response> {
+        .Some(std.sync.Mutex.with<RuntimeState, procheiro_core.Response>(
+            state,
+            |mut st: RuntimeState| -> procheiro_core.Response { doctor_response(request_id, st) },
+        ))
+    }
+
+    fn tick() -> bool {
+        std.sync.Mutex.with<RuntimeState, bool>(
+            state,
+            |mut st: RuntimeState| -> bool {
+                let healthy = procheiro_daemon.backend.ClipboardBackend.poll(0i32)
+                if healthy {
+                    let captures = procheiro_daemon.backend.ClipboardBackend.take_captures()
+                    for offer in move captures {
+                        ingest_capture(mut st, move offer)
+                    }
+                } else {
+                    st.backend_failed = true
+                }
+                healthy
+            },
+        )
+    }
+
+    fn take_changed() -> Option<u64> {
+        std.sync.Mutex.with<RuntimeState, Option<u64>>(
+            state,
+            |mut st: RuntimeState| -> Option<u64> {
+                if st.changed_pending {
+                    st.changed_pending = false
+                    .Some(st.revision)
+                } else {
+                    .None
+                }
+            },
+        )
+    }
+
+    fn busy() -> bool {
+        procheiro_daemon.backend.ClipboardBackend.busy()
+    }
+
+    fn shutdown() -> () {
+        procheiro_daemon.backend.ClipboardBackend.shutdown()
+    }
+}

@@ -68,6 +68,7 @@ int32_t proch_wl_source_new(uint64_t handle, int32_t seat, int32_t kind, uint64_
 int32_t proch_wl_source_offer(uint64_t handle, uint64_t source, const uint8_t *mime, size_t mime_len);
 int32_t proch_wl_source_commit(uint64_t handle, uint64_t source);
 int32_t proch_wl_source_destroy(uint64_t handle, uint64_t source);
+int32_t proch_wl_clear_selection(uint64_t handle, int32_t seat, int32_t kind);
 
 int32_t proch_wl_try_read(int32_t fd, uint8_t *buf, size_t len);
 int32_t proch_wl_try_write(int32_t fd, const uint8_t *data, size_t len);

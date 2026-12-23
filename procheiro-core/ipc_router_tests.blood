@@ -14,12 +14,18 @@ priv layer BasicRouter: procheiro_core.Router {
         ))
     }
 
-    fn search(request_id: u64, query: str, limit: u64) -> Option<procheiro_core.Response> {
+    fn search(
+        request_id: u64,
+        query: str,
+        limit: u64,
+        pattern_mode: procheiro_core.SearchPatternMode,
+        case_mode: procheiro_core.SearchCaseMode,
+    ) -> Option<procheiro_core.Response> {
         .Some(procheiro_core.Response.ok(
             request_id,
             procheiro_core.ResultBody.Search(procheiro_core.SearchResults {
                 entries: Vec.new<procheiro_core.Entry>(),
-                regex_error: .Some("q=$query,limit=$limit"),
+                regex_error: .Some("q=$query,limit=$limit,pattern=${std.text.show(pattern_mode)},case=${std.text.show(case_mode)}"),
             }),
         ))
     }
@@ -48,12 +54,19 @@ test "router dispatches requests to overridden command handlers" {
 
         let search_out = procheiro_core.route_request(procheiro_core.Request.new(
             8u64,
-            procheiro_core.Command.Search { query: "needle", limit: 3u64 },
+            procheiro_core.Command.Search {
+                query: "needle",
+                limit: 3u64,
+                pattern_mode: procheiro_core.SearchPatternMode.Regex,
+                case_mode: procheiro_core.SearchCaseMode.Insensitive,
+            },
         ))
         assert search_out.response.id == 8u64
-        assert search_out.response.result is .Some(procheiro_core.ResultBody.Search(results))
-            && results.regex_error is .Some(text)
-            && text == "q=needle,limit=3"
+        let expected_search = procheiro_core.ResultBody.Search(procheiro_core.SearchResults {
+            entries: Vec.new<procheiro_core.Entry>(),
+            regex_error: .Some("q=needle,limit=3,pattern=SearchPatternMode.Regex,case=SearchCaseMode.Insensitive"),
+        })
+        assert search_out.response.result == .Some(expected_search)
     }
 }
 

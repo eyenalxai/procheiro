@@ -21,7 +21,13 @@ pub struct RouteOutcome {
 /// maps to an `unsupported` error response. `Subscribe` is built into [[route_request]].
 pub service Router default Router.Unhandled {
     fn status(request_id: u64) -> Option<procheiro_core.Response> { .None }
-    fn search(request_id: u64, query: str, limit: u64) -> Option<procheiro_core.Response> { .None }
+    fn search(
+        request_id: u64,
+        query: str,
+        limit: u64,
+        pattern_mode: procheiro_core.SearchPatternMode,
+        case_mode: procheiro_core.SearchCaseMode,
+    ) -> Option<procheiro_core.Response> { .None }
     fn preview(request_id: u64, entry_id: u64) -> Option<procheiro_core.Response> { .None }
     fn copy(request_id: u64, entry_id: u64) -> Option<procheiro_core.Response> { .None }
     fn pin(request_id: u64, entry_id: u64, pinned: bool) -> Option<procheiro_core.Response> { .None }
@@ -76,7 +82,10 @@ pub fn route_request(move request: procheiro_core.Request) -> RouteOutcome needs
     }
     match move request.command {
         .Status => route_reply(Router.status(id), id),
-        .Search { query, limit } => route_reply(Router.search(id, query, limit), id),
+        .Search { query, limit, pattern_mode, case_mode } => route_reply(
+            Router.search(id, query, limit, pattern_mode, case_mode),
+            id,
+        ),
         .Preview { id: entry_id } => route_reply(Router.preview(id, entry_id), id),
         .Copy { id: entry_id } => route_reply(Router.copy(id, entry_id), id),
         .Pin { id: entry_id, pinned } => route_reply(Router.pin(id, entry_id, pinned), id),

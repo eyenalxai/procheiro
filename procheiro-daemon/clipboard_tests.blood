@@ -197,6 +197,58 @@ test "caller-supplied blocked MIME is skipped without reading payload and primar
     assert primary.actions[0] == procheiro_daemon.clipboard.Action.DestroyOffer { offer: 31u64 }
 }
 
+test "pause skips offers without requesting a receive and resume captures again" {
+    let m = text_machine(64u64)
+    let paused = step(mut m, procheiro_daemon.clipboard.Input.Pause)
+    assert paused.actions.is_empty()
+    assert paused.outcomes.is_empty()
+    let offer = step(mut m, procheiro_daemon.clipboard.Input.Offer { seat: 0i32, offer: 100u64 })
+    assert offer.actions.len() == 1u64
+    assert offer.actions[0] == procheiro_daemon.clipboard.Action.DestroyOffer { offer: 100u64 }
+    let mime = step(mut m, procheiro_daemon.clipboard.Input.OfferMime { offer: 100u64, mime: "text/plain" })
+    assert mime.actions.is_empty()
+    let selection = step(mut m, procheiro_daemon.clipboard.Input.Selection {
+        seat: 0i32,
+        kind: procheiro_daemon.clipboard.SelectionKind.Regular,
+        offer: 100u64,
+    })
+    assert selection.actions.len() == 1u64
+    assert selection.actions[0] == procheiro_daemon.clipboard.Action.DestroyOffer { offer: 100u64 }
+    assert selection.outcomes.len() == 1u64
+    assert selection.outcomes[0] == procheiro_daemon.clipboard.Outcome.CaptureSkipped {
+        seat: 0i32,
+        offer: 100u64,
+        reason: procheiro_daemon.clipboard.SkipReason.Paused,
+    }
+    let resumed = step(mut m, procheiro_daemon.clipboard.Input.Resume)
+    assert resumed.actions.is_empty()
+    let after = offer_text(mut m, 0i32, 101u64, "text/plain")
+    assert after.actions.len() == 1u64
+    assert after.actions[0] == procheiro_daemon.clipboard.Action.Receive {
+        job: 1u64,
+        offer: 101u64,
+        mime: "text/plain",
+    }
+}
+
+test "pause cancels an in-flight capture and closes its fd" {
+    let m = text_machine(64u64)
+    let _ = offer_text(mut m, 0i32, 20u64, "text/plain")
+    let _ = step(mut m, procheiro_daemon.clipboard.Input.CaptureOpened { job: 1u64, fd: 70i32 })
+    let paused = step(mut m, procheiro_daemon.clipboard.Input.Pause)
+    assert paused.actions.len() == 2u64
+    assert paused.actions[0] == procheiro_daemon.clipboard.Action.CloseFd { fd: 70i32 }
+    assert paused.actions[1] == procheiro_daemon.clipboard.Action.DestroyOffer { offer: 20u64 }
+    assert paused.outcomes.len() == 1u64
+    assert paused.outcomes[0] == procheiro_daemon.clipboard.Outcome.CaptureCancelled {
+        job: 1u64,
+        reason: procheiro_daemon.clipboard.CancelReason.Paused,
+    }
+    let late = step(mut m, procheiro_daemon.clipboard.Input.CaptureChunk { job: 1u64, bytes: b"late" })
+    assert late.actions.is_empty()
+    assert late.outcomes.is_empty()
+}
+
 test "capture_primary opt-in captures primary offers" {
     let rules = text_rules(128u64)
     let config = procheiro_daemon.clipboard.Config.with_rules(move rules)

@@ -89,6 +89,9 @@ pub enum Input {
     Tick { now_ms: u64 },
     SnapshotDrained,
     Restore { seat: i32, offers: Vec<RestoreOffer> },
+    ClearOwnedSelection,
+    Pause,
+    Resume,
     SourceFailed { source: u64, stage: SourceStage },
     Shutdown,
 }
@@ -100,6 +103,7 @@ pub enum SkipReason {
     NoMatchingMime,
     EmptyOffer,
     OfferUnknown,
+    Paused,
 }
 
 /// Why an in-flight capture was cancelled without a payload.
@@ -107,6 +111,7 @@ pub enum SkipReason {
 pub enum CancelReason {
     StaleSelection,
     DeviceRemoved,
+    Paused,
     Shutdown,
 }
 
@@ -221,6 +226,7 @@ pub struct Machine {
     priv config: Config,
     priv now_ms: u64,
     priv snapshot_drained: bool,
+    priv paused: bool,
     priv offers: Map<u64, OfferRecord>,
     priv removed_seats: Set<i32>,
     priv current: Map<u64, u64>,
@@ -239,6 +245,7 @@ pub fn Machine.new(move config: Config) -> Machine {
         config,
         now_ms: 0u64,
         snapshot_drained: false,
+        paused: false,
         offers: Map.new<u64, OfferRecord>(),
         removed_seats: Set.new<i32>(),
         current: Map.new<u64, u64>(),
@@ -261,6 +268,20 @@ pub fn Machine.has_pending_sends(m: Machine) -> bool {
 /// True once the adapter has drained the initial Wayland selection snapshot.
 pub fn Machine.is_snapshot_drained(m: Machine) -> bool {
     m.snapshot_drained
+}
+
+/// Unique seats that currently have a daemon-owned selection source.
+pub fn Machine.owned_regular_seats(m: Machine) -> Vec<i32> {
+    let seats: Vec<i32> = Vec.new<i32>()
+    let ids = m.sources.keys()
+    for id in ids {
+        if m.sources.get_view(id) is .Some(rec) {
+            if !rec.primary && !seats.contains(rec.seat) {
+                seats.push(rec.seat)
+            }
+        }
+    }
+    seats
 }
 
 priv fn slot_key(seat: i32, kind: SelectionKind) -> u64 {
@@ -289,9 +310,19 @@ priv fn mime_valid(mime: str) -> bool {
     true
 }
 
+priv fn matched_offered_mime(offered: [str], candidate: str) -> Option<str> {
+    let base = procheiro_core.mime_base(candidate)
+    for mime in offered {
+        if procheiro_core.mime_base(mime) == base {
+            return .Some(mime.clone())
+        }
+    }
+    .None
+}
+
 priv fn has_blocked_mime(config: Config, mimes: [str]) -> bool {
     for blocked in config.blocked_mimes {
-        if contains_str(mimes, blocked) {
+        if matched_offered_mime(mimes, blocked) is .Some(_) {
             return true
         }
     }
@@ -301,8 +332,9 @@ priv fn has_blocked_mime(config: Config, mimes: [str]) -> bool {
 priv fn choose_capture(config: Config, mimes: [str]) -> Option<Chosen> {
     for rule in config.capture_rules {
         for candidate in rule.mimes {
-            if contains_str(mimes, candidate) {
-                return .Some(Chosen { mime: candidate.clone(), max_bytes: rule.max_bytes })
+            let offered_opt = matched_offered_mime(mimes, candidate)
+            if offered_opt is .Some(offered_mime) {
+                return .Some(Chosen { mime: offered_mime, max_bytes: rule.max_bytes })
             }
         }
     }
@@ -518,7 +550,7 @@ priv fn handle_offer(mut m: Machine, mut actions: Vec<Action>, seat: i32, offer:
     if offer == 0u64 || seat < 0i32 {
         return
     }
-    if m.removed_seats.contains(seat) {
+    if m.removed_seats.contains(seat) || m.paused {
         actions.push(Action.DestroyOffer { offer })
         return
     }
@@ -610,6 +642,37 @@ priv fn begin_capture_for_offer(mut m: Machine, mut actions: Vec<Action>, mut ou
     actions.push(Action.Receive { job: job_id, offer, mime: action_mime })
 }
 
+priv fn handle_pause(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>) {
+    if m.paused {
+        return
+    }
+    m.paused = true
+    let job_ids = m.capture_jobs.keys()
+    for job_id in job_ids {
+        let removed = m.capture_jobs.remove(job_id)
+        if removed is .Some(job) {
+            let key = slot_key(job.seat, job.kind)
+            let _ = m.slot_job.remove(key)
+            let _ = m.current.remove(key)
+            if job.fd is .Some(fd) {
+                actions.push(Action.CloseFd { fd })
+            }
+            let _ = m.offers.remove(job.offer)
+            actions.push(Action.DestroyOffer { offer: job.offer })
+            outcomes.push(Outcome.CaptureCancelled { job: job.id, reason: CancelReason.Paused })
+        }
+    }
+    let offer_ids = m.offers.keys()
+    for offer_id in offer_ids {
+        let _ = m.offers.remove(offer_id)
+        actions.push(Action.DestroyOffer { offer: offer_id })
+    }
+}
+
+priv fn handle_resume(mut m: Machine) {
+    m.paused = false
+}
+
 priv fn handle_selection(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, seat: i32, kind: SelectionKind, offer: u64) {
     if seat < 0i32 {
         destroy_offer(mut m, mut actions, offer)
@@ -633,6 +696,11 @@ priv fn handle_selection(mut m: Machine, mut actions: Vec<Action>, mut outcomes:
     if kind == SelectionKind.Primary && !m.config.capture_primary {
         destroy_offer(mut m, mut actions, offer)
         outcomes.push(Outcome.PrimaryIgnored { seat, offer })
+        return
+    }
+    if m.paused {
+        destroy_offer(mut m, mut actions, offer)
+        outcomes.push(Outcome.CaptureSkipped { seat, offer, reason: SkipReason.Paused })
         return
     }
 
@@ -922,6 +990,21 @@ priv fn handle_device_removed(mut m: Machine, mut actions: Vec<Action>, mut outc
     outcomes.push(Outcome.DeviceRemoved { seat })
 }
 
+priv fn handle_clear_owned_selection(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>) {
+    let source_ids = m.sources.keys()
+    for source_id in source_ids {
+        let removed = m.sources.remove(source_id)
+        if removed is .Some(rec) {
+            if rec.echo_pending {
+                decrement_echo(mut m, rec.seat, rec.primary)
+            }
+            close_outbounds_for_source(mut m, mut actions, mut outcomes, source_id)
+            actions.push(Action.DestroySource { source: source_id })
+            outcomes.push(Outcome.SourceCancelled { source: source_id })
+        }
+    }
+}
+
 priv fn handle_shutdown(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>) {
     let job_ids = m.capture_jobs.keys()
     for job_id in job_ids {
@@ -985,6 +1068,9 @@ pub fn Machine.handle(mut m: Machine, move input: Input) -> Step {
             m.snapshot_drained = true
         },
         .Restore { seat, offers } => handle_restore(mut m, mut actions, mut outcomes, seat, move offers),
+        .ClearOwnedSelection => handle_clear_owned_selection(mut m, mut actions, mut outcomes),
+        .Pause => handle_pause(mut m, mut actions, mut outcomes),
+        .Resume => handle_resume(mut m),
         .SourceFailed { source, stage } => handle_source_failed(mut m, mut actions, mut outcomes, source, stage),
         .Shutdown => handle_shutdown(mut m, mut actions, mut outcomes),
     }
