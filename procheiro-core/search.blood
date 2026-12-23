@@ -1,0 +1,669 @@
+/// In-memory search and ranking over fixed entries: typed filters with negation, smart case,
+/// fuzzy matching (`pkg/fuzzy`), regex mode (`pkg/regex`) with budgets and inline errors,
+/// duplicate collapse, top-K ranking, and empty-query ordering. Pure, synchronous, and
+/// capability-free so the daemon can call it per keystroke.
+namespace procheiro_core
+
+/// Maximum regex pattern length accepted in regex mode (matches the const-bounded parser budget).
+pub const REGEX_MAX_PATTERN_BYTES: u64 = 4096u64
+
+/// Base match score for regex matches (all regex hits share it; boosts order them).
+pub const REGEX_MATCH_SCORE: i64 = 100i64
+
+/// One searchable entry plus its normalized single-line excerpt. `multiline` records whether
+/// the original entry text contained a line break (the excerpt itself is single-line).
+@derive(std.Eq, std.Show)
+pub struct SearchDoc {
+    pub entry: Entry,
+    pub search_text: str,
+    pub multiline: bool = false,
+}
+
+/// Search controls. Entry timestamps are Unix epoch seconds. `limit == 0` keeps all matches.
+@derive(Copy)
+pub struct SearchOptions {
+    pub case_mode: fuzzy.CaseMode = .Smart,
+    pub regex_mode: bool = false,
+    pub limit: u64 = 50u64,
+    pub now: u64 = 0u64,
+}
+
+/// Search output. `regex_error` and `filter_error` carry inline query errors; entries are
+/// empty when either is set.
+@derive(std.Eq, std.Show)
+pub struct SearchResult {
+    pub entries: Vec<Entry>,
+    pub regex_error: Option<str> = .None,
+    pub filter_error: Option<str> = .None,
+}
+
+@derive(Copy, std.Eq, std.Show)
+priv enum FlagKind {
+    Pinned,
+    Duplicate,
+    Multiline,
+}
+
+@derive(Copy)
+priv enum RelativeUnit {
+    Today,
+    Week,
+    Month,
+    Year,
+}
+
+priv enum Filter {
+    Kind { kind: EntryKind, negate: bool },
+    App { needle: str, negate: bool },
+    Flag { flag: FlagKind, want: bool, negate: bool },
+    Relative { unit: RelativeUnit, negate: bool },
+    Since { threshold: u64, negate: bool },
+    Before { threshold: u64, negate: bool },
+}
+
+priv struct ParsedQuery {
+    filters: Vec<Filter>,
+    content: str,
+    filter_error: Option<str>,
+}
+
+priv struct Candidate {
+    doc_index: u64,
+    score: i64,
+    pinned: bool,
+    last_seen_at: u64,
+    last_used_at: u64,
+    use_count: u64,
+    seen_count: u64,
+    search_len: u64,
+    id: u64,
+}
+
+priv fn find_colon(s: str) -> Option<u64> {
+    for i in 0..s.len() {
+        if s.byte(i) == 58u8 {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn split_query_tokens(query: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let n: u64 = query.len()
+    let i: u64 = 0u64
+    let start: u64 = 0u64
+    let have: bool = false
+    let in_quotes: bool = false
+    while i < n {
+        let b: u8 = query.byte(i)
+        if b == 92u8 && i + 1u64 < n {
+            if !have {
+                start = i
+                have = true
+            }
+            i += 2u64
+            continue
+        }
+        if b == 34u8 {
+            if !have {
+                start = i
+                have = true
+            }
+            in_quotes = !in_quotes
+            i += 1u64
+            continue
+        }
+        if !in_quotes && std.text.is_ascii_space(b) {
+            if have {
+                out.push(query[start..i].clone())
+                have = false
+            }
+            i += 1u64
+            continue
+        }
+        if !have {
+            start = i
+            have = true
+        }
+        i += 1u64
+    }
+    if have {
+        out.push(query[start..n].clone())
+    }
+    out
+}
+
+priv fn decode_filter_value(raw: str) -> str {
+    let s: str = raw.clone()
+    if s.len() >= 2u64 && s.byte(0u64) == 34u8 && s.byte(s.len() - 1u64) == 34u8 {
+        s = s[1u64..s.len() - 1u64].clone()
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if b == 92u8 && i + 1u64 < s.len() {
+            let next: u8 = s.byte(i + 1u64)
+            if next == 32u8 || next == 34u8 || next == 92u8 {
+                out.push_byte(next)
+                i += 2u64
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1u64
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn parse_kind_value(value: str) -> Option<EntryKind> {
+    let v: str = std.text.ascii_lower_str(value.trim())
+    if v == "text" {
+        return .Some(EntryKind.Text)
+    }
+    if v == "url" || v == "link" || v == "links" {
+        return .Some(EntryKind.Url)
+    }
+    if v == "file" || v == "files" {
+        return .Some(EntryKind.File)
+    }
+    if v == "image" || v == "img" || v == "images" {
+        return .Some(EntryKind.Image)
+    }
+    .None
+}
+
+priv fn parse_bool_value(value: str) -> Option<bool> {
+    let v: str = std.text.ascii_lower_str(value.trim())
+    if v.is_empty() || v == "true" || v == "1" || v == "yes" || v == "on" {
+        return .Some(true)
+    }
+    if v == "false" || v == "0" || v == "no" || v == "off" {
+        return .Some(false)
+    }
+    .None
+}
+
+priv fn parse_date_threshold(value: str) -> Option<u64> {
+    let s: str = value.trim()
+    if s.len() != 10u64 {
+        return .None
+    }
+    let d: std.time.Date = try {
+        std.time.parse_date(s)?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    let days: i64 = std.time.days_from_civil(d)
+    if days <= 0i64 {
+        return .Some(0u64)
+    }
+    .Some(days.to_u64() * 86400u64)
+}
+
+/// Returns `(matched, filter, content suffix, error message)`.
+priv fn parse_filter_body(body: str, negate: bool) -> (bool, Option<Filter>, Option<str>, Option<str>) {
+    let colon: Option<u64> = find_colon(body)
+    if colon is .None {
+        return (false, .None, .None, .None)
+    }
+    let c: u64 = colon ?? 0u64
+    let key_raw: str = body[0u64..c].clone()
+    let val_raw: str = body[c + 1u64..body.len()].clone()
+    let key: str = std.text.ascii_lower_str(key_raw)
+    let val: str = decode_filter_value(val_raw)
+    let val_trim: str = val.trim()
+    let val_lower: str = std.text.ascii_lower_str(val_trim)
+
+    if key == "kind" || key == "type" {
+        if val_trim.is_empty() {
+            return (true, .None, .None, .Some("kind filter needs a value"))
+        }
+        if parse_kind_value(val_trim) is .Some(kind) {
+            return (true, .Some(Filter.Kind { kind, negate }), .None, .None)
+        }
+        return (true, .None, .None, .Some(cap_utf8_bytes("unknown kind filter: ${val_trim}", MAX_ERROR_MESSAGE_BYTES)))
+    }
+    if key == "text" || key == "url" || key == "file" || key == "image" || key == "img" {
+        let kind: EntryKind = if key == "text" {
+            EntryKind.Text
+        } else if key == "url" {
+            EntryKind.Url
+        } else if key == "file" {
+            EntryKind.File
+        } else {
+            EntryKind.Image
+        }
+        let suffix: Option<str> = if val.is_empty() { .None } else { .Some(val.clone()) }
+        return (true, .Some(Filter.Kind { kind, negate }), suffix, .None)
+    }
+    if key == "app" {
+        if val_trim.is_empty() {
+            return (true, .None, .None, .Some("app filter needs a value"))
+        }
+        return (true, .Some(Filter.App { needle: std.text.ascii_lower_str(val_trim), negate }), .None, .None)
+    }
+    if key == "is" {
+        if val_lower == "pinned" {
+            return (true, .Some(Filter.Flag { flag: .Pinned, want: true, negate }), .None, .None)
+        }
+        if val_lower == "unpinned" {
+            return (true, .Some(Filter.Flag { flag: .Pinned, want: false, negate }), .None, .None)
+        }
+        if val_lower == "duplicate" {
+            return (true, .Some(Filter.Flag { flag: .Duplicate, want: true, negate }), .None, .None)
+        }
+        if val_lower == "multiline" {
+            return (true, .Some(Filter.Flag { flag: .Multiline, want: true, negate }), .None, .None)
+        }
+        if val_lower == "singleline" {
+            return (true, .Some(Filter.Flag { flag: .Multiline, want: false, negate }), .None, .None)
+        }
+        return (true, .None, .None, .Some(cap_utf8_bytes("unknown is: filter: ${val_trim}", MAX_ERROR_MESSAGE_BYTES)))
+    }
+    if key == "pinned" || key == "duplicate" || key == "multiline" {
+        let want_opt: Option<bool> = parse_bool_value(val_lower)
+        if want_opt is .None {
+            return (true, .None, .None, .Some(cap_utf8_bytes("invalid boolean filter: ${val_trim}", MAX_ERROR_MESSAGE_BYTES)))
+        }
+        let want: bool = want_opt ?? true
+        let flag: FlagKind = if key == "pinned" {
+            FlagKind.Pinned
+        } else if key == "duplicate" {
+            FlagKind.Duplicate
+        } else {
+            FlagKind.Multiline
+        }
+        return (true, .Some(Filter.Flag { flag, want, negate }), .None, .None)
+    }
+    if key == "today" || key == "week" || key == "month" || key == "year" {
+        if !val_trim.is_empty() {
+            return (true, .None, .None, .Some("${key}: takes no value"))
+        }
+        let unit: RelativeUnit = if key == "today" {
+            RelativeUnit.Today
+        } else if key == "week" {
+            RelativeUnit.Week
+        } else if key == "month" {
+            RelativeUnit.Month
+        } else {
+            RelativeUnit.Year
+        }
+        return (true, .Some(Filter.Relative { unit, negate }), .None, .None)
+    }
+    if key == "before" || key == "after" {
+        if val_trim.is_empty() {
+            return (true, .None, .None, .Some("${key}: needs a YYYY-MM-DD date"))
+        }
+        let threshold_opt: Option<u64> = parse_date_threshold(val_trim)
+        if threshold_opt is .None {
+            return (true, .None, .None, .Some(cap_utf8_bytes("invalid date: ${val_trim}", MAX_ERROR_MESSAGE_BYTES)))
+        }
+        let threshold: u64 = threshold_opt ?? 0u64
+        if key == "before" {
+            return (true, .Some(Filter.Before { threshold, negate }), .None, .None)
+        }
+        return (true, .Some(Filter.Since { threshold, negate }), .None, .None)
+    }
+    (false, .None, .None, .None)
+}
+
+priv fn parse_query(query: str) -> ParsedQuery {
+    let filters: Vec<Filter> = Vec.new<Filter>()
+    let content_parts: Vec<str> = Vec.new<str>()
+    let error: Option<str> = .None
+    for tok in split_query_tokens(query) {
+        let body: str = tok.clone()
+        let negate: bool = false
+        if tok.len() > 1u64 && tok.byte(0u64) == 45u8 {
+            let without: str = tok[1u64..tok.len()].clone()
+            let probe: (bool, Option<Filter>, Option<str>, Option<str>) = parse_filter_body(without, true)
+            if probe.0 {
+                body = without
+                negate = true
+            }
+        }
+        let parsed: (bool, Option<Filter>, Option<str>, Option<str>) = if negate {
+            parse_filter_body(body, true)
+        } else {
+            parse_filter_body(body, false)
+        }
+        let matched: bool = parsed.0
+        if !matched {
+            content_parts.push(tok.clone())
+            continue
+        }
+        if parsed.1 is .Some(filter) {
+            filters.push(filter.clone())
+        }
+        if parsed.2 is .Some(suffix) {
+            content_parts.push(suffix.clone())
+        }
+        if parsed.3 is .Some(message) {
+            if error is .None {
+                error = .Some(cap_utf8_bytes(message, MAX_ERROR_MESSAGE_BYTES))
+            }
+        }
+    }
+    let content: str = std.text.join(content_parts, " ")
+    ParsedQuery { filters, content: content.trim().clone(), filter_error: error }
+}
+
+priv fn collapse_key(doc: SearchDoc) -> str {
+    if doc.entry.kind == EntryKind.Url {
+        if doc.entry.url is .Some(info) {
+            if !info.dedup_key.is_empty() {
+                return "u:${info.dedup_key}"
+            }
+        }
+    }
+    if !doc.entry.fingerprint.is_empty() {
+        return "f:${doc.entry.fingerprint}"
+    }
+    "i:${doc.entry.id}"
+}
+
+priv fn min_created(a: u64, b: u64) -> u64 {
+    if a == 0u64 {
+        return b
+    }
+    if b == 0u64 {
+        return a
+    }
+    std.num.min(a, b)
+}
+
+priv fn merge_docs(a: SearchDoc, b: SearchDoc) -> SearchDoc {
+    let take_b: bool = b.entry.last_seen_at > a.entry.last_seen_at ||
+        (b.entry.last_seen_at == a.entry.last_seen_at && b.entry.id > a.entry.id)
+    let merged: SearchDoc = if take_b { b.clone() } else { a.clone() }
+    merged.entry.id = std.num.max(a.entry.id, b.entry.id)
+    merged.entry.pinned = a.entry.pinned || b.entry.pinned
+    merged.entry.seen_count = a.entry.seen_count + b.entry.seen_count
+    merged.entry.use_count = a.entry.use_count + b.entry.use_count
+    merged.entry.created_at = min_created(a.entry.created_at, b.entry.created_at)
+    merged.entry.last_seen_at = std.num.max(a.entry.last_seen_at, b.entry.last_seen_at)
+    merged.entry.last_used_at = std.num.max(a.entry.last_used_at, b.entry.last_used_at)
+    merged.multiline = a.multiline || b.multiline
+    if merged.search_text.is_empty() {
+        if !a.search_text.is_empty() {
+            merged.search_text = a.search_text.clone()
+        } else if !b.search_text.is_empty() {
+            merged.search_text = b.search_text.clone()
+        }
+    }
+    merged
+}
+
+priv fn collapse_docs(docs: [SearchDoc]) -> Vec<SearchDoc> {
+    let out: Vec<SearchDoc> = Vec.new<SearchDoc>()
+    let index: Map<str, u64> = Map.new<str, u64>()
+    for doc in docs {
+        let key: str = collapse_key(doc)
+        if index.lookup(key) is .Some(at) {
+            let merged: SearchDoc = merge_docs(out[at], doc)
+            out[at] = merged
+        } else {
+            index.insert(key.clone(), out.len())
+            out.push(doc.clone())
+        }
+    }
+    out
+}
+
+priv fn contains_ignore_ascii_case(haystack: str, lowered_needle: str) -> bool {
+    if lowered_needle.is_empty() {
+        return true
+    }
+    let lower: str = std.text.ascii_lower_str(haystack)
+    lower.contains(lowered_needle)
+}
+
+priv fn relative_threshold(unit: RelativeUnit, now: u64) -> u64 {
+    match unit {
+        .Today => now - (now % 86400u64),
+        .Week => if now >= 604800u64 { now - 604800u64 } else { 0u64 },
+        .Month => if now >= 2_592_000u64 { now - 2_592_000u64 } else { 0u64 },
+        .Year => if now >= 31_536_000u64 { now - 31_536_000u64 } else { 0u64 },
+    }
+}
+
+priv fn filter_matches(f: Filter, doc: SearchDoc, now: u64) -> bool {
+    match f {
+        .Kind { kind, negate } => ((doc.entry.kind == kind) != negate),
+        .App { needle, negate } => {
+            let base: bool = if doc.entry.app_id is .Some(app) {
+                contains_ignore_ascii_case(app, needle)
+            } else {
+                false
+            }
+            base != negate
+        },
+        .Flag { flag, want, negate } => {
+            let actual: bool = match flag {
+                .Pinned => doc.entry.pinned,
+                .Duplicate => doc.entry.seen_count > 1u64,
+                .Multiline => doc.multiline,
+            }
+            (actual == want) != negate
+        },
+        .Relative { unit, negate } => {
+            let threshold: u64 = relative_threshold(unit, now)
+            (doc.entry.last_seen_at >= threshold) != negate
+        },
+        .Since { threshold, negate } => (doc.entry.last_seen_at >= threshold) != negate,
+        .Before { threshold, negate } => (doc.entry.last_seen_at < threshold) != negate,
+    }
+}
+
+priv fn filters_match_all(filters: [Filter], doc: SearchDoc, now: u64) -> bool {
+    for f in filters {
+        if !filter_matches(f, doc, now) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn query_looks_like_url(content: str) -> bool {
+    let trimmed: str = content.trim()
+    if trimmed.is_empty() {
+        return false
+    }
+    let lower: str = std.text.ascii_lower_str(trimmed)
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("www.") {
+        return true
+    }
+    lower.contains("://")
+}
+
+priv fn boost(doc: SearchDoc, content: str, now: u64) -> i64 {
+    let total: i64 = 0i64
+    if doc.entry.pinned {
+        total += 24i64
+    }
+    let last: u64 = std.num.max(doc.entry.last_seen_at, doc.entry.last_used_at)
+    let age: u64 = if now > last { now - last } else { 0u64 }
+    let recency: i64 = 12i64
+    let remaining: u64 = age
+    while remaining >= 604800u64 && recency > 0i64 {
+        remaining -= 604800u64
+        recency /= 2i64
+    }
+    total += recency
+    let use_boost: i64 = if doc.entry.use_count >= 4u64 { 8i64 } else { (doc.entry.use_count * 2u64).to_i64() }
+    total += use_boost
+    let seen_extra: u64 = if doc.entry.seen_count > 1u64 { doc.entry.seen_count - 1u64 } else { 0u64 }
+    let seen_boost: i64 = if seen_extra >= 4u64 { 4i64 } else { seen_extra.to_i64() }
+    total += seen_boost
+    if doc.entry.kind == EntryKind.Url && query_looks_like_url(content) {
+        total += 6i64
+    }
+    let len_units: u64 = doc.search_text.len() / 256u64
+    let len_penalty: i64 = if len_units >= 8u64 { 8i64 } else { len_units.to_i64() }
+    total -= len_penalty
+    total
+}
+
+priv fn candidate_of(doc_index: u64, score: i64, doc: SearchDoc) -> Candidate {
+    Candidate {
+        doc_index,
+        score,
+        pinned: doc.entry.pinned,
+        last_seen_at: doc.entry.last_seen_at,
+        last_used_at: doc.entry.last_used_at,
+        use_count: doc.entry.use_count,
+        seen_count: doc.entry.seen_count,
+        search_len: doc.search_text.len(),
+        id: doc.entry.id,
+    }
+}
+
+priv fn compare_scored(a: Candidate, b: Candidate) -> std.Ordering {
+    if a.score > b.score { return .Less }
+    if a.score < b.score { return .Greater }
+    if a.last_used_at > b.last_used_at { return .Less }
+    if a.last_used_at < b.last_used_at { return .Greater }
+    if a.search_len < b.search_len { return .Less }
+    if a.search_len > b.search_len { return .Greater }
+    if a.last_seen_at > b.last_seen_at { return .Less }
+    if a.last_seen_at < b.last_seen_at { return .Greater }
+    if a.id > b.id { return .Less }
+    if a.id < b.id { return .Greater }
+    if a.doc_index < b.doc_index { return .Less }
+    if a.doc_index > b.doc_index { return .Greater }
+    .Equal
+}
+
+priv fn compare_empty(a: Candidate, b: Candidate) -> std.Ordering {
+    if a.pinned != b.pinned {
+        if a.pinned { return .Less }
+        return .Greater
+    }
+    if a.last_seen_at > b.last_seen_at { return .Less }
+    if a.last_seen_at < b.last_seen_at { return .Greater }
+    if a.use_count > b.use_count { return .Less }
+    if a.use_count < b.use_count { return .Greater }
+    if a.seen_count > b.seen_count { return .Less }
+    if a.seen_count < b.seen_count { return .Greater }
+    if a.id > b.id { return .Less }
+    if a.id < b.id { return .Greater }
+    if a.doc_index < b.doc_index { return .Less }
+    if a.doc_index > b.doc_index { return .Greater }
+    .Equal
+}
+
+priv fn results_from_candidates(collapsed: [SearchDoc], mut candidates: Vec<Candidate>, options: SearchOptions) -> SearchResult {
+    candidates.sort_by(|a: Candidate, b: Candidate| -> std.Ordering { compare_scored(a, b) })
+    let entries: Vec<Entry> = Vec.new<Entry>()
+    for i in 0..candidates.len() {
+        if options.limit > 0u64 && entries.len() >= options.limit {
+            break
+        }
+        let doc = collapsed[candidates[i].doc_index]
+        entries.push(doc.entry.clone())
+    }
+    SearchResult { entries, regex_error: .None, filter_error: .None }
+}
+
+priv fn empty_query_search(collapsed: [SearchDoc], matching: [u64], options: SearchOptions) -> SearchResult {
+    let candidates: Vec<Candidate> = Vec.new<Candidate>()
+    for idx in matching {
+        let doc = collapsed[idx]
+        candidates.push(candidate_of(idx, 0i64, doc))
+    }
+    candidates.sort_by(|a: Candidate, b: Candidate| -> std.Ordering { compare_empty(a, b) })
+    let entries: Vec<Entry> = Vec.new<Entry>()
+    for i in 0..candidates.len() {
+        if options.limit > 0u64 && entries.len() >= options.limit {
+            break
+        }
+        let doc = collapsed[candidates[i].doc_index]
+        entries.push(doc.entry.clone())
+    }
+    SearchResult { entries, regex_error: .None, filter_error: .None }
+}
+
+priv fn regex_fold(pattern: str, mode: fuzzy.CaseMode) -> bool {
+    match mode {
+        .Sensitive => false,
+        .Insensitive => true,
+        .Smart => std.text.lower(pattern) == pattern,
+    }
+}
+
+priv fn regex_search(collapsed: [SearchDoc], matching: [u64], content: str, options: SearchOptions) -> SearchResult {
+    if content.len() > REGEX_MAX_PATTERN_BYTES {
+        return SearchResult {
+            entries: Vec.new<Entry>(),
+            regex_error: .Some("regex pattern too long (limit 4096 bytes)"),
+            filter_error: .None,
+        }
+    }
+    let fold: bool = regex_fold(content, options.case_mode)
+    let pattern: str = if fold { "(?i)${content}" } else { content.clone() }
+    let matcher: regex.Matcher = try {
+        regex.Matcher.compile(pattern, regex.CompileOptions { budget: regex.BudgetMode.ConstBounded })?
+    } catch {
+        err => {
+            let msg: str = cap_utf8_bytes("regex error at byte ${err.from}: ${err.why}", MAX_ERROR_MESSAGE_BYTES)
+            return SearchResult { entries: Vec.new<Entry>(), regex_error: .Some(msg), filter_error: .None }
+        },
+    }
+    let candidates: Vec<Candidate> = Vec.new<Candidate>()
+    for idx in matching {
+        let doc = collapsed[idx]
+        if regex.is_match(matcher, doc.search_text) {
+            let total: i64 = REGEX_MATCH_SCORE + boost(doc, content, options.now)
+            candidates.push(candidate_of(idx, total, doc))
+        }
+    }
+    results_from_candidates(collapsed, mut candidates, options)
+}
+
+priv fn fuzzy_search(collapsed: [SearchDoc], matching: [u64], content: str, options: SearchOptions) -> SearchResult {
+    let lines: Vec<str> = Vec.with_capacity<str>(matching.len())
+    for idx in matching {
+        lines.push(collapsed[idx].search_text.clone())
+    }
+    let matcher: fuzzy.Matcher = fuzzy.Matcher.new(options.case_mode)
+    let ranked: Vec<fuzzy.Ranked> = matcher.rank_lines(content, lines.view_of(), 0u64, fuzzy.QueryMode.Fuzzy)
+    let candidates: Vec<Candidate> = Vec.new<Candidate>()
+    for hit in ranked {
+        let doc_index: u64 = matching[hit.index]
+        let doc = collapsed[doc_index]
+        let total: i64 = hit.score + boost(doc, content, options.now)
+        candidates.push(candidate_of(doc_index, total, doc))
+    }
+    results_from_candidates(collapsed, mut candidates, options)
+}
+
+/// Searches fixed entries synchronously. Typed filters are parsed before matching; duplicate
+/// entries (same URL dedup key or content fingerprint) collapse with counts preserved. Invalid
+/// regex input returns no entries plus `regex_error`; invalid filter values return `filter_error`.
+pub fn search(docs: [SearchDoc], query: str, options: SearchOptions = SearchOptions {}) -> SearchResult {
+    let parsed: ParsedQuery = parse_query(query)
+    if parsed.filter_error is .Some(msg) {
+        return SearchResult {
+            entries: Vec.new<Entry>(),
+            regex_error: .None,
+            filter_error: .Some(msg.clone()),
+        }
+    }
+    let collapsed: Vec<SearchDoc> = collapse_docs(docs)
+    let matching: Vec<u64> = Vec.new<u64>()
+    for idx in 0..collapsed.len() {
+        if filters_match_all(parsed.filters.view_of(), collapsed[idx], options.now) {
+            matching.push(idx)
+        }
+    }
+    let content: str = parsed.content.clone()
+    if content.is_empty() {
+        return empty_query_search(collapsed, matching.view_of(), options)
+    }
+    if options.regex_mode {
+        return regex_search(collapsed, matching.view_of(), content, options)
+    }
+    fuzzy_search(collapsed, matching.view_of(), content, options)
+}

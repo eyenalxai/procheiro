@@ -1,0 +1,392 @@
+namespace procheiro_core_tests
+
+priv fn make_doc(id: u64, text: str) -> procheiro_core.SearchDoc {
+    let entry = procheiro_core.Entry {
+        id,
+        kind: procheiro_core.EntryKind.Text,
+        mime: "text/plain",
+        preview: text.clone(),
+        fingerprint: "fp-${id}",
+        byte_size: text.len(),
+        created_at: 1_000u64,
+        last_seen_at: 1_000u64,
+        last_used_at: 1_000u64,
+        seen_count: 1u64,
+        use_count: 0u64,
+        pinned: false,
+        app_id: .None,
+        image: .None,
+        url: .None,
+    }
+    procheiro_core.SearchDoc { entry, search_text: text.clone(), multiline: false }
+}
+
+priv fn opts(now: u64) -> procheiro_core.SearchOptions {
+    procheiro_core.SearchOptions {
+        case_mode: fuzzy.CaseMode.Smart,
+        regex_mode: false,
+        limit: 50u64,
+        now: now,
+    }
+}
+
+priv fn ids(result: procheiro_core.SearchResult) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new<u64>()
+    for entry in result.entries {
+        out.push(entry.id)
+    }
+    out
+}
+
+test "search uses the flattened single-line excerpt from policy" {
+    let c: procheiro_core.Config = procheiro_core.Config.defaults()
+    let raw: Vec<u8> = std.bytes.of_str("alpha line\r\n\tbeta   gamma\r\n")
+    let draft = procheiro_core.build_draft(
+        [procheiro_core.MimePayload { mime: "text/plain", bytes: raw }],
+        c,
+        .None,
+    )?
+    assert draft.search_text == "alpha line beta gamma"
+    let entry = procheiro_core.Entry {
+        id: 1u64,
+        kind: draft.kind,
+        mime: draft.mime.clone(),
+        preview: draft.preview.clone(),
+        fingerprint: draft.fingerprint.clone(),
+        byte_size: draft.byte_size,
+        created_at: 10u64,
+        last_seen_at: 10u64,
+        last_used_at: 10u64,
+        seen_count: 1u64,
+        use_count: 0u64,
+        pinned: false,
+        app_id: .None,
+        image: .None,
+        url: .None,
+    }
+    let docs: Vec<procheiro_core.SearchDoc> = [
+        procheiro_core.SearchDoc { entry, search_text: draft.search_text.clone(), multiline: true },
+    ]
+    let result = procheiro_core.search(docs, "line beta", opts(10u64))
+    assert ids(result) == [1u64]
+}
+
+test "smart case folds lowercase queries and keeps uppercase queries sensitive" {
+    let a = make_doc(1u64, "Hello World")
+    let b = make_doc(2u64, "hello world")
+    let docs: Vec<procheiro_core.SearchDoc> = [a, b]
+
+    let smart_lower = procheiro_core.search(docs, "hello", opts(1000u64))
+    assert smart_lower.entries.len() == 2u64
+
+    let smart_upper = procheiro_core.search(docs, "Hello", opts(1000u64))
+    assert ids(smart_upper) == [1u64]
+
+    let insensitive = procheiro_core.SearchOptions {
+        case_mode: fuzzy.CaseMode.Insensitive,
+        regex_mode: false,
+        limit: 50u64,
+        now: 1000u64,
+    }
+    let ins_upper = procheiro_core.search(docs, "HELLO", insensitive)
+    assert ins_upper.entries.len() == 2u64
+
+    let sensitive = procheiro_core.SearchOptions {
+        case_mode: fuzzy.CaseMode.Sensitive,
+        regex_mode: false,
+        limit: 50u64,
+        now: 1000u64,
+    }
+    let sens_lower = procheiro_core.search(docs, "hello", sensitive)
+    assert ids(sens_lower) == [2u64]
+}
+
+test "kind and app filters match, combine, and support quoted values and negation" {
+    let text_doc = make_doc(1u64, "text note")
+    text_doc.entry.app_id = .Some("foot")
+    let url_doc = make_doc(2u64, "https://example.com/")
+    url_doc.entry.kind = procheiro_core.EntryKind.Url
+    url_doc.entry.mime = "text/uri-list"
+    url_doc.entry.url = .Some(procheiro_core.UrlInfo {
+        canonical: "https://example.com/",
+        dedup_key: "https://example.com/",
+        display: "example.com/",
+    })
+    url_doc.entry.app_id = .Some("foot")
+    let image_doc = make_doc(3u64, "image png")
+    image_doc.entry.kind = procheiro_core.EntryKind.Image
+    image_doc.entry.mime = "image/png"
+    image_doc.entry.app_id = .Some("Visual Studio Code")
+    let file_doc = make_doc(4u64, "/tmp/file.txt")
+    file_doc.entry.kind = procheiro_core.EntryKind.File
+    file_doc.entry.mime = "text/uri-list"
+    let docs: Vec<procheiro_core.SearchDoc> = [text_doc, url_doc, image_doc, file_doc]
+
+    assert ids(procheiro_core.search(docs, "kind:url", opts(1000u64))) == [2u64]
+    assert ids(procheiro_core.search(docs, "type:image", opts(1000u64))) == [3u64]
+    assert ids(procheiro_core.search(docs, "url:", opts(1000u64))) == [2u64]
+    assert ids(procheiro_core.search(docs, "image:", opts(1000u64))) == [3u64]
+    assert ids(procheiro_core.search(docs, "text:", opts(1000u64))) == [1u64]
+    assert ids(procheiro_core.search(docs, "file:", opts(1000u64))) == [4u64]
+    assert procheiro_core.search(docs, "-kind:image", opts(1000u64)).entries.len() == 3u64
+    assert ids(procheiro_core.search(docs, "kind:url app:foot", opts(1000u64))) == [2u64]
+    assert ids(procheiro_core.search(docs, "app:FOOT", opts(1000u64))) == [2u64, 1u64]
+    assert ids(procheiro_core.search(docs, "app:\"Visual Studio Code\"", opts(1000u64))) == [3u64]
+    assert ids(procheiro_core.search(docs, "-app:foot", opts(1000u64))) == [4u64, 3u64]
+    assert ids(procheiro_core.search(docs, "kind:text note", opts(1000u64))) == [1u64]
+}
+
+test "boolean filters cover pinned, duplicate, multiline, and negation" {
+    let a = make_doc(1u64, "one")
+    a.entry.pinned = true
+    let b = make_doc(2u64, "two")
+    b.entry.seen_count = 3u64
+    b.multiline = true
+    let c = make_doc(3u64, "three")
+    c.multiline = true
+    let docs: Vec<procheiro_core.SearchDoc> = [a, b, c]
+
+    assert ids(procheiro_core.search(docs, "is:pinned", opts(1000u64))) == [1u64]
+    assert ids(procheiro_core.search(docs, "-is:pinned", opts(1000u64))) == [2u64, 3u64]
+    assert ids(procheiro_core.search(docs, "pinned:true", opts(1000u64))) == [1u64]
+    assert ids(procheiro_core.search(docs, "is:duplicate", opts(1000u64))) == [2u64]
+    assert ids(procheiro_core.search(docs, "-is:duplicate", opts(1000u64))) == [1u64, 3u64]
+    assert ids(procheiro_core.search(docs, "is:multiline", opts(1000u64))) == [2u64, 3u64]
+    assert ids(procheiro_core.search(docs, "-is:multiline", opts(1000u64))) == [1u64]
+    assert ids(procheiro_core.search(docs, "is:multiline -is:duplicate", opts(1000u64))) == [3u64]
+}
+
+test "relative and absolute date filters use last_seen_at and support negation" {
+    let now: u64 = 1_798_027_200u64
+    let today = make_doc(1u64, "today")
+    today.entry.last_seen_at = now - 3_600u64
+    let week = make_doc(2u64, "week")
+    week.entry.last_seen_at = now - 3u64 * 86_400u64
+    let old = make_doc(3u64, "old")
+    old.entry.last_seen_at = now - 40u64 * 86_400u64
+    let docs: Vec<procheiro_core.SearchDoc> = [today, week, old]
+
+    assert ids(procheiro_core.search(docs, "today:", opts(now))) == [1u64]
+    assert ids(procheiro_core.search(docs, "week:", opts(now))) == [1u64, 2u64]
+    assert ids(procheiro_core.search(docs, "month:", opts(now))) == [1u64, 2u64]
+    assert ids(procheiro_core.search(docs, "year:", opts(now))) == [1u64, 2u64, 3u64]
+    assert ids(procheiro_core.search(docs, "-week:", opts(now))) == [3u64]
+    assert ids(procheiro_core.search(docs, "after:2026-12-20", opts(now))) == [1u64, 2u64]
+    assert ids(procheiro_core.search(docs, "before:2026-12-01", opts(now))) == [3u64]
+    assert ids(procheiro_core.search(docs, "after:2026-12-01 before:2026-12-22", opts(now))) == [2u64]
+    assert ids(procheiro_core.search(docs, "-after:2026-12-20", opts(now))) == [3u64]
+
+    let bad = procheiro_core.search(docs, "after:2026-02-30", opts(now))
+    assert bad.filter_error is .Some(_)
+    assert bad.entries.len() == 0u64
+}
+
+test "regex mode matches, honors case mode, applies filters, and reports inline errors" {
+    let a = make_doc(1u64, "Hello World")
+    let b = make_doc(2u64, "hello moon")
+    let c = make_doc(3u64, "abc 123")
+    c.entry.app_id = .Some("foot")
+    let docs: Vec<procheiro_core.SearchDoc> = [a, b, c]
+
+    let smart = procheiro_core.SearchOptions {
+        case_mode: fuzzy.CaseMode.Smart,
+        regex_mode: true,
+        limit: 50u64,
+        now: 1000u64,
+    }
+    assert ids(procheiro_core.search(docs, r"hello", smart)) == [2u64, 1u64]
+    assert ids(procheiro_core.search(docs, r"Hello", smart)) == [1u64]
+    assert ids(procheiro_core.search(docs, r"\d+", smart)) == [3u64]
+    assert ids(procheiro_core.search(docs, r"app:foot \d+", smart)) == [3u64]
+    assert ids(procheiro_core.search(docs, r"kind:text ^abc", smart)) == [3u64]
+
+    let sensitive = procheiro_core.SearchOptions {
+        case_mode: fuzzy.CaseMode.Sensitive,
+        regex_mode: true,
+        limit: 50u64,
+        now: 1000u64,
+    }
+    assert ids(procheiro_core.search(docs, r"hello", sensitive)) == [2u64]
+
+    let invalid = procheiro_core.search(docs, "(", smart)
+    assert invalid.regex_error is .Some(_)
+    assert invalid.entries.len() == 0u64
+
+    let huge: str = ""
+    for _ in 0..5000u64 {
+        huge.push("a")
+    }
+    let too_long = procheiro_core.search(docs, huge, smart)
+    assert too_long.regex_error is .Some(_)
+    assert too_long.entries.len() == 0u64
+}
+
+test "ranking applies match score before pin boost and combines boosts and tie-breaks" {
+    let now: u64 = 10_000_000u64
+
+    let pinned_bad = make_doc(1u64, "a1234567890l1234567890p1234567890h1234567890a")
+    pinned_bad.entry.pinned = true
+    let exact = make_doc(2u64, "alpha")
+    let score_docs: Vec<procheiro_core.SearchDoc> = [pinned_bad, exact]
+    assert ids(procheiro_core.search(score_docs, "alpha", opts(now))) == [2u64, 1u64]
+
+    let pinned = make_doc(3u64, "alpha")
+    pinned.entry.pinned = true
+    let plain = make_doc(4u64, "alpha")
+    let pin_docs: Vec<procheiro_core.SearchDoc> = [plain, pinned]
+    assert ids(procheiro_core.search(pin_docs, "alpha", opts(now))) == [3u64, 4u64]
+
+    let newer = make_doc(5u64, "same")
+    newer.entry.last_seen_at = now - 100u64
+    newer.entry.last_used_at = 100u64
+    let older = make_doc(6u64, "same")
+    older.entry.last_seen_at = now - 8u64 * 7u64 * 86_400u64
+    older.entry.last_used_at = 100u64
+    let recency_docs: Vec<procheiro_core.SearchDoc> = [older, newer]
+    assert ids(procheiro_core.search(recency_docs, "same", opts(now))) == [5u64, 6u64]
+
+    let used = make_doc(7u64, "same")
+    used.entry.use_count = 3u64
+    used.entry.last_used_at = 100u64
+    let unused = make_doc(8u64, "same")
+    unused.entry.last_used_at = 100u64
+    let use_docs: Vec<procheiro_core.SearchDoc> = [unused, used]
+    assert ids(procheiro_core.search(use_docs, "same", opts(now))) == [7u64, 8u64]
+
+    let seen = make_doc(9u64, "same")
+    seen.entry.seen_count = 4u64
+    let once = make_doc(10u64, "same")
+    let seen_docs: Vec<procheiro_core.SearchDoc> = [once, seen]
+    assert ids(procheiro_core.search(seen_docs, "same", opts(now))) == [9u64, 10u64]
+
+    let url_doc = make_doc(11u64, "https://example.com/page")
+    url_doc.entry.kind = procheiro_core.EntryKind.Url
+    url_doc.entry.url = .Some(procheiro_core.UrlInfo {
+        canonical: "https://example.com/page",
+        dedup_key: "https://example.com/page",
+        display: "example.com/page",
+    })
+    let text_doc = make_doc(12u64, "https://example.com/page")
+    let url_docs: Vec<procheiro_core.SearchDoc> = [text_doc, url_doc]
+    assert ids(procheiro_core.search(url_docs, "https://example.com", opts(now))) == [11u64, 12u64]
+
+    let short = make_doc(13u64, "target")
+    short.entry.last_used_at = 100u64
+    let long_text: str = "target "
+    for _ in 0..600u64 {
+        long_text.push("x")
+    }
+    let long = make_doc(14u64, long_text)
+    long.entry.last_used_at = 200u64
+    let length_docs: Vec<procheiro_core.SearchDoc> = [long, short]
+    assert ids(procheiro_core.search(length_docs, "target", opts(now))) == [13u64, 14u64]
+
+    let tie_a = make_doc(15u64, "tie")
+    let tie_b = make_doc(16u64, "tie")
+    let tie_docs: Vec<procheiro_core.SearchDoc> = [tie_a, tie_b]
+    assert ids(procheiro_core.search(tie_docs, "tie", opts(now))) == [16u64, 15u64]
+}
+
+test "empty query orders pinned first, then recency, and respects limit" {
+    let pinned = make_doc(1u64, "pinned")
+    pinned.entry.pinned = true
+    pinned.entry.last_seen_at = 100u64
+    let recent = make_doc(2u64, "recent")
+    recent.entry.last_seen_at = 500u64
+    let older = make_doc(3u64, "older")
+    older.entry.last_seen_at = 400u64
+    let older_frequent = make_doc(4u64, "frequent")
+    older_frequent.entry.last_seen_at = 400u64
+    older_frequent.entry.use_count = 5u64
+    let docs: Vec<procheiro_core.SearchDoc> = [pinned, recent, older, older_frequent]
+
+    let all = procheiro_core.search(docs, "", opts(1000u64))
+    assert ids(all) == [1u64, 2u64, 4u64, 3u64]
+
+    let limited = procheiro_core.search(docs, "", procheiro_core.SearchOptions {
+        case_mode: fuzzy.CaseMode.Smart,
+        regex_mode: false,
+        limit: 2u64,
+        now: 1000u64,
+    })
+    assert ids(limited) == [1u64, 2u64]
+
+    let unlimited = procheiro_core.search(docs, "", procheiro_core.SearchOptions {
+        case_mode: fuzzy.CaseMode.Smart,
+        regex_mode: false,
+        limit: 0u64,
+        now: 1000u64,
+    })
+    assert unlimited.entries.len() == 4u64
+
+    let filtered = procheiro_core.search(docs, "kind:text", opts(1000u64))
+    assert ids(filtered) == [1u64, 2u64, 4u64, 3u64]
+}
+
+test "duplicate entries collapse with counts preserved for fingerprints and URL dedup keys" {
+    let a = make_doc(1u64, "duplicate")
+    a.entry.fingerprint = "dup-fp"
+    a.entry.seen_count = 2u64
+    a.entry.use_count = 1u64
+    a.entry.created_at = 10u64
+    a.entry.last_seen_at = 100u64
+    a.entry.last_used_at = 50u64
+    let b = make_doc(2u64, "duplicate")
+    b.entry.fingerprint = "dup-fp"
+    b.entry.seen_count = 3u64
+    b.entry.use_count = 2u64
+    b.entry.pinned = true
+    b.entry.created_at = 30u64
+    b.entry.last_seen_at = 200u64
+    b.entry.last_used_at = 70u64
+    let docs: Vec<procheiro_core.SearchDoc> = [a, b]
+
+    let result = procheiro_core.search(docs, "duplicate", opts(1000u64))
+    assert result.entries.len() == 1u64
+    let entry = result.entries[0u64]
+    assert entry.id == 2u64
+    assert entry.seen_count == 5u64
+    assert entry.use_count == 3u64
+    assert entry.pinned
+    assert entry.created_at == 10u64
+    assert entry.last_seen_at == 200u64
+    assert entry.last_used_at == 70u64
+    assert ids(procheiro_core.search(docs, "is:duplicate", opts(1000u64))) == [2u64]
+
+    let u1 = make_doc(3u64, "https://example.com/x")
+    u1.entry.kind = procheiro_core.EntryKind.Url
+    u1.entry.url = .Some(procheiro_core.UrlInfo {
+        canonical: "https://example.com/x#one",
+        dedup_key: "https://example.com/x",
+        display: "example.com/x",
+    })
+    u1.entry.seen_count = 1u64
+    let u2 = make_doc(4u64, "https://example.com/x")
+    u2.entry.kind = procheiro_core.EntryKind.Url
+    u2.entry.fingerprint = "other-fp"
+    u2.entry.url = .Some(procheiro_core.UrlInfo {
+        canonical: "https://example.com/x#two",
+        dedup_key: "https://example.com/x",
+        display: "example.com/x",
+    })
+    u2.entry.seen_count = 4u64
+    u2.entry.last_seen_at = 2_000u64
+    let url_docs: Vec<procheiro_core.SearchDoc> = [u1, u2]
+    let url_result = procheiro_core.search(url_docs, "example", opts(3_000u64))
+    assert url_result.entries.len() == 1u64
+    assert url_result.entries[0u64].seen_count == 5u64
+    assert (url_result.entries[0u64].url ?? procheiro_core.UrlInfo {
+        canonical: "", dedup_key: "", display: "",
+    }).canonical == "https://example.com/x#two"
+}
+
+test "unknown prefixes remain literal content and typed filters combine with content" {
+    let literal = make_doc(1u64, "foo:bar")
+    let other = make_doc(2u64, "foo baz")
+    let docs: Vec<procheiro_core.SearchDoc> = [literal, other]
+    assert ids(procheiro_core.search(docs, "foo:bar", opts(1000u64))) == [1u64]
+    assert procheiro_core.search(docs, "-foo:bar", opts(1000u64)).entries.len() == 0u64
+    let bad = procheiro_core.search(docs, "is:bogus", opts(1000u64))
+    assert bad.filter_error is .Some(_)
+    assert bad.entries.len() == 0u64
+}
