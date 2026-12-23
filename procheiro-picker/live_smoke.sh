@@ -50,9 +50,9 @@ else
     [ -d "$BLOOD_PKG_ROOT/toml" ] || { echo "skip: BLOOD_SRC=$BLOOD_SRC has no pkg/toml" >&2; exit 2; }
     WS="$WORK/ws"
     mkdir -p "$WS/pkg"
-    cp -a "$BLOOD_PKG_ROOT/abi" "$BLOOD_PKG_ROOT/image" "$BLOOD_PKG_ROOT/ui" "$BLOOD_PKG_ROOT/toml" "$WS/pkg/"
+    cp -a "$BLOOD_PKG_ROOT/abi" "$BLOOD_PKG_ROOT/ui" "$BLOOD_PKG_ROOT/toml" "$WS/pkg/"
     [ -d "$BLOOD_PKG_ROOT/verify" ] && cp -a "$BLOOD_PKG_ROOT/verify" "$WS/pkg/"
-    tar -C "$REPO_ROOT" --exclude='.blood' -cf - procheiro-core procheiro-picker | tar -C "$WS" -xf -
+    tar -C "$REPO_ROOT" --exclude='.blood' -cf - procheiro-core procheiro-picker package.lock | tar -C "$WS" -xf -
     cat > "$WS/procheiro-picker/package.blood" <<'PKG'
 Package {
     name: "procheiro-picker"
@@ -60,16 +60,21 @@ Package {
     src: "."
     entry: "procheiro_picker.main"
     deps: [
-        Dep { name: "procheiro-core", source: .Path { path: "../procheiro-core" } }
+        Dep { name: "procheiro-core", source: .Path { path: "../procheiro-core" }, caps: [.Clock, .Fs, .Stdio], allow_ffi: true }
         Dep { name: "ui", allow_ffi: true }
-        Dep { name: "image" }
+        Dep { name: "image", source: .Blood }
         Dep { name: "toml" }
         Dep { name: "ui.tokens" }
     ]
 }
 PKG
     cat > "$WS/workspace.blood" <<'WSF'
-Workspace { members: ["procheiro-core", "procheiro-picker", "pkg/abi", "pkg/image", "pkg/ui", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/tokens", "pkg/toml", "pkg/verify"] }
+Workspace {
+    members: ["procheiro-core", "procheiro-picker", "pkg/abi", "pkg/ui", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/tokens", "pkg/toml", "pkg/verify"]
+    grants: [
+        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+    ]
+}
 WSF
     (cd "$WS" && BLOOD_CC="$BLOOD_CC" blood build procheiro-picker -o "$WORK/picker" >/dev/null)
     PICKER="$WORK/picker"
