@@ -1,0 +1,193 @@
+namespace procheiro_core_tests
+
+priv layer BasicRouter: procheiro_core.Router {
+    fn status(request_id: u64) -> Option<procheiro_core.Response> {
+        .Some(procheiro_core.Response.ok(
+            request_id,
+            procheiro_core.ResultBody.Status(procheiro_core.StatusInfo {
+                paused: false,
+                entries: 4u64,
+                pinned: 1u64,
+                bytes: 99u64,
+                daemon_version: "test",
+            }),
+        ))
+    }
+
+    fn search(request_id: u64, query: str, limit: u64) -> Option<procheiro_core.Response> {
+        .Some(procheiro_core.Response.ok(
+            request_id,
+            procheiro_core.ResultBody.Search(procheiro_core.SearchResults {
+                entries: Vec.new<procheiro_core.Entry>(),
+                regex_error: .Some("q=$query,limit=$limit"),
+            }),
+        ))
+    }
+
+    fn copy(request_id: u64, entry_id: u64) -> Option<procheiro_core.Response> {
+        let _ = entry_id
+        let long: str = ""
+        for _ in 0..700u64 {
+            long.push("x")
+        }
+        .Some(procheiro_core.Response.err(
+            request_id,
+            procheiro_core.ErrorObject { code: procheiro_core.ErrorCode.NotFound, message: long },
+        ))
+    }
+}
+
+test "router dispatches requests to overridden command handlers" {
+    provide { BasicRouter } {
+        let status_out = procheiro_core.route_request(procheiro_core.Request.new(7u64, procheiro_core.Command.Status))
+        assert status_out.disposition == procheiro_core.RouteDisposition.KeepOpen
+        assert status_out.response.version == procheiro_core.PROTOCOL_VERSION
+        assert status_out.response.id == 7u64
+        assert status_out.response.error is .None
+        assert status_out.response.result is .Some(procheiro_core.ResultBody.Status(info)) && info.entries == 4u64
+
+        let search_out = procheiro_core.route_request(procheiro_core.Request.new(
+            8u64,
+            procheiro_core.Command.Search { query: "needle", limit: 3u64 },
+        ))
+        assert search_out.response.id == 8u64
+        assert search_out.response.result is .Some(procheiro_core.ResultBody.Search(results))
+            && results.regex_error is .Some(text)
+            && text == "q=needle,limit=3"
+    }
+}
+
+test "router reports unknown commands and bounded handler errors" {
+    provide { BasicRouter } {
+        let unknown = procheiro_core.route_request(procheiro_core.Request.new(9u64, procheiro_core.Command.Pause))
+        assert unknown.disposition == procheiro_core.RouteDisposition.KeepOpen
+        assert unknown.response.id == 9u64
+        assert unknown.response.result is .None
+        assert unknown.response.error is .Some(error) && error.code == procheiro_core.ErrorCode.Unsupported
+        assert unknown.response.error is .Some(error) && !error.message.is_empty()
+        assert unknown.response.error is .Some(error) && error.message.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES
+
+        let failed = procheiro_core.route_request(procheiro_core.Request.new(10u64, procheiro_core.Command.Copy { id: 3u64 }))
+        assert failed.response.id == 10u64
+        assert failed.response.result is .None
+        assert failed.response.error is .Some(error) && error.code == procheiro_core.ErrorCode.NotFound
+        assert failed.response.error is .Some(error) && error.message.len() == procheiro_core.MAX_ERROR_MESSAGE_BYTES
+    }
+}
+
+test "router rejects unsupported request versions and builds subscribe results" {
+    provide { BasicRouter } {
+        let old = procheiro_core.route_request(procheiro_core.Request {
+            version: 2u32,
+            id: 88u64,
+            command: procheiro_core.Command.Status,
+        })
+        assert old.disposition == procheiro_core.RouteDisposition.Close
+        assert old.response.id == 88u64
+        assert old.response.result is .None
+        assert old.response.error is .Some(error) && error.code == procheiro_core.ErrorCode.UnsupportedVersion
+        assert old.response.error is .Some(error) && error.message.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES
+
+        let subscribed = procheiro_core.route_request(procheiro_core.Request.new(11u64, procheiro_core.Command.Subscribe))
+        assert subscribed.disposition == procheiro_core.RouteDisposition.Subscribe
+        assert subscribed.response.id == 11u64
+        assert subscribed.response.error is .None
+        assert subscribed.response.result is .Some(procheiro_core.ResultBody.Subscribe(result)) && result.subscribed
+    }
+}
+
+priv service TestBackend {
+    fn label() -> str
+}
+
+priv layer TestBackend.Fixed: TestBackend {
+    fn label() -> str {
+        "backend"
+    }
+}
+
+priv service RouterProbe {
+    fn calls() -> u64
+}
+
+priv layer CountingRouter: procheiro_core.Router, RouterProbe needs { TestBackend } {
+    let counter: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+
+    fn status(request_id: u64) -> Option<procheiro_core.Response> {
+        let count: u64 = counter.fetch_add(1u64, std.sync.Ordering.AcqRel)
+        .Some(procheiro_core.Response.ok(
+            request_id,
+            procheiro_core.ResultBody.Status(procheiro_core.StatusInfo {
+                paused: false,
+                entries: count,
+                pinned: 0u64,
+                bytes: 0u64,
+                daemon_version: TestBackend.label(),
+            }),
+        ))
+    }
+
+    fn calls() -> u64 {
+        std.sync.Atomic.load(counter, std.sync.Ordering.Acquire)
+    }
+}
+
+test "stateful router handlers use shared state and ambient services" {
+    provide { CountingRouter, TestBackend.Fixed } {
+        let first = procheiro_core.route_request(procheiro_core.Request.new(1u64, procheiro_core.Command.Status))
+        assert first.response.result is .Some(procheiro_core.ResultBody.Status(info))
+            && info.entries == 0u64
+            && info.daemon_version == "backend"
+        let second = procheiro_core.route_request(procheiro_core.Request.new(2u64, procheiro_core.Command.Status))
+        assert second.response.result is .Some(procheiro_core.ResultBody.Status(info)) && info.entries == 1u64
+        assert RouterProbe.calls() == 2u64
+    }
+}
+
+test "subscribers receive change events over real sockets and drop broken peers" {
+    provide { std.sys.Host } {
+        let (client_a, server_a) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move client_a)
+        defer std.sys.Net.close_quiet(move server_a)
+        let (client_b, server_b) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move client_b)
+        defer std.sys.Net.close_quiet(move server_b)
+
+        let subscribers = procheiro_core.Subscribers.new()
+        subscribers.subscribe(server_a.borrow())
+        subscribers.subscribe(server_b.borrow())
+        subscribers.subscribe(server_a.borrow())
+        assert subscribers.len() == 2u64
+        assert subscribers.contains(server_a.borrow())
+        assert subscribers.contains(server_b.borrow())
+
+        let first = procheiro_core.Event.new(procheiro_core.EventBody.Changed { revision: 42u64 })
+        let report = subscribers.broadcast(first)
+        assert report.delivered == 2u64
+        assert report.dropped == 0u64
+        let reader_a = procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
+        let reader_b = procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
+        assert procheiro_core.read_event(client_a, mut reader_a)? == first
+        assert procheiro_core.read_event(client_b, mut reader_b)? == first
+
+        subscribers.unsubscribe(server_a.borrow())
+        assert subscribers.len() == 1u64
+        assert !subscribers.contains(server_a.borrow())
+        let second = procheiro_core.Event.new(procheiro_core.EventBody.Changed { revision: 43u64 })
+        let report_two = subscribers.broadcast(second)
+        assert report_two.delivered == 1u64
+        assert report_two.dropped == 0u64
+        assert procheiro_core.read_event(client_b, mut reader_b)? == second
+
+        let (client_c, server_c) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move server_c)
+        subscribers.subscribe(server_c.borrow())
+        std.sys.Net.close_quiet(move client_c)
+        let third = procheiro_core.Event.new(procheiro_core.EventBody.Changed { revision: 44u64 })
+        let report_three = subscribers.broadcast(third)
+        assert report_three.delivered == 1u64
+        assert report_three.dropped == 1u64
+        assert subscribers.len() == 1u64
+        assert procheiro_core.read_event(client_b, mut reader_b)? == third
+    }
+}

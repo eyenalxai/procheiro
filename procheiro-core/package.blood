@@ -10,4 +10,5 @@ Package {
         Dep { name: "regex", source: .Blood }
         Dep { name: "image", source: .Blood }
     ]
+    ffi: Ffi { symbols: ["chmod"] }
 }
