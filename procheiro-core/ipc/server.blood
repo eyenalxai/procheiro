@@ -30,7 +30,7 @@ pub enum ServeOutcome {
     Rejected,
 }
 
-priv fn remove_quiet(path: str) -> bool needs { std.sys.Fs } {
+priv fn remove_path_quiet(path: str) -> bool needs { std.sys.Fs } {
     try {
         std.sys.Fs.remove(path)?
         true
@@ -181,7 +181,7 @@ priv fn bind_socket(socket_path: str, backlog: i32) -> std.os.Fd needs { std.sys
     }
     errdefer {
         std.sys.Fs.close_quiet(move listener)
-        let _ = remove_quiet(socket_path)
+        let _ = remove_path_quiet(socket_path)
     }
     set_private_mode(socket_path, 0o600u32)?
     let stat: std.sys.Stat = lstat_required(socket_path)?
@@ -284,7 +284,7 @@ pub fn Server.shutdown(move server: Server) needs { std.sys.Fs } {
     let _ = max_frame_bytes
     let _ = expected_uid
     std.sys.Fs.close_quiet(move listener)
-    let _ = remove_quiet(socket_path)
+    let _ = remove_path_quiet(socket_path)
     std.sys.Fs.close_quiet(move lock)
 }
 
