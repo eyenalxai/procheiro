@@ -1,7 +1,473 @@
-/// Procheiro daemon binary stub.
+/// Procheiro daemon binary: binds the owner-only IPC socket, wires the Wayland
+/// data-control backend, content policy, history store, search index, and IPC
+/// router, then serves requests and change events until stopped.
 namespace procheiro_daemon
 
+const TOKEN_LISTENER: u64 = 18_446_744_073_709_551_615u64
+const TOKEN_SIGNAL: u64 = 18_446_744_073_709_551_614u64
+const IDLE_WAIT_NS: u64 = 20_000_000u64
+const BUSY_WAIT_NS: u64 = 1_000_000u64
+const MAX_CONNECTIONS: u64 = 64u64
+
+priv fn stderr_line(message: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(procheiro_core.bound_message(message))
+}
+
+priv fn path_problem(error: procheiro_core.PathError) -> str {
+    match error {
+        .MissingStateDir => "cannot determine state directory",
+        .MissingRuntimeDir => "XDG_RUNTIME_DIR is not set",
+        .RelativeRuntimeDir => "XDG_RUNTIME_DIR must be an absolute path",
+    }
+}
+
+priv fn store_problem(error: procheiro_core.StoreError) -> str {
+    match error {
+        .Io { .. } => "cannot prepare state directory",
+        .Database { .. } => "database unavailable",
+        .InvalidConfig { .. } => "invalid configuration",
+        .InvalidDraft { .. } => "invalid entry",
+        .TooLarge { .. } => "entry exceeds size limit",
+        .EntryLimitReached { .. } | .QuotaExceeded { .. } => "storage limit reached",
+        .NotFound => "entry not found",
+    }
+}
+
+priv fn server_problem(error: procheiro_core.ServerError) -> str {
+    match error {
+        .Path { .. } => "cannot resolve daemon paths",
+        .Io { message } => "daemon socket unavailable: ${procheiro_core.bound_message(message)}",
+        .Locked => "another daemon is already running",
+        .RuntimeDirUnsafe => "runtime directory is not owner-only",
+        .SocketPathUnsafe => "socket path is not a private socket",
+        .SocketInUse => "daemon socket is already in use",
+        .PeerMismatch | .PeerUnverified => "peer verification failed",
+        .Permission { .. } => "cannot set owner-only permissions",
+    }
+}
+
+priv fn connect_problem(error: procheiro_daemon.session.ConnectError) -> str {
+    match error {
+        .Failed { message } => "Wayland connection failed: ${procheiro_core.bound_message(message)}",
+    }
+}
+
+priv fn remove_lock_quiet(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn deregister_quiet(mut poller: std.sys.Poller, fd: std.os.BorrowedFd) -> bool needs { std.sys.Poll } {
+    try {
+        std.sys.Poll.deregister_fd(mut poller, fd)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn close_poller_quiet(mut poller: std.sys.Poller) -> bool needs { std.sys.Poll } {
+    try {
+        std.sys.Poll.close(mut poller)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn close_watcher_quiet(move watcher: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
+    try {
+        std.sys.Signals.close(move watcher)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn drain_stop_signal(watcher: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
+    let stop = false
+    let running = true
+    while running {
+        let next: Result<Option<std.sys.Signal>, std.sys.IoError> = try {
+            .Ok(std.sys.Signals.try_recv(watcher)?)
+        } catch {
+            error => .Err(error),
+        }
+        match next {
+            .Ok(.Some(signal)) => {
+                if signal == std.sys.Signal.Int || signal == std.sys.Signal.Term {
+                    stop = true
+                }
+            },
+            .Ok(.None) | .Err(_) => running = false,
+        }
+    }
+    stop
+}
+
+priv fn broadcast_pending(mut subscribers: procheiro_core.Subscribers) needs { procheiro_daemon.runtime.Control, std.sys.Net } {
+    match procheiro_daemon.runtime.Control.take_changed() {
+        .Some(revision) => {
+            let event = procheiro_core.Event.new(procheiro_core.EventBody.Changed { revision })
+            let _ = subscribers.broadcast(event)
+        },
+        .None => (),
+    }
+}
+
+priv fn accept_one(
+    server: procheiro_core.Server,
+    mut slots: Vec<Option<procheiro_core.Connection>>,
+    mut poller: std.sys.Poller,
+    mut subscribers: procheiro_core.Subscribers,
+) needs { std.sys.Unix, std.sys.Net, std.sys.Poll } {
+    let accepted: Result<procheiro_core.Connection, procheiro_core.ServerError> = try {
+        .Ok(server.accept()?)
+    } catch {
+        error => .Err(error),
+    }
+    let .Ok(conn) = accepted else {
+        return
+    }
+    let slot: u64 = 0u64
+    let have_slot = for i in 0..slots.len_linear() {
+        if slots[i] is .None {
+            slot = i
+            break true
+        }
+    } else { false }
+    if !have_slot {
+        if slots.len_linear() >= MAX_CONNECTIONS {
+            procheiro_core.Connection.close(move conn, mut subscribers)
+            return
+        }
+        slot = slots.len_linear()
+    }
+    let registered: Result<(), std.sys.IoError> = try {
+        std.sys.Poll.register_fd(
+            mut poller,
+            procheiro_core.Connection.fd(conn),
+            std.sys.Token { raw: slot },
+            std.sys.Interest.of(.Readable),
+        )?
+        .Ok(())
+    } catch {
+        error => .Err(error),
+    }
+    if registered is .Err(_) {
+        procheiro_core.Connection.close(move conn, mut subscribers)
+        return
+    }
+    if have_slot {
+        let old = std.mem.replace<Option<procheiro_core.Connection>>(mut slots[slot], .Some(move conn))
+        if move old is .Some(stale) {
+            procheiro_core.Connection.close(move stale, mut subscribers)
+        }
+    } else {
+        slots.push_linear(.Some(move conn))
+    }
+}
+
+priv fn process_slot(
+    slot: u64,
+    mut slots: Vec<Option<procheiro_core.Connection>>,
+    mut poller: std.sys.Poller,
+    mut subscribers: procheiro_core.Subscribers,
+) needs { procheiro_core.Router, std.sys.Net, std.sys.Poll } {
+    if slot >= slots.len_linear() {
+        return
+    }
+    let held = std.mem.replace<Option<procheiro_core.Connection>>(mut slots[slot], .None)
+    let .Some(conn) = held else {
+        return
+    }
+    let outcome = procheiro_core.Connection.process_request(mut conn, mut subscribers)
+    match outcome {
+        .Replied { .. } => {
+            let old = std.mem.replace<Option<procheiro_core.Connection>>(mut slots[slot], .Some(move conn))
+            if move old is .Some(stale) {
+                procheiro_core.Connection.close(move stale, mut subscribers)
+            }
+        },
+        .Closed | .Rejected => {
+            let _ = deregister_quiet(mut poller, procheiro_core.Connection.fd(conn))
+            procheiro_core.Connection.close(move conn, mut subscribers)
+        },
+    }
+}
+
+priv fn release_runtime(
+    mut poller: std.sys.Poller,
+    move watcher: std.sys.SignalWatcher,
+    move server: procheiro_core.Server,
+    paths: procheiro_core.Paths,
+) needs {
+    std.sys.Poll,
+    std.sys.Signals,
+    std.sys.Fs,
+    procheiro_daemon.runtime.Control,
+} {
+    procheiro_daemon.runtime.Control.shutdown()
+    let _ = close_poller_quiet(mut poller)
+    let _ = close_watcher_quiet(move watcher)
+    procheiro_core.Server.shutdown(move server)
+    let _ = remove_lock_quiet(paths.lock_path)
+}
+
+priv fn run_with_services(paths: procheiro_core.Paths) -> u8 needs {
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Unix,
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Signals,
+    procheiro_core.FilePermissions,
+    procheiro_core.Router,
+    procheiro_daemon.runtime.Control,
+} {
+    let bound: Result<procheiro_core.Server, procheiro_core.ServerError> = try {
+        .Ok(procheiro_core.Server.bind(paths)?)
+    } catch {
+        error => .Err(error),
+    }
+    let server = match bound {
+        .Ok(value) => value,
+        .Err(error) => {
+            stderr_line("daemon: ${server_problem(error)}")
+            procheiro_daemon.runtime.Control.shutdown()
+            return 1u8
+        },
+    }
+
+    let opened: Result<std.sys.Poller, std.sys.IoError> = try {
+        .Ok(std.sys.Poll.open()?)
+    } catch {
+        error => .Err(error),
+    }
+    let poller = match opened {
+        .Ok(value) => value,
+        .Err(_) => {
+            stderr_line("daemon: event loop unavailable")
+            procheiro_daemon.runtime.Control.shutdown()
+            procheiro_core.Server.shutdown(move server)
+            let _ = remove_lock_quiet(paths.lock_path)
+            return 1u8
+        },
+    }
+
+    let watch_signals: Vec<std.sys.Signal> = [std.sys.Signal.Int, std.sys.Signal.Term]
+    let watched: Result<std.sys.SignalWatcher, std.sys.IoError> = try {
+        .Ok(std.sys.Signals.open(watch_signals)?)
+    } catch {
+        error => .Err(error),
+    }
+    let watcher = match watched {
+        .Ok(value) => value,
+        .Err(_) => {
+            stderr_line("daemon: signal handling unavailable")
+            procheiro_daemon.runtime.Control.shutdown()
+            let _ = close_poller_quiet(mut poller)
+            procheiro_core.Server.shutdown(move server)
+            let _ = remove_lock_quiet(paths.lock_path)
+            return 1u8
+        },
+    }
+
+    let listener_registered: Result<(), std.sys.IoError> = try {
+        std.sys.Poll.register_fd(
+            mut poller,
+            procheiro_core.Server.listener(server),
+            std.sys.Token { raw: TOKEN_LISTENER },
+            std.sys.Interest.of(.Readable),
+        )?
+        .Ok(())
+    } catch {
+        error => .Err(error),
+    }
+    if listener_registered is .Err(_) {
+        stderr_line("daemon: cannot watch IPC socket")
+        procheiro_daemon.runtime.Control.shutdown()
+        let _ = close_poller_quiet(mut poller)
+        let _ = close_watcher_quiet(move watcher)
+        procheiro_core.Server.shutdown(move server)
+        let _ = remove_lock_quiet(paths.lock_path)
+        return 1u8
+    }
+    if std.sys.Signals.poll_fd(watcher) is .Some(signal_fd) {
+        let signal_registered: Result<(), std.sys.IoError> = try {
+            std.sys.Poll.register_fd(
+                mut poller,
+                signal_fd,
+                std.sys.Token { raw: TOKEN_SIGNAL },
+                std.sys.Interest.of(.Readable),
+            )?
+            .Ok(())
+        } catch {
+            error => .Err(error),
+        }
+        if signal_registered is .Err(_) {
+            stderr_line("daemon: cannot watch signals")
+            procheiro_daemon.runtime.Control.shutdown()
+            let _ = close_poller_quiet(mut poller)
+            let _ = close_watcher_quiet(move watcher)
+            procheiro_core.Server.shutdown(move server)
+            let _ = remove_lock_quiet(paths.lock_path)
+            return 1u8
+        }
+    }
+
+    let subscribers = procheiro_core.Subscribers.new()
+    let slots: Vec<Option<procheiro_core.Connection>> = Vec.new_linear<Option<procheiro_core.Connection>>()
+    let events: Vec<std.sys.PollEvent> = Vec.new<std.sys.PollEvent>()
+    let running = true
+    let exit_code: u8 = 0u8
+    while running {
+        let _ = procheiro_daemon.runtime.Control.tick()
+        broadcast_pending(mut subscribers)
+        let wait_ns: u64 = if procheiro_daemon.runtime.Control.busy() { BUSY_WAIT_NS } else { IDLE_WAIT_NS }
+        events.clear()
+        let waited: Result<u64, std.sys.IoError> = try {
+            .Ok(std.sys.Poll.wait(mut poller, mut events, .Some(wait_ns))?)
+        } catch {
+            error => .Err(error),
+        }
+        if waited is .Err(_) {
+            exit_code = 2u8
+            running = false
+        } else {
+            for i in 0..events.len() {
+                let token = events[i].token.raw
+                if token == TOKEN_SIGNAL {
+                    if drain_stop_signal(watcher) {
+                        running = false
+                    }
+                } else if token == TOKEN_LISTENER {
+                    accept_one(server, mut slots, mut poller, mut subscribers)
+                } else {
+                    process_slot(token, mut slots, mut poller, mut subscribers)
+                }
+            }
+            broadcast_pending(mut subscribers)
+        }
+    }
+
+    let i: u64 = 0u64
+    while i < slots.len_linear() {
+        let held = std.mem.replace<Option<procheiro_core.Connection>>(mut slots[i], .None)
+        if move held is .Some(conn) {
+            let _ = deregister_quiet(mut poller, procheiro_core.Connection.fd(conn))
+            procheiro_core.Connection.close(move conn, mut subscribers)
+        }
+        i += 1u64
+    }
+    std.Vec.drain_with<Option<procheiro_core.Connection>>(move slots) { move held =>
+        if move held is .Some(conn) {
+            let spare = procheiro_core.Subscribers.new()
+            procheiro_core.Connection.close(move conn, mut spare)
+        }
+    }
+    release_runtime(mut poller, move watcher, move server, paths)
+    exit_code
+}
+
+priv struct Prepared {
+    paths: procheiro_core.Paths,
+    live: procheiro_daemon.session.Session,
+}
+
+priv fn prepare_daemon() -> Option<Prepared> needs {
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Fs,
+    procheiro_daemon.wayland.Shim,
+} {
+    let resolved: Result<procheiro_core.Paths, procheiro_core.PathError> = try {
+        .Ok(procheiro_core.Paths.resolve()?)
+    } catch {
+        error => .Err(error),
+    }
+    let paths = match resolved {
+        .Ok(value) => value,
+        .Err(error) => {
+            stderr_line("daemon: ${path_problem(error)}")
+            return .None
+        },
+    }
+    let prepared: Result<(), procheiro_core.StoreError> = try {
+        procheiro_core.prepare_store(paths)?
+        .Ok(())
+    } catch {
+        error => .Err(error),
+    }
+    match prepared {
+        .Ok(()) => (),
+        .Err(store_error) => {
+            stderr_line("daemon: ${store_problem(store_error)}")
+            return .None
+        },
+    }
+    let config = procheiro_daemon.backend.capture_config(procheiro_core.Config.defaults())
+    let connected: Result<procheiro_daemon.session.Session, procheiro_daemon.session.ConnectError> = try {
+        .Ok(procheiro_daemon.session.Session.connect(procheiro_daemon.wayland.PREFER_AUTO, move config)?)
+    } catch {
+        error => .Err(error),
+    }
+    match connected {
+        .Ok(live) => .Some(Prepared { paths, live }),
+        .Err(error) => {
+            stderr_line("daemon: ${connect_problem(error)}")
+            .None
+        },
+    }
+}
+
 pub fn main() -> u8 {
-    let _ = procheiro_core.ENTRY_KIND_COUNT
-    0u8
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.SystemStdio,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Unix.Live,
+        std.sys.Poll.Live,
+        std.sys.Signals.Live,
+        std.mem.Arena,
+        procheiro_core.FilePermissions.Live,
+        procheiro_daemon.wayland.Shim,
+    } {
+        std.sys.Process.ignore_sigpipe()
+        let prepared = prepare_daemon()
+        match prepared {
+            .None => 1u8,
+            .Some(value) => {
+                let paths = value.paths
+                let live = value.live
+                let result: Result<u8, ()> = try {
+                    .Ok(provide {
+                        sql.sqlite.Open(paths.db_path, .{}),
+                        procheiro_core.SqliteStore(paths, procheiro_core.Config.defaults()),
+                        procheiro_daemon.backend.WaylandClipboard(move live),
+                        procheiro_daemon.runtime.CorePolicy,
+                        procheiro_daemon.runtime.DaemonLayer(procheiro_core.Config.defaults()),
+                    } {
+                        run_with_services(paths)
+                    })
+                } catch {
+                    _ => .Err(()),
+                }
+                match result {
+                    .Ok(code) => code,
+                    .Err(_) => {
+                        stderr_line("daemon: startup failed")
+                        1u8
+                    },
+                }
+            },
+        }
+    }
 }

@@ -31,6 +31,7 @@ pub extern service Shim {
     fn source_offer(handle: u64, source: u64, mime: [u8]) -> i32 = "proch_wl_source_offer"
     fn source_commit(handle: u64, source: u64) -> i32 = "proch_wl_source_commit"
     fn source_destroy(handle: u64, source: u64) -> i32 = "proch_wl_source_destroy"
+    fn clear_selection(handle: u64, seat: i32, kind: i32) -> i32 = "proch_wl_clear_selection"
 
     fn try_read(fd: i32, mut buf: [u8]) -> i32 = "proch_wl_try_read"
     fn try_write(fd: i32, data: [u8]) -> i32 = "proch_wl_try_write"

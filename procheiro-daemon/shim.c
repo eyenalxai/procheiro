@@ -213,7 +213,8 @@ static struct proch_source *find_source_id(struct proch_shim *s, uint64_t id) {
 static int flush_bounded(struct wl_display *display) {
     uint64_t deadline = now_ms_impl() + FLUSH_BUDGET_MS;
     for (;;) {
-        if (wl_display_flush(display) == 0) return 0;
+        int flushed = wl_display_flush(display);
+        if (flushed >= 0) return 0;
         if (errno != EAGAIN && errno != EWOULDBLOCK) {
             if (errno == EINTR) continue;
             return -1;
@@ -1132,6 +1133,52 @@ int32_t proch_wl_source_destroy(uint64_t handle, uint64_t source_id) {
     src->used = 0;
     src->proxy = NULL;
     src->shim = NULL;
+    return 0;
+}
+
+int32_t proch_wl_clear_selection(uint64_t handle, int32_t seat, int32_t kind) {
+    struct proch_shim *s = (struct proch_shim *)(uintptr_t)handle;
+    if (!s || !s->manager || seat < 0 || seat >= s->seat_count) {
+        if (s) set_error(s, "clear_selection: bad seat");
+        return -1;
+    }
+    if (kind != PROCH_WL_KIND_REGULAR && kind != PROCH_WL_KIND_PRIMARY) {
+        set_error(s, "clear_selection: bad selection kind");
+        return -1;
+    }
+    struct proch_seat *st = &s->seats[seat];
+    if (!st->global_active || !st->device || st->device_dead) {
+        set_error(s, "clear_selection: seat device is gone");
+        return -1;
+    }
+    if (s->chosen == PROCH_WL_PROTO_EXT) {
+        if (kind == PROCH_WL_KIND_PRIMARY) {
+            ext_data_control_device_v1_set_primary_selection(
+                (struct ext_data_control_device_v1 *)st->device, NULL);
+        } else {
+            ext_data_control_device_v1_set_selection(
+                (struct ext_data_control_device_v1 *)st->device, NULL);
+        }
+    } else if (s->chosen == PROCH_WL_PROTO_WLR) {
+        if (kind == PROCH_WL_KIND_PRIMARY) {
+            if (s->wlr_bound_version < 2) {
+                set_error(s, "clear_selection: wlr primary selection requires device version 2");
+                return -1;
+            }
+            zwlr_data_control_device_v1_set_primary_selection(
+                (struct zwlr_data_control_device_v1 *)st->device, NULL);
+        } else {
+            zwlr_data_control_device_v1_set_selection(
+                (struct zwlr_data_control_device_v1 *)st->device, NULL);
+        }
+    } else {
+        set_error(s, "clear_selection: no data-control manager bound");
+        return -1;
+    }
+    if (flush_bounded(s->display) != 0) {
+        set_error(s, "flush after clear_selection failed: %s", strerror(errno));
+        return -1;
+    }
     return 0;
 }
 

@@ -1,0 +1,671 @@
+namespace procheiro_daemon_integration_tests
+
+priv const TINY_PNG: [u8; 67] = [
+    137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8,
+    0u8, 0u8, 0u8, 13u8, 73u8, 72u8, 68u8, 82u8,
+    0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 1u8,
+    8u8, 6u8, 0u8, 0u8, 0u8, 31u8, 21u8, 196u8,
+    137u8, 0u8, 0u8, 0u8, 10u8, 73u8, 68u8, 65u8,
+    84u8, 120u8, 156u8, 99u8, 0u8, 1u8, 0u8, 0u8,
+    5u8, 0u8, 1u8, 13u8, 10u8, 45u8, 180u8, 0u8,
+    0u8, 0u8, 0u8, 73u8, 69u8, 78u8, 68u8, 174u8,
+    66u8, 96u8, 130u8,
+]
+
+priv fn test_paths(root: str) -> procheiro_core.Paths {
+    let state_dir: str = std.path.join(root, "state")
+    let runtime_dir: str = std.path.join(root, "run")
+    let blobs_dir: str = std.path.join(state_dir, "blobs")
+    let thumbs_dir: str = std.path.join(state_dir, "thumbs")
+    procheiro_core.Paths {
+        state_dir,
+        runtime_dir,
+        db_path: std.path.join(state_dir, "history.db"),
+        blobs_dir,
+        thumbs_dir,
+        socket_path: std.path.join(runtime_dir, "procheiro.sock"),
+        lock_path: std.path.join(runtime_dir, "procheiro.lock"),
+    }
+}
+
+priv fn call_command(id: u64, move command: procheiro_core.Command) -> procheiro_core.Response needs { procheiro_core.Router } {
+    procheiro_core.route_request(procheiro_core.Request.new(id, move command)).response
+}
+
+@derive(Copy)
+priv struct BadResult {}
+
+priv fn expect_search(response: procheiro_core.Response) -> procheiro_core.SearchResults fails { BadResult } {
+    match response.result {
+        .Some(procheiro_core.ResultBody.Search(value)) => value.clone(),
+        _ => fail BadResult {},
+    }
+}
+
+priv fn expect_doctor(response: procheiro_core.Response) -> procheiro_core.DoctorReport fails { BadResult } {
+    match response.result {
+        .Some(procheiro_core.ResultBody.Doctor(value)) => value.clone(),
+        _ => fail BadResult {},
+    }
+}
+
+priv fn text_offer(content: str, app_id: Option<str>) -> procheiro_daemon.backend.CapturedOffer {
+    procheiro_daemon.backend.CapturedOffer {
+        mime: "text/plain;charset=utf-8",
+        bytes: std.bytes.of_str(content),
+        app_id: app_id.clone(),
+    }
+}
+
+priv struct FakeClipboardState {
+    priv captures: Vec<procheiro_daemon.backend.CapturedOffer>,
+    priv restores: Vec<Vec<procheiro_daemon.clipboard.RestoreOffer>>,
+    priv restore_result: bool,
+    priv clear_result: bool,
+    priv clear_calls: u64,
+    priv protocol: i32,
+    priv shutdowns: u64,
+}
+
+priv fn fake_state() -> FakeClipboardState {
+    FakeClipboardState {
+        captures: Vec.new<procheiro_daemon.backend.CapturedOffer>(),
+        restores: Vec.new<Vec<procheiro_daemon.clipboard.RestoreOffer>>(),
+        restore_result: true,
+        clear_result: true,
+        clear_calls: 0u64,
+        protocol: procheiro_daemon.wayland.PROTO_EXT,
+        shutdowns: 0u64,
+    }
+}
+
+priv fn fake_push_capture(store: std.sync.Mutex<FakeClipboardState>, move offer: procheiro_daemon.backend.CapturedOffer) {
+    std.sync.Mutex.with<FakeClipboardState, ()>(store, |mut st: FakeClipboardState| -> () {
+        st.captures.push(offer.clone())
+    })
+}
+
+priv fn fake_take_captures(store: std.sync.Mutex<FakeClipboardState>) -> Vec<procheiro_daemon.backend.CapturedOffer> {
+    std.sync.Mutex.with<FakeClipboardState, Vec<procheiro_daemon.backend.CapturedOffer>>(
+        store,
+        |mut st: FakeClipboardState| -> Vec<procheiro_daemon.backend.CapturedOffer> {
+            std.mem.replace<Vec<procheiro_daemon.backend.CapturedOffer>>(
+                mut st.captures,
+                Vec.new<procheiro_daemon.backend.CapturedOffer>(),
+            )
+        },
+    )
+}
+
+priv fn fake_restore(store: std.sync.Mutex<FakeClipboardState>, move offers: Vec<procheiro_daemon.clipboard.RestoreOffer>) -> bool {
+    std.sync.Mutex.with<FakeClipboardState, bool>(store, |mut st: FakeClipboardState| -> bool {
+        st.restores.push(offers.clone())
+        st.restore_result
+    })
+}
+
+priv fn fake_clear(store: std.sync.Mutex<FakeClipboardState>) -> bool {
+    std.sync.Mutex.with<FakeClipboardState, bool>(store, |mut st: FakeClipboardState| -> bool {
+        st.clear_calls += 1u64
+        st.clear_result
+    })
+}
+
+priv fn fake_protocol(store: std.sync.Mutex<FakeClipboardState>) -> i32 {
+    std.sync.Mutex.with<FakeClipboardState, i32>(store, |mut st: FakeClipboardState| -> i32 { st.protocol })
+}
+
+priv fn fake_restore_calls(store: std.sync.Mutex<FakeClipboardState>) -> u64 {
+    std.sync.Mutex.with<FakeClipboardState, u64>(store, |mut st: FakeClipboardState| -> u64 { st.restores.len() })
+}
+
+priv fn fake_last_restore(store: std.sync.Mutex<FakeClipboardState>) -> Vec<procheiro_daemon.clipboard.RestoreOffer> {
+    std.sync.Mutex.with<FakeClipboardState, Vec<procheiro_daemon.clipboard.RestoreOffer>>(
+        store,
+        |mut st: FakeClipboardState| -> Vec<procheiro_daemon.clipboard.RestoreOffer> {
+            if st.restores.len() == 0u64 {
+                Vec.new<procheiro_daemon.clipboard.RestoreOffer>()
+            } else {
+                st.restores[st.restores.len() - 1u64].clone()
+            }
+        },
+    )
+}
+
+priv fn fake_clear_calls(store: std.sync.Mutex<FakeClipboardState>) -> u64 {
+    std.sync.Mutex.with<FakeClipboardState, u64>(store, |mut st: FakeClipboardState| -> u64 { st.clear_calls })
+}
+
+priv fn fake_set_restore_result(store: std.sync.Mutex<FakeClipboardState>, value: bool) {
+    std.sync.Mutex.with<FakeClipboardState, ()>(store, |mut st: FakeClipboardState| -> () { st.restore_result = value })
+}
+
+priv fn fake_set_clear_result(store: std.sync.Mutex<FakeClipboardState>, value: bool) {
+    std.sync.Mutex.with<FakeClipboardState, ()>(store, |mut st: FakeClipboardState| -> () { st.clear_result = value })
+}
+
+priv fn fake_set_protocol(store: std.sync.Mutex<FakeClipboardState>, value: i32) {
+    std.sync.Mutex.with<FakeClipboardState, ()>(store, |mut st: FakeClipboardState| -> () { st.protocol = value })
+}
+
+priv fn fake_shutdowns(store: std.sync.Mutex<FakeClipboardState>) -> u64 {
+    std.sync.Mutex.with<FakeClipboardState, u64>(store, |mut st: FakeClipboardState| -> u64 { st.shutdowns })
+}
+
+priv service FakeClipboardCtl {
+    fn push_capture(move offer: procheiro_daemon.backend.CapturedOffer);
+    fn set_restore_result(value: bool);
+    fn set_clear_result(value: bool);
+    fn set_protocol(value: i32);
+    fn restore_calls() -> u64;
+    fn last_restore() -> Vec<procheiro_daemon.clipboard.RestoreOffer>;
+    fn clear_calls() -> u64;
+    fn shutdowns() -> u64;
+}
+
+priv layer FakeClipboard: procheiro_daemon.backend.Clipboard, FakeClipboardCtl {
+    let state: std.sync.Mutex<FakeClipboardState> = std.sync.Mutex.new(fake_state())
+
+    fn poll(timeout_ms: i32) -> bool {
+        let _ = timeout_ms
+        true
+    }
+    fn take_captures() -> Vec<procheiro_daemon.backend.CapturedOffer> {
+        fake_take_captures(state)
+    }
+    fn restore(move offers: Vec<procheiro_daemon.clipboard.RestoreOffer>) -> bool {
+        fake_restore(state, move offers)
+    }
+    fn clear_selection() -> bool {
+        fake_clear(state)
+    }
+    fn busy() -> bool {
+        false
+    }
+    fn protocol_id() -> i32 {
+        fake_protocol(state)
+    }
+    fn protocol_detail() -> str {
+        let proto = fake_protocol(state)
+        if proto == procheiro_daemon.wayland.PROTO_WLR {
+            "wlr-data-control-unstable-v1 v2"
+        } else if proto == procheiro_daemon.wayland.PROTO_EXT {
+            "ext-data-control-v1 available"
+        } else {
+            "no data-control protocol available"
+        }
+    }
+    fn last_error() -> Option<str> {
+        .None
+    }
+    fn shutdown() -> () {
+        std.sync.Mutex.with<FakeClipboardState, ()>(state, |mut st: FakeClipboardState| -> () { st.shutdowns += 1u64 })
+    }
+
+    fn push_capture(move offer: procheiro_daemon.backend.CapturedOffer) {
+        fake_push_capture(state, move offer)
+    }
+    fn set_restore_result(value: bool) {
+        fake_set_restore_result(state, value)
+    }
+    fn set_clear_result(value: bool) {
+        fake_set_clear_result(state, value)
+    }
+    fn set_protocol(value: i32) {
+        fake_set_protocol(state, value)
+    }
+    fn restore_calls() -> u64 {
+        fake_restore_calls(state)
+    }
+    fn last_restore() -> Vec<procheiro_daemon.clipboard.RestoreOffer> {
+        fake_last_restore(state)
+    }
+    fn clear_calls() -> u64 {
+        fake_clear_calls(state)
+    }
+    fn shutdowns() -> u64 {
+        fake_shutdowns(state)
+    }
+}
+
+priv layer RejectPolicy: procheiro_daemon.runtime.CapturePolicy {
+    fn draft(
+        mime: str,
+        payload: [u8],
+        config: procheiro_core.Config,
+        app_id: Option<str>,
+    ) -> Result<procheiro_core.EntryDraft, procheiro_core.PolicyError> {
+        let text = std.text.from_utf8_lossy(payload)
+        if text.starts_with("policy-deny") {
+            return .Err(procheiro_core.PolicyError.SensitiveOffer)
+        }
+        let offer = procheiro_core.MimePayload {
+            mime: mime.clone(),
+            bytes: payload.to_vec(),
+        }
+        let result: Result<procheiro_core.EntryDraft, procheiro_core.PolicyError> = try {
+            .Ok(procheiro_core.build_draft_for_payload(move offer, config, app_id)?)
+        } catch {
+            error => .Err(error),
+        }
+        result
+    }
+}
+
+test "daemon capture policy config uses policy allowlists, bounds, and blocked sensitive MIME" {
+    let config = procheiro_core.Config.defaults()
+    let clip = procheiro_daemon.backend.capture_config(config)
+    assert clip.capture_rules.len() == 3u64
+    assert clip.capture_rules[0].max_bytes == config.bounds.max_image_bytes
+    assert clip.capture_rules[0].mimes.contains("image/png")
+    assert clip.capture_rules[1].max_bytes == config.bounds.max_url_bytes
+    assert clip.capture_rules[1].mimes.contains(procheiro_core.URI_LIST_MIME)
+    assert clip.capture_rules[1].mimes.contains(procheiro_core.MOZ_URL_MIME)
+    assert clip.capture_rules[2].max_bytes == config.bounds.max_text_bytes
+    assert clip.capture_rules[2].mimes.contains("text/plain;charset=utf-8")
+    assert clip.capture_rules[2].mimes.contains("UTF8_STRING")
+    assert clip.blocked_mimes.contains(procheiro_core.SENSITIVE_MIME)
+    assert !clip.capture_primary
+
+    let machine_config = procheiro_daemon.clipboard.Config.with_rules(clip.capture_rules)
+    machine_config.blocked_mimes = clip.blocked_mimes
+    let m = procheiro_daemon.clipboard.Machine.new(move machine_config)
+    let _ = procheiro_daemon.clipboard.Machine.handle(mut m, procheiro_daemon.clipboard.Input.SnapshotDrained)
+    let _ = procheiro_daemon.clipboard.Machine.handle(mut m, procheiro_daemon.clipboard.Input.Offer { seat: 0i32, offer: 1u64 })
+    let _ = procheiro_daemon.clipboard.Machine.handle(mut m, procheiro_daemon.clipboard.Input.OfferMime { offer: 1u64, mime: "text/plain" })
+    let _ = procheiro_daemon.clipboard.Machine.handle(mut m, procheiro_daemon.clipboard.Input.OfferMime { offer: 1u64, mime: "X-KDE-PasswordManagerHint;foo=1" })
+    let step = procheiro_daemon.clipboard.Machine.handle(mut m, procheiro_daemon.clipboard.Input.Selection {
+        seat: 0i32,
+        kind: procheiro_daemon.clipboard.SelectionKind.Regular,
+        offer: 1u64,
+    })
+    assert step.outcomes.len() == 1u64
+    assert step.outcomes[0] == procheiro_daemon.clipboard.Outcome.CaptureSkipped {
+        seat: 0i32,
+        offer: 1u64,
+        reason: procheiro_daemon.clipboard.SkipReason.BlockedMime,
+    }
+    assert !(step.actions.contains(procheiro_daemon.clipboard.Action.Receive {
+        job: 1u64,
+        offer: 1u64,
+        mime: "text/plain",
+    }))
+}
+
+test "daemon integration covers capture, search, preview, copy, pin, delete, pause, resume, clear, doctor, and status" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("prochdaemon")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = test_paths(std.r#test.TempDir.path(td))
+        procheiro_core.prepare_store(paths)?
+        provide {
+            sql.sqlite.Open(paths.db_path, .{}),
+            procheiro_core.SqliteStore(paths, procheiro_core.Config.defaults()),
+            FakeClipboard,
+            procheiro_daemon.runtime.CorePolicy,
+            procheiro_daemon.runtime.DaemonLayer(procheiro_core.Config.defaults()),
+        } {
+            FakeClipboardCtl.push_capture(text_offer("needle alpha beta", .Some("foot")))
+            assert procheiro_daemon.runtime.Control.tick()
+            assert procheiro_daemon.runtime.Control.take_changed() == .Some(1u64)
+
+            let status = call_command(1u64, procheiro_core.Command.Status)
+            assert status.error is .None
+            assert status.result is .Some(procheiro_core.ResultBody.Status(info))
+                && info.entries == 1u64
+                && info.pinned == 0u64
+                && info.bytes > 0u64
+                && info.paused == false
+                && info.daemon_version == "0.1.0"
+                && info.protocol_version == procheiro_core.PROTOCOL_VERSION
+
+            let search = call_command(2u64, procheiro_core.Command.Search { query: "needle", limit: 10u64 })
+            assert search.error is .None
+            assert search.result is .Some(procheiro_core.ResultBody.Search(results))
+                && results.regex_error is .None
+                && results.entries.len() == 1u64
+                && results.entries[0].id == 1u64
+                && results.entries[0].preview == "needle alpha beta"
+            let entry_id = 1u64
+
+            let regex_match = call_command(20u64, procheiro_core.Command.Search {
+                query: "^needle",
+                limit: 10u64,
+                pattern_mode: procheiro_core.SearchPatternMode.Regex,
+                case_mode: procheiro_core.SearchCaseMode.Smart,
+            })
+            assert regex_match.result is .Some(procheiro_core.ResultBody.Search(results))
+                && results.entries.len() == 1u64
+            let case_sensitive = call_command(21u64, procheiro_core.Command.Search {
+                query: "NEEDLE",
+                limit: 10u64,
+                pattern_mode: procheiro_core.SearchPatternMode.Fuzzy,
+                case_mode: procheiro_core.SearchCaseMode.Sensitive,
+            })
+            assert case_sensitive.result is .Some(procheiro_core.ResultBody.Search(results))
+                && results.entries.len() == 0u64
+            let case_insensitive = call_command(22u64, procheiro_core.Command.Search {
+                query: "NEEDLE",
+                limit: 10u64,
+                pattern_mode: procheiro_core.SearchPatternMode.Fuzzy,
+                case_mode: procheiro_core.SearchCaseMode.Insensitive,
+            })
+            assert case_insensitive.result is .Some(procheiro_core.ResultBody.Search(results))
+                && results.entries.len() == 1u64
+
+            let bad_regex = call_command(3u64, procheiro_core.Command.Search {
+                query: "(",
+                limit: 10u64,
+                pattern_mode: procheiro_core.SearchPatternMode.Regex,
+                case_mode: procheiro_core.SearchCaseMode.Sensitive,
+            })
+            assert bad_regex.error is .None
+            assert bad_regex.result is .Some(procheiro_core.ResultBody.Search(results))
+                && results.entries.len() == 0u64
+                && results.regex_error is .Some(issue)
+                && !issue.is_empty()
+
+            let pinned_search_empty = call_command(4u64, procheiro_core.Command.Search { query: "is:pinned", limit: 10u64 })
+            assert pinned_search_empty.result is .Some(procheiro_core.ResultBody.Search(results))
+                && results.entries.len() == 0u64
+
+            let preview = call_command(5u64, procheiro_core.Command.Preview { id: entry_id })
+            assert preview.error is .None
+            assert preview.result is .Some(procheiro_core.ResultBody.Preview(info))
+                && info.entry.id == entry_id
+                && info.text is .Some(text)
+                && text == "needle alpha beta"
+                && info.thumbnail_base64 is .None
+                && info.thumbnail_mime is .None
+
+            let pin = call_command(6u64, procheiro_core.Command.Pin { id: entry_id, pinned: true })
+            assert pin.error is .None
+            assert pin.result is .Some(procheiro_core.ResultBody.Pin(result))
+                && result.entry.id == entry_id
+                && result.entry.pinned
+            assert procheiro_daemon.runtime.Control.take_changed() == .Some(2u64)
+            let pinned_search = call_command(7u64, procheiro_core.Command.Search { query: "is:pinned", limit: 10u64 })
+            assert pinned_search.result is .Some(procheiro_core.ResultBody.Search(results))
+                && results.entries.len() == 1u64
+                && results.entries[0].pinned
+
+            let copy = call_command(8u64, procheiro_core.Command.Copy { id: entry_id })
+            assert copy.error is .None
+            assert copy.result is .Some(procheiro_core.ResultBody.Copy(result))
+                && result.id == entry_id
+                && result.copied
+            assert FakeClipboardCtl.restore_calls() == 1u64
+            let offers = FakeClipboardCtl.last_restore()
+            assert offers.len() == 5u64
+            assert offers[0].mime == "text/plain;charset=utf-8"
+            assert offers[0].bytes == std.bytes.of_str("needle alpha beta")
+            assert procheiro_daemon.runtime.Control.take_changed() == .Some(3u64)
+            let after_copy = call_command(9u64, procheiro_core.Command.Search { query: "needle", limit: 10u64 })
+            assert after_copy.result is .Some(procheiro_core.ResultBody.Search(results))
+                && results.entries.len() == 1u64
+                && results.entries[0].use_count == 1u64
+                && results.entries[0].id == entry_id
+
+            let pause = call_command(10u64, procheiro_core.Command.Pause)
+            assert pause.result is .Some(procheiro_core.ResultBody.Pause(result)) && result.paused
+            assert procheiro_daemon.runtime.Control.take_changed() is .None
+            FakeClipboardCtl.push_capture(text_offer("while paused", .None))
+            assert procheiro_daemon.runtime.Control.tick()
+            assert procheiro_daemon.runtime.Control.take_changed() is .None
+            let paused_status = call_command(11u64, procheiro_core.Command.Status)
+            assert paused_status.result is .Some(procheiro_core.ResultBody.Status(info))
+                && info.paused
+                && info.entries == 1u64
+            let resume = call_command(12u64, procheiro_core.Command.Resume)
+            assert resume.result is .Some(procheiro_core.ResultBody.Resume(result)) && !result.paused
+            FakeClipboardCtl.push_capture(text_offer("after resume", .None))
+            assert procheiro_daemon.runtime.Control.tick()
+            assert procheiro_daemon.runtime.Control.take_changed() == .Some(4u64)
+            let resumed_status = call_command(13u64, procheiro_core.Command.Status)
+            assert resumed_status.result is .Some(procheiro_core.ResultBody.Status(info))
+                && !info.paused
+                && info.entries == 2u64
+
+            let doctor = call_command(14u64, procheiro_core.Command.Doctor)
+            assert doctor.error is .None
+            let report = expect_doctor(doctor)?
+            assert report.checks.len() == 2u64
+            assert report.checks[0].name == "database" && report.checks[0].passed
+            assert report.checks[1].name == "wayland" && report.checks[1].passed
+
+            let delete = call_command(15u64, procheiro_core.Command.Delete { id: entry_id })
+            assert delete.error is .None
+            assert delete.result is .Some(procheiro_core.ResultBody.Delete(result))
+                && result.id == entry_id
+                && result.deleted
+            assert procheiro_daemon.runtime.Control.take_changed() == .Some(5u64)
+            let delete_again = call_command(16u64, procheiro_core.Command.Delete { id: entry_id })
+            assert delete_again.result is .Some(procheiro_core.ResultBody.Delete(result)) && !result.deleted
+            assert procheiro_daemon.runtime.Control.take_changed() is .None
+
+            let clear = call_command(17u64, procheiro_core.Command.Clear)
+            assert clear.error is .None
+            assert clear.result is .Some(procheiro_core.ResultBody.Clear(result))
+                && result.entries_removed == 1u64
+                && result.entries_remaining == 0u64
+                && result.bytes_remaining == 0u64
+                && result.selection_cleared
+            assert FakeClipboardCtl.clear_calls() == 1u64
+            assert procheiro_daemon.runtime.Control.take_changed() == .Some(6u64)
+            let final_status = call_command(18u64, procheiro_core.Command.Status)
+            assert final_status.result is .Some(procheiro_core.ResultBody.Status(info))
+                && info.entries == 0u64
+                && info.pinned == 0u64
+                && info.bytes == 0u64
+            procheiro_daemon.runtime.Control.shutdown()
+            assert FakeClipboardCtl.shutdowns() == 1u64
+        }
+    }
+}
+
+test "daemon sensitive and app-id filters fail closed and policy adapter rejections skip capture" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("prochdaemonpolicy")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = test_paths(std.r#test.TempDir.path(td))
+        procheiro_core.prepare_store(paths)?
+        let config = procheiro_core.Config.defaults()
+        config.excluded_app_ids.push("keepassxc")
+        let daemon_config = procheiro_core.Config.defaults()
+        daemon_config.excluded_app_ids.push("keepassxc")
+        provide {
+            sql.sqlite.Open(paths.db_path, .{}),
+            procheiro_core.SqliteStore(paths, config),
+            FakeClipboard,
+            RejectPolicy,
+            procheiro_daemon.runtime.DaemonLayer(daemon_config),
+        } {
+            FakeClipboardCtl.push_capture(text_offer("excluded app secret", .Some("keepassxc")))
+            FakeClipboardCtl.push_capture(procheiro_daemon.backend.CapturedOffer {
+                mime: "x-kde-passwordManagerHint",
+                bytes: std.bytes.of_str("secret-offer"),
+                app_id: .None,
+            })
+            FakeClipboardCtl.push_capture(text_offer("policy-deny this", .None))
+            assert procheiro_daemon.runtime.Control.tick()
+            assert procheiro_daemon.runtime.Control.take_changed() is .None
+            let status = call_command(1u64, procheiro_core.Command.Status)
+            assert status.result is .Some(procheiro_core.ResultBody.Status(info)) && info.entries == 0u64
+
+            FakeClipboardCtl.push_capture(text_offer("allowed note", .Some("foot")))
+            assert procheiro_daemon.runtime.Control.tick()
+            assert procheiro_daemon.runtime.Control.take_changed() == .Some(1u64)
+            let status2 = call_command(2u64, procheiro_core.Command.Status)
+            assert status2.result is .Some(procheiro_core.ResultBody.Status(info)) && info.entries == 1u64
+        }
+    }
+}
+
+test "daemon preview redacts URLs and encodes image thumbnails while missing entries and failed restores are handled" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("prochdaemonpreview")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = test_paths(std.r#test.TempDir.path(td))
+        procheiro_core.prepare_store(paths)?
+        provide {
+            sql.sqlite.Open(paths.db_path, .{}),
+            procheiro_core.SqliteStore(paths, procheiro_core.Config.defaults()),
+            FakeClipboard,
+            procheiro_daemon.runtime.CorePolicy,
+            procheiro_daemon.runtime.DaemonLayer(procheiro_core.Config.defaults()),
+        } {
+            FakeClipboardCtl.push_capture(text_offer("HTTPS://alice:secret@Example.COM/path?token=hidden#frag", .None))
+            FakeClipboardCtl.push_capture(procheiro_daemon.backend.CapturedOffer {
+                mime: "image/png",
+                bytes: TINY_PNG.to_vec(),
+                app_id: .None,
+            })
+            assert procheiro_daemon.runtime.Control.tick()
+            let list = call_command(1u64, procheiro_core.Command.Search { query: "", limit: 10u64 })
+            let results = expect_search(list)?
+            assert results.entries.len() == 2u64
+            let url_id = 0u64
+            let image_id = 0u64
+            for entry in results.entries {
+                if entry.kind is procheiro_core.EntryKind.Url {
+                    url_id = entry.id
+                } else if entry.kind is procheiro_core.EntryKind.Image {
+                    image_id = entry.id
+                }
+            }
+            assert url_id != 0u64 && image_id != 0u64
+            let url_preview = call_command(2u64, procheiro_core.Command.Preview { id: url_id })
+            assert url_preview.result is .Some(procheiro_core.ResultBody.Preview(info))
+                && info.entry.kind is procheiro_core.EntryKind.Url
+                && info.text is .Some(text)
+                && text == "example.com/path"
+                && !text.contains("alice")
+                && !text.contains("secret")
+                && !text.contains("token")
+            let image_preview = call_command(3u64, procheiro_core.Command.Preview { id: image_id })
+            assert image_preview.result is .Some(procheiro_core.ResultBody.Preview(info))
+                && info.entry.kind is procheiro_core.EntryKind.Image
+                && info.text is .None
+                && info.thumbnail_base64 is .Some(encoded)
+                && !encoded.is_empty()
+                && info.thumbnail_mime is .Some(mime)
+                && mime == "image/png"
+
+            let missing_preview = call_command(4u64, procheiro_core.Command.Preview { id: 999u64 })
+            assert missing_preview.error is .Some(error) && error.code == procheiro_core.ErrorCode.NotFound
+            let missing_copy = call_command(5u64, procheiro_core.Command.Copy { id: 999u64 })
+            assert missing_copy.error is .Some(error) && error.code == procheiro_core.ErrorCode.NotFound
+            let missing_pin = call_command(6u64, procheiro_core.Command.Pin { id: 999u64, pinned: true })
+            assert missing_pin.error is .Some(error) && error.code == procheiro_core.ErrorCode.NotFound
+
+            FakeClipboardCtl.set_restore_result(false)
+            let failed_copy = call_command(7u64, procheiro_core.Command.Copy { id: url_id })
+            assert failed_copy.error is .None
+            assert failed_copy.result is .Some(procheiro_core.ResultBody.Copy(result))
+                && !result.copied
+                && result.id == url_id
+            let still_there = call_command(8u64, procheiro_core.Command.Search { query: "", limit: 10u64 })
+            assert still_there.result is .Some(procheiro_core.ResultBody.Search(results))
+                && results.entries.len() == 2u64
+                && results.entries[0].use_count == 0u64
+            assert procheiro_daemon.runtime.Control.take_changed() == .Some(2u64)
+        }
+    }
+}
+
+test "daemon doctor reports failed wayland protocol and clear reflects selection result" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("prochdaemondoctor")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = test_paths(std.r#test.TempDir.path(td))
+        procheiro_core.prepare_store(paths)?
+        provide {
+            sql.sqlite.Open(paths.db_path, .{}),
+            procheiro_core.SqliteStore(paths, procheiro_core.Config.defaults()),
+            FakeClipboard,
+            procheiro_daemon.runtime.CorePolicy,
+            procheiro_daemon.runtime.DaemonLayer(procheiro_core.Config.defaults()),
+        } {
+            FakeClipboardCtl.set_protocol(procheiro_daemon.wayland.PROTO_NONE)
+            let doctor = call_command(1u64, procheiro_core.Command.Doctor)
+            let report = expect_doctor(doctor)?
+            assert report.checks.len() == 2u64
+            assert report.checks[1].name == "wayland" && !report.checks[1].passed
+            FakeClipboardCtl.set_protocol(procheiro_daemon.wayland.PROTO_WLR)
+            let doctor_wlr = call_command(2u64, procheiro_core.Command.Doctor)
+            let report_wlr = expect_doctor(doctor_wlr)?
+            assert report_wlr.checks[1].name == "wayland" && report_wlr.checks[1].passed
+            assert report_wlr.checks[1].detail.contains("wlr-data-control-unstable-v1 v2")
+
+            FakeClipboardCtl.set_clear_result(false)
+            let clear_empty = call_command(3u64, procheiro_core.Command.Clear)
+            assert clear_empty.result is .Some(procheiro_core.ResultBody.Clear(result))
+                && !result.selection_cleared
+                && result.entries_removed == 0u64
+                && result.entries_remaining == 0u64
+            assert procheiro_daemon.runtime.Control.take_changed() is .None
+            FakeClipboardCtl.set_clear_result(true)
+            let clear_again = call_command(4u64, procheiro_core.Command.Clear)
+            assert clear_again.result is .Some(procheiro_core.ResultBody.Clear(result))
+                && result.selection_cleared
+            assert procheiro_daemon.runtime.Control.take_changed() == .Some(1u64)
+        }
+    }
+}
+
+test "daemon router answers a real IPC connection and publishes changed events" {
+    provide { std.sys.Host, std.mem.Arena, procheiro_core.FilePermissions.Live } {
+        let td = std.r#test.TempDir.with_prefix("prochdaemonipc")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let paths = test_paths(std.r#test.TempDir.path(td))
+        procheiro_core.prepare_store(paths)?
+        provide {
+            sql.sqlite.Open(paths.db_path, .{}),
+            procheiro_core.SqliteStore(paths, procheiro_core.Config.defaults()),
+            FakeClipboard,
+            procheiro_daemon.runtime.CorePolicy,
+            procheiro_daemon.runtime.DaemonLayer(procheiro_core.Config.defaults()),
+        } {
+            let server = procheiro_core.Server.bind(paths)?
+            defer procheiro_core.Server.shutdown(move server)
+            let subscribers = procheiro_core.Subscribers.new()
+            let client = procheiro_core.connect(paths.socket_path)?
+            defer std.sys.Net.close_quiet(move client)
+            let conn = server.accept()?
+            defer procheiro_core.Connection.close(move conn, mut subscribers)
+            let reader = procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
+
+            procheiro_core.send_request(client, procheiro_core.Request.new(1u64, procheiro_core.Command.Subscribe))?
+            assert conn.process_request(mut subscribers) == procheiro_core.ServeOutcome.Replied { id: 1u64, subscribed: true }
+            let sub_response = procheiro_core.read_response(client, mut reader)?
+            assert sub_response.id == 1u64
+            assert sub_response.result is .Some(procheiro_core.ResultBody.Subscribe(value)) && value.subscribed
+            assert subscribers.len() == 1u64
+
+            FakeClipboardCtl.push_capture(text_offer("ipc event payload", .None))
+            assert procheiro_daemon.runtime.Control.tick()
+            let revision = procheiro_daemon.runtime.Control.take_changed()
+            assert revision is .Some(1u64)
+            let event = procheiro_core.Event.new(procheiro_core.EventBody.Changed { revision: 1u64 })
+            let report = subscribers.broadcast(event)
+            assert report.delivered == 1u64 && report.dropped == 0u64
+            assert procheiro_core.read_event(client, mut reader)? == event
+
+            procheiro_core.send_request(client, procheiro_core.Request.new(2u64, procheiro_core.Command.Search {
+                query: "ipc event",
+                limit: 5u64,
+            }))?
+            assert conn.process_request(mut subscribers) == procheiro_core.ServeOutcome.Replied { id: 2u64, subscribed: false }
+            let search_response = procheiro_core.read_response(client, mut reader)?
+            assert search_response.result is .Some(procheiro_core.ResultBody.Search(results))
+                && results.entries.len() == 1u64
+                && results.entries[0].preview == "ipc event payload"
+
+            procheiro_core.send_request(client, procheiro_core.Request.new(3u64, procheiro_core.Command.Pause))?
+            assert conn.process_request(mut subscribers) == procheiro_core.ServeOutcome.Replied { id: 3u64, subscribed: false }
+            let pause_response = procheiro_core.read_response(client, mut reader)?
+            assert pause_response.result is .Some(procheiro_core.ResultBody.Pause(result)) && result.paused
+            assert procheiro_daemon.runtime.Control.take_changed() is .None
+        }
+    }
+}
