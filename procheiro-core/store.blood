@@ -375,7 +375,13 @@ priv fn ensure_private_dir(path: str) -> () needs { std.sys.Fs } fails { StoreEr
     chmod_path(path, PRIVATE_DIR_MODE)?
 }
 
-priv fn ensure_private_file(path: str, create: bool) -> () needs { std.sys.Fs } fails { StoreError } {
+@derive(Copy)
+priv enum CreateMode {
+    Create,
+    Reuse,
+}
+
+priv fn ensure_private_file(path: str, mode: CreateMode) -> () needs { std.sys.Fs } fails { StoreError } {
     if path_exists(path)? {
         let st = try {
             std.sys.Fs.stat(path)?
@@ -388,8 +394,9 @@ priv fn ensure_private_file(path: str, create: bool) -> () needs { std.sys.Fs } 
         chmod_path(path, PRIVATE_FILE_MODE)?
         return
     }
-    if !create {
-        return
+    match mode {
+        .Reuse => return,
+        .Create => (),
     }
     let fd: std.os.Fd = try {
         std.sys.Fs.open_mode_os(
@@ -431,11 +438,11 @@ priv fn ensure_layout(dirs: StoreDirs) -> () needs { std.sys.Fs } fails { StoreE
     ensure_private_dir(dirs.state_dir)?
     ensure_private_dir(dirs.blobs_dir)?
     ensure_private_dir(dirs.thumbs_dir)?
-    ensure_private_file(dirs.db_path, true)?
+    ensure_private_file(dirs.db_path, .Create)?
 }
 
 priv fn ensure_db_modes(db_path: str) -> () needs { std.sys.Fs } fails { StoreError } {
-    ensure_private_file(db_path, false)?
+    ensure_private_file(db_path, .Reuse)?
     let wal_path: str = "$db_path-wal"
     if path_exists(wal_path)? {
         chmod_path(wal_path, PRIVATE_FILE_MODE)?
@@ -512,11 +519,17 @@ priv fn stage_blob(root: str, key: str, bytes: [u8]) -> bool needs { std.sys.Fs 
     true
 }
 
-priv fn scan_tree(root: str) -> (u64, u64) needs { std.sys.Fs } fails { StoreError } {
+@derive(Copy)
+priv struct TreeUsage {
+    priv files: u64,
+    priv bytes: u64,
+}
+
+priv fn scan_tree(root: str) -> TreeUsage needs { std.sys.Fs } fails { StoreError } {
     let files: u64 = 0u64
     let bytes: u64 = 0u64
     if !(path_exists(root)?) {
-        return (files, bytes)
+        return TreeUsage { files, bytes }
     }
     let stack: Vec<str> = [root.clone()]
     let index: u64 = 0u64
@@ -545,7 +558,7 @@ priv fn scan_tree(root: str) -> (u64, u64) needs { std.sys.Fs } fails { StoreErr
             }
         }
     }
-    (files, bytes)
+    TreeUsage { files, bytes }
 }
 
 priv fn file_size_if_exists(path: str) -> u64 needs { std.sys.Fs } fails { StoreError } {
@@ -744,7 +757,13 @@ priv struct RetentionOutcome {
     priv delete_thumbs: Vec<str>,
 }
 
-priv fn evict_row(row: EvictRow, total_bytes: u64, blobs_root: str, thumbs_root: str) -> (u64, Option<str>, Option<str>) needs { sql.Db, std.sys.Fs } fails { StoreError } {
+priv struct EvictionOutcome {
+    priv total_bytes: u64,
+    priv delete_blob: Option<str>,
+    priv delete_thumb: Option<str>,
+}
+
+priv fn evict_row(row: EvictRow, total_bytes: u64, blobs_root: str, thumbs_root: str) -> EvictionOutcome needs { sql.Db, std.sys.Fs } fails { StoreError } {
     try {
         let _ = sql.exec("DELETE FROM entries WHERE id = ?", [int_val(row.id)])?
     } catch {
@@ -785,18 +804,18 @@ priv fn evict_row(row: EvictRow, total_bytes: u64, blobs_root: str, thumbs_root:
             delete_thumb = .Some(thumb_key.clone())
         }
     }
-    (remaining, delete_blob, delete_thumb)
+    EvictionOutcome { total_bytes: remaining, delete_blob, delete_thumb }
 }
 
-priv fn record_eviction(id: u64, outcome: (u64, Option<str>, Option<str>), mut evicted: Vec<u64>, mut delete_blobs: Vec<str>, mut delete_thumbs: Vec<str>) -> u64 {
+priv fn record_eviction(id: u64, outcome: EvictionOutcome, mut evicted: Vec<u64>, mut delete_blobs: Vec<str>, mut delete_thumbs: Vec<str>) -> u64 {
     evicted.push(id)
-    if outcome.1 is .Some(key) {
+    if outcome.delete_blob is .Some(key) {
         delete_blobs.push(key.clone())
     }
-    if outcome.2 is .Some(key) {
+    if outcome.delete_thumb is .Some(key) {
         delete_thumbs.push(key.clone())
     }
-    outcome.0
+    outcome.total_bytes
 }
 
 priv fn next_evict_candidate(protected_id: u64) -> Option<EvictRow> needs { sql.Db } fails { StoreError } {
@@ -822,9 +841,9 @@ priv fn next_expired_candidate(protected_id: u64, cutoff: u64) -> Option<EvictRo
 }
 
 priv fn plan_retention(protected_id: u64, bounds: Bounds, now: u64, blobs_root: str, thumbs_root: str, reclaimed_bytes: u64) -> RetentionOutcome needs { sql.Db, std.sys.Fs } fails { StoreError } {
-    let blob_usage: (u64, u64) = scan_tree(blobs_root)?
-    let thumb_usage: (u64, u64) = scan_tree(thumbs_root)?
-    let scanned: u64 = blob_usage.1 + thumb_usage.1
+    let blob_usage: TreeUsage = scan_tree(blobs_root)?
+    let thumb_usage: TreeUsage = scan_tree(thumbs_root)?
+    let scanned: u64 = blob_usage.bytes + thumb_usage.bytes
     let total_bytes: u64 = if scanned >= reclaimed_bytes {
         scanned - reclaimed_bytes
     } else {
@@ -1004,13 +1023,20 @@ priv fn insert_new_in_tx(draft: EntryDraft, blob_key: str, thumb_key: Option<str
     }
 }
 
-priv fn stage_thumbnail(thumbs_root: str, thumb_key: Option<str>, thumbnail: Option<Vec<u8>>) -> bool needs { std.sys.Fs } fails { StoreError } {
-    if thumb_key is .Some(key) {
-        if thumbnail is .Some(bytes) {
-            return stage_blob(thumbs_root, key, bytes.view_of())?
-        }
+priv struct StagedThumbnail {
+    priv key: Option<str>,
+    priv created: bool,
+    priv path: Option<str>,
+}
+
+priv fn stage_thumbnail(thumbs_root: str, thumbnail: Option<Vec<u8>>) -> StagedThumbnail needs { std.sys.Fs } fails { StoreError } {
+    if thumbnail is .Some(bytes) {
+        let key: str = dedup_fingerprint(bytes.view_of())
+        let path: str = std.path.join(thumbs_root, key)
+        let created: bool = stage_blob(thumbs_root, key, bytes.view_of())?
+        return StagedThumbnail { key: .Some(key), created, path: .Some(path) }
     }
-    false
+    StagedThumbnail { key: .None, created: false, path: .None }
 }
 
 priv fn remove_deleted_files(delete_blobs: Vec<str>, delete_thumbs: Vec<str>, blobs_root: str, thumbs_root: str) needs { std.sys.Fs } {
@@ -1026,25 +1052,17 @@ priv fn insert_impl(move draft: EntryDraft, bounds: Bounds, blobs_root: str, thu
     validate_draft(bounds, draft)?
     let now: u64 = now_seconds()
     let blob_key: str = dedup_fingerprint(draft.payload.view_of())
-    let thumb_key: Option<str> = match draft.thumbnail {
-        .Some(bytes) => .Some(dedup_fingerprint(bytes.view_of())),
-        .None => .None,
-    }
     let blob_path: str = std.path.join(blobs_root, blob_key)
     let created_blob: bool = false
-    let created_thumb: bool = false
+    let staged_thumb: StagedThumbnail = StagedThumbnail { key: .None, created: false, path: .None }
     let keep_new_files: bool = false
-    let thumb_path: Option<str> = match thumb_key {
-        .Some(key) => .Some(std.path.join(thumbs_root, key)),
-        .None => .None,
-    }
     defer {
         if !keep_new_files {
             if created_blob {
                 remove_quiet(blob_path)
             }
-            if created_thumb {
-                if thumb_path is .Some(path) {
+            if staged_thumb.created {
+                if staged_thumb.path is .Some(path) {
                     remove_quiet(path)
                 }
             }
@@ -1057,18 +1075,14 @@ priv fn insert_impl(move draft: EntryDraft, bounds: Bounds, blobs_root: str, thu
             rollback_quiet(tx_id)
         }
     }
-    let existing: Option<EntryRow> = try {
-        provide { sql.InTx(tx_id) } {
-            load_row_by_fingerprint(draft.fingerprint)?
-        }
-    } catch {
-        e => fail e,
+    let existing: Option<EntryRow> = provide { sql.InTx(tx_id) } {
+        load_row_by_fingerprint(draft.fingerprint)?
     }
     match existing {
         .Some(row) => {
-            created_thumb = stage_thumbnail(thumbs_root, thumb_key, draft.thumbnail)?
+            staged_thumb = stage_thumbnail(thumbs_root, draft.thumbnail)?
             let plan: WritePlan = provide { sql.InTx(tx_id) } {
-                merge_duplicate_in_tx(draft, row, now, thumb_key, bounds, blobs_root, thumbs_root)?
+                merge_duplicate_in_tx(draft, row, now, staged_thumb.key, bounds, blobs_root, thumbs_root)?
             }
             commit_tx(tx_id)?
             committed = true
@@ -1078,9 +1092,9 @@ priv fn insert_impl(move draft: EntryDraft, bounds: Bounds, blobs_root: str, thu
         },
         .None => {
             created_blob = stage_blob(blobs_root, blob_key, draft.payload.view_of())?
-            created_thumb = stage_thumbnail(thumbs_root, thumb_key, draft.thumbnail)?
+            staged_thumb = stage_thumbnail(thumbs_root, draft.thumbnail)?
             let plan: WritePlan = provide { sql.InTx(tx_id) } {
-                insert_new_in_tx(draft, blob_key, thumb_key, now, bounds, blobs_root, thumbs_root)?
+                insert_new_in_tx(draft, blob_key, staged_thumb.key, now, bounds, blobs_root, thumbs_root)?
             }
             commit_tx(tx_id)?
             committed = true
@@ -1150,16 +1164,16 @@ priv fn usage_impl(blobs_root: str, thumbs_root: str) -> Usage needs { sql.Db, s
     } catch {
         e => fail db_err(e),
     }
-    let blob_usage: (u64, u64) = scan_tree(blobs_root)?
-    let thumb_usage: (u64, u64) = scan_tree(thumbs_root)?
+    let blob_usage: TreeUsage = scan_tree(blobs_root)?
+    let thumb_usage: TreeUsage = scan_tree(thumbs_root)?
     Usage {
         entries,
         pinned,
-        blobs: blob_usage.0,
-        thumbnails: thumb_usage.0,
-        blob_bytes: blob_usage.1,
-        thumbnail_bytes: thumb_usage.1,
-        bytes: blob_usage.1 + thumb_usage.1,
+        blobs: blob_usage.files,
+        thumbnails: thumb_usage.files,
+        blob_bytes: blob_usage.bytes,
+        thumbnail_bytes: thumb_usage.bytes,
+        bytes: blob_usage.bytes + thumb_usage.bytes,
     }
 }
 
@@ -1346,16 +1360,19 @@ priv fn try_remove_tree(root: str) needs { std.sys.Fs } {
     }
 }
 
-priv fn clear_owned_dir(root: str, recreate: bool) needs { std.sys.Fs } fails { StoreError } {
-    if !(path_exists(root)?) {
-        if recreate {
-            ensure_private_dir(root)?
-        }
-        return
+@derive(Copy)
+priv enum ClearDirMode {
+    Recreate,
+    LeaveAbsent,
+}
+
+priv fn clear_owned_dir(root: str, mode: ClearDirMode) needs { std.sys.Fs } fails { StoreError } {
+    if path_exists(root)? {
+        try_remove_tree(root)
     }
-    try_remove_tree(root)
-    if recreate {
-        ensure_private_dir(root)?
+    match mode {
+        .Recreate => ensure_private_dir(root)?,
+        .LeaveAbsent => (),
     }
 }
 
@@ -1374,32 +1391,32 @@ priv fn clear_impl(state_dir: str, blobs_root: str, thumbs_root: str) -> ClearRe
     committed = true
 
     let cache_dir: str = std.path.join(state_dir, CACHE_DIR_NAME)
-    let blobs_before: (u64, u64) = scan_tree(blobs_root)?
-    let thumbs_before: (u64, u64) = scan_tree(thumbs_root)?
-    let cache_before: (u64, u64) = scan_tree(cache_dir)?
-    clear_owned_dir(blobs_root, true)?
-    clear_owned_dir(thumbs_root, true)?
-    clear_owned_dir(cache_dir, false)?
+    let blobs_before: TreeUsage = scan_tree(blobs_root)?
+    let thumbs_before: TreeUsage = scan_tree(thumbs_root)?
+    let cache_before: TreeUsage = scan_tree(cache_dir)?
+    clear_owned_dir(blobs_root, .Recreate)?
+    clear_owned_dir(thumbs_root, .Recreate)?
+    clear_owned_dir(cache_dir, .LeaveAbsent)?
     let entries_remaining: u64 = try {
         sql.scalar<u64>("SELECT count(*) FROM entries", [])?
     } catch {
         e => fail db_err(e),
     }
-    let blobs_usage: (u64, u64) = scan_tree(blobs_root)?
-    let thumbs_usage: (u64, u64) = scan_tree(thumbs_root)?
-    let cache_usage: (u64, u64) = scan_tree(cache_dir)?
-    let blobs_removed: u64 = if blobs_before.0 >= blobs_usage.0 {
-        blobs_before.0 - blobs_usage.0
+    let blobs_usage: TreeUsage = scan_tree(blobs_root)?
+    let thumbs_usage: TreeUsage = scan_tree(thumbs_root)?
+    let cache_usage: TreeUsage = scan_tree(cache_dir)?
+    let blobs_removed: u64 = if blobs_before.files >= blobs_usage.files {
+        blobs_before.files - blobs_usage.files
     } else {
         0u64
     }
-    let thumbnails_removed: u64 = if thumbs_before.0 >= thumbs_usage.0 {
-        thumbs_before.0 - thumbs_usage.0
+    let thumbnails_removed: u64 = if thumbs_before.files >= thumbs_usage.files {
+        thumbs_before.files - thumbs_usage.files
     } else {
         0u64
     }
-    let caches_removed: u64 = if cache_before.0 >= cache_usage.0 {
-        cache_before.0 - cache_usage.0
+    let caches_removed: u64 = if cache_before.files >= cache_usage.files {
+        cache_before.files - cache_usage.files
     } else {
         0u64
     }
@@ -1409,11 +1426,11 @@ priv fn clear_impl(state_dir: str, blobs_root: str, thumbs_root: str) -> ClearRe
         thumbnails_removed,
         caches_removed,
         entries_remaining,
-        blobs_remaining: blobs_usage.0,
-        thumbnails_remaining: thumbs_usage.0,
-        caches_remaining: cache_usage.0,
-        bytes_remaining: blobs_usage.1 + thumbs_usage.1 + cache_usage.1,
-        cache_bytes_remaining: cache_usage.1,
+        blobs_remaining: blobs_usage.files,
+        thumbnails_remaining: thumbs_usage.files,
+        caches_remaining: cache_usage.files,
+        bytes_remaining: blobs_usage.bytes + thumbs_usage.bytes + cache_usage.bytes,
+        cache_bytes_remaining: cache_usage.bytes,
     }
 }
 
