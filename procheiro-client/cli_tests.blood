@@ -5,12 +5,11 @@ priv const SECRET_TITLE: str = "SECRET_TITLE_MARKER"
 priv const SECRET_URL: str = "SECRET_URL_MARKER"
 priv const SECRET_QUERY: str = "SUPER_SECRET_QUERY_MARKER"
 
+@derive(Copy)
 priv struct CaseOptions {
     state_mode: u32 = 0o700u32,
     create_state: bool = true,
     serve: bool = true,
-    wayland_display: str = "",
-    create_wayland_socket: bool = false,
 }
 
 priv struct CaseResult {
@@ -22,6 +21,16 @@ priv struct CaseResult {
 
 priv struct ServeError {
     message: str,
+}
+
+priv struct MissingCheck {
+    message: str,
+}
+
+priv enum Reply {
+    Frame(procheiro_core.Response),
+    Raw(str),
+    Close,
 }
 
 priv fn serve_failure(text: str) -> ServeError {
@@ -53,14 +62,19 @@ priv fn sample_entry() -> procheiro_core.Entry {
     }
 }
 
-priv fn status_response(id: u64) -> procheiro_core.Response {
+priv fn status_with(id: u64, version: str, protocol: u32) -> procheiro_core.Response {
     procheiro_core.Response.ok(id, procheiro_core.ResultBody.Status(procheiro_core.StatusInfo {
         paused: false,
         entries: 2u64,
         pinned: 1u64,
         bytes: 512u64,
-        daemon_version: "0.1.0",
+        protocol_version: protocol,
+        daemon_version: version.clone(),
     }))
+}
+
+priv fn status_response(id: u64) -> procheiro_core.Response {
+    status_with(id, "0.1.0", procheiro_core.PROTOCOL_VERSION)
 }
 
 priv fn doctor_check(name: str, passed: bool, detail: str) -> procheiro_core.DoctorCheck {
@@ -71,9 +85,26 @@ priv fn doctor_response(id: u64, move checks: Vec<procheiro_core.DoctorCheck>) -
     procheiro_core.Response.ok(id, procheiro_core.ResultBody.Doctor(procheiro_core.DoctorReport { checks }))
 }
 
+priv fn good_doctor_checks() -> Vec<procheiro_core.DoctorCheck> {
+    let checks: Vec<procheiro_core.DoctorCheck> = [
+        doctor_check("database", true, "database open"),
+        doctor_check("wayland", true, "ext-data-control-v1 available"),
+    ]
+    checks
+}
+
+priv fn send_raw(server: std.os.Fd, text: str) -> () needs { std.sys.Net } fails { ServeError } {
+    let bytes: Vec<u8> = std.bytes.of_str(text)
+    try {
+        std.sys.Net.send(server, bytes)?
+    } catch {
+        error => fail serve_failure(std.sys.IoKind.message(error.kind)),
+    }
+}
+
 priv fn serve_one_connection(
     move server: std.os.Fd,
-    response: procheiro_core.Response,
+    reply: Reply,
 ) -> procheiro_core.Request needs { std.sys.Net } fails { ServeError } {
     defer std.sys.Net.close_quiet(move server)
     let reader = procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
@@ -87,37 +118,105 @@ priv fn serve_one_connection(
     } catch {
         error => fail serve_failure(std.text.show(error)),
     }
-    let reply = try {
-        procheiro_core.encode_response_frame(response)?
-    } catch {
-        error => fail serve_failure(std.text.show(error)),
-    }
-    let bytes: Vec<u8> = std.bytes.of_str(reply)
-    try {
-        std.sys.Net.send(server, bytes)?
-    } catch {
-        error => fail serve_failure(std.sys.IoKind.message(error.kind)),
+    match reply {
+        Reply.Frame(response) => {
+            let encoded = try {
+                procheiro_core.encode_response_frame(response)?
+            } catch {
+                error => fail serve_failure(std.text.show(error)),
+            }
+            send_raw(server, encoded)?
+        },
+        Reply.Raw(text) => send_raw(server, text)?,
+        Reply.Close => (),
     }
     request
 }
 
-priv fn serve_responses(
+priv fn serve_replies(
     raw_listener: i32,
-    responses: [procheiro_core.Response],
+    replies: [Reply],
 ) -> Vec<procheiro_core.Request> needs { std.sys.Unix, std.sys.Net } fails { ServeError } {
     let listener: std.os.Fd = std.os.from_raw(raw_listener)
     defer std.sys.Net.close_quiet(move listener)
     let requests: Vec<procheiro_core.Request> = Vec.new<procheiro_core.Request>()
-    for index in 0..responses.len() {
+    for reply in replies {
         let server: std.os.Fd = try {
             std.sys.Unix.accept(listener)?
         } catch {
             error => fail serve_failure(std.sys.IoKind.message(error.kind)),
         }
-        let request: procheiro_core.Request = serve_one_connection(move server, responses[index])?
+        let request: procheiro_core.Request = serve_one_connection(move server, reply)?
         requests.push(request)
     }
     requests
+}
+
+priv fn responses_to_replies(responses: [procheiro_core.Response]) -> Vec<Reply> {
+    let replies: Vec<Reply> = Vec.with_capacity(responses.len())
+    for response in responses {
+        replies.push(Reply.Frame(response.clone()))
+    }
+    replies
+}
+
+priv fn run_case_replies(
+    args: [str],
+    replies: Vec<Reply>,
+    options: CaseOptions,
+) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
+    let td = std.r#test.TempDir.with_prefix("prochcli")?
+    defer std.r#test.TempDir.close_quiet(move td)
+    let root: str = std.r#test.TempDir.path(td)
+    let state_base: str = std.path.join(root, "state")
+    let runtime_base: str = std.path.join(root, "runtime")
+    std.sys.Fs.create_dir_mode(state_base, 0o700u32)?
+    std.sys.Fs.create_dir_mode(runtime_base, 0o700u32)?
+    if options.create_state {
+        std.sys.Fs.create_dir_mode(std.path.join(state_base, "procheiro"), options.state_mode)?
+    }
+    if options.serve {
+        std.sys.Fs.create_dir_mode(std.path.join(runtime_base, "procheiro"), 0o700u32)?
+    }
+    let pairs: Vec<(str, str)> = [
+        ("XDG_STATE_HOME", state_base.clone()),
+        ("XDG_RUNTIME_DIR", runtime_base.clone()),
+    ]
+    let env: std.sys.EnvMap = std.sys.EnvMap.from(pairs)?
+
+    let probed_code: u8 = 0u8
+    let stdout_text: str = ""
+    let stderr_text: str = ""
+    let requests: Vec<procheiro_core.Request> = Vec.new<procheiro_core.Request>()
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture } {
+        if options.serve {
+            let socket_path: str = std.path.join(runtime_base, "procheiro/procheiro.sock")
+            let listener = std.sys.Unix.listen(socket_path, 8)?
+            let raw_listener: i32 = std.os.into_raw(move listener)
+            let (code, seen) = scope {
+                let server = fork { serve_replies(raw_listener, replies.view_of())? }
+                let run_code: u8 = procheiro_client.run_args(args)
+                let joined = std.tasks.Task.join(move server)
+                let seen_requests: Vec<procheiro_core.Request> = match joined {
+                    std.Result.Ok { value } => value,
+                    std.Result.Err { error } => fail error,
+                }
+                (run_code, seen_requests)
+            }
+            probed_code = code
+            requests = seen
+        } else {
+            probed_code = procheiro_client.run_args(args)
+        }
+        stdout_text = std.sys.Stdio.Capture.stdout_text()?
+        stderr_text = std.sys.Stdio.Capture.stderr_text()?
+    }
+    CaseResult {
+        probed_code,
+        stdout: stdout_text,
+        stderr: stderr_text,
+        requests,
+    }
 }
 
 priv fn run_case(
@@ -125,69 +224,7 @@ priv fn run_case(
     responses: Vec<procheiro_core.Response>,
     options: CaseOptions,
 ) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
-        let td = std.r#test.TempDir.with_prefix("prochcli")?
-        defer std.r#test.TempDir.close_quiet(move td)
-        let root: str = std.r#test.TempDir.path(td)
-        let state_base: str = std.path.join(root, "state")
-        let runtime_base: str = std.path.join(root, "runtime")
-        std.sys.Fs.create_dir_mode(state_base, 0o700u32)?
-        std.sys.Fs.create_dir_mode(runtime_base, 0o700u32)?
-        if options.create_state {
-            std.sys.Fs.create_dir_mode(std.path.join(state_base, "procheiro"), options.state_mode)?
-        }
-        if options.serve {
-            std.sys.Fs.create_dir_mode(std.path.join(runtime_base, "procheiro"), 0o700u32)?
-        }
-        if options.wayland_display.len() > 0u64 && options.create_wayland_socket {
-            let wayland_path: str = if std.path.is_abs(options.wayland_display) {
-                options.wayland_display.clone()
-            } else {
-                std.path.join(runtime_base, options.wayland_display)
-            }
-            let wl_listener = std.sys.Unix.listen(wayland_path, 1)?
-            std.sys.Net.close_quiet(move wl_listener)
-        }
-        let pairs: Vec<(str, str)> = Vec.new<(str, str)>()
-        pairs.push(("XDG_STATE_HOME", state_base.clone()))
-        pairs.push(("XDG_RUNTIME_DIR", runtime_base.clone()))
-        if options.wayland_display.len() > 0u64 {
-            pairs.push(("WAYLAND_DISPLAY", options.wayland_display.clone()))
-        }
-        let env: std.sys.EnvMap = std.sys.EnvMap.from(pairs)?
-
-        let probed_code: u8 = 0u8
-        let stdout_text: str = ""
-        let stderr_text: str = ""
-        let requests: Vec<procheiro_core.Request> = Vec.new<procheiro_core.Request>()
-        provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture } {
-            if options.serve {
-                let socket_path: str = std.path.join(runtime_base, "procheiro/procheiro.sock")
-                let listener = std.sys.Unix.listen(socket_path, 8)?
-                let raw_listener: i32 = std.os.into_raw(move listener)
-                let (code, seen) = scope {
-                    let server = fork { serve_responses(raw_listener, responses.view_of())? }
-                    let run_code: u8 = procheiro_client.run_args(args)
-                    let joined = std.tasks.Task.join(move server)
-                    let seen_requests: Vec<procheiro_core.Request> = match joined {
-                        std.Result.Ok { value } => value,
-                        std.Result.Err { error } => fail error,
-                    }
-                    (run_code, seen_requests)
-                }
-                probed_code = code
-                requests = seen
-            } else {
-                probed_code = procheiro_client.run_args(args)
-            }
-            stdout_text = std.sys.Stdio.Capture.stdout_text()?
-            stderr_text = std.sys.Stdio.Capture.stderr_text()?
-        }
-        CaseResult {
-            probed_code,
-            stdout: stdout_text,
-            stderr: stderr_text,
-            requests,
-        }
+    run_case_replies(args, responses_to_replies(responses.view_of()), options)?
 }
 
 priv fn assert_safe(text: str) {
@@ -195,6 +232,41 @@ priv fn assert_safe(text: str) {
     assert !text.contains(SECRET_TITLE)
     assert !text.contains(SECRET_URL)
     assert !text.contains("fp-secret-7")
+}
+
+priv fn check_named(
+    report: procheiro_core.DoctorReport,
+    name: str,
+) -> procheiro_core.DoctorCheck fails { MissingCheck } {
+    for check in report.checks {
+        if check.name == name {
+            return procheiro_core.DoctorCheck {
+                name: check.name.clone(),
+                passed: check.passed,
+                detail: check.detail.clone(),
+            }
+        }
+    }
+    fail MissingCheck { message: "missing doctor check: ${name}" }
+}
+
+priv fn has_check(report: procheiro_core.DoctorReport, name: str) -> bool {
+    for check in report.checks {
+        if check.name == name {
+            return true
+        }
+    }
+    false
+}
+
+priv fn count_check(report: procheiro_core.DoctorReport, name: str) -> u64 {
+    let count: u64 = 0u64
+    for check in report.checks {
+        if check.name == name {
+            count += 1u64
+        }
+    }
+    count
 }
 
 test "status human output and request mapping" {
@@ -224,14 +296,23 @@ test "status json output accepts global --json" {
     }
 }
 
+test "status human mode overrides an earlier --json flag" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let responses: Vec<procheiro_core.Response> = [status_response(1u64)]
+        let result = run_case(["--json", "status", "--human"], responses, CaseOptions {})?
+        assert result.probed_code == procheiro_client.EXIT_OK
+        assert result.stdout.contains("entries: 2")
+        assert !result.stdout.contains("\"entries\":")
+    }
+}
+
 test "search human joins query words and redacts entry content" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         let response = procheiro_core.Response.ok(1u64, procheiro_core.ResultBody.Search(procheiro_core.SearchResults {
             entries: [sample_entry()],
             regex_error: .None,
         }))
-        let responses: Vec<procheiro_core.Response> = [response]
-        let result = run_case(["search", "needle", "word", "--limit", "10"], responses, CaseOptions {})?
+        let result = run_case(["search", "needle", "word", "--limit", "10"], [response], CaseOptions {})?
         assert result.probed_code == procheiro_client.EXIT_OK
         assert result.requests[0].command == procheiro_core.Command.Search { query: "needle word", limit: 10u64 }
         assert result.stdout.contains("id=7")
@@ -251,19 +332,36 @@ test "search json redacts previews, URLs, titles, and fingerprints" {
             entries: [sample_entry()],
             regex_error: .None,
         }))
-        let responses: Vec<procheiro_core.Response> = [response]
-        let result = run_case(["search", "--json", "--limit=5", "needle"], responses, CaseOptions {})?
+        let result = run_case(["search", "--json", "--limit=5", "needle"], [response], CaseOptions {})?
         assert result.probed_code == procheiro_client.EXIT_OK
         assert result.requests[0].command == procheiro_core.Command.Search { query: "needle", limit: 5u64 }
         let decoded = std.json.decode<procheiro_client.SearchView>(result.stdout.trim())?
         assert decoded.entries.len() == 1u64
         assert decoded.entries[0].id == 7u64
-        assert decoded.entries[0].app_id is .Some(value) && value == "foot"
+        let app = decoded.entries[0].app_id
+        match app {
+            .Some(value) => assert value == "foot",
+            .None => assert false,
+        }
         assert !result.stdout.contains("\"preview\":")
         assert !result.stdout.contains("\"title\":")
         assert !result.stdout.contains("\"url\":")
         assert_safe(result.stdout)
         assert_safe(result.stderr)
+    }
+}
+
+test "search -- passes a leading-dash query without echoing it" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let response = procheiro_core.Response.ok(1u64, procheiro_core.ResultBody.Search(procheiro_core.SearchResults {
+            entries: Vec.new<procheiro_core.Entry>(),
+            regex_error: .None,
+        }))
+        let result = run_case(["search", "--", "-secret-query"], [response], CaseOptions {})?
+        assert result.probed_code == procheiro_client.EXIT_OK
+        assert result.requests[0].command == procheiro_core.Command.Search { query: "-secret-query", limit: 50u64 }
+        assert !result.stdout.contains("-secret-query")
+        assert !result.stderr.contains("-secret-query")
     }
 }
 
@@ -273,8 +371,7 @@ test "search inline regex error is bounded and exits usage" {
             entries: Vec.new<procheiro_core.Entry>(),
             regex_error: .Some("unterminated group"),
         }))
-        let responses: Vec<procheiro_core.Response> = [response]
-        let result = run_case(["search", "bad"], responses, CaseOptions {})?
+        let result = run_case(["search", "bad"], [response], CaseOptions {})?
         assert result.probed_code == procheiro_client.EXIT_USAGE
         assert result.stdout.contains("no entries")
         assert result.stderr.contains("search error")
@@ -327,19 +424,18 @@ test "pin and unpin human and json redact entry content" {
         let pin_response = procheiro_core.Response.ok(1u64, procheiro_core.ResultBody.Pin(procheiro_core.EntryResult {
             entry: sample_entry(),
         }))
-        let human = run_case(["pin", "7"], [pin_response.clone()], CaseOptions {})?
+        let human = run_case(["pin", "7"], [pin_response], CaseOptions {})?
         assert human.probed_code == procheiro_client.EXIT_OK
         assert human.requests[0].command == procheiro_core.Command.Pin { id: 7u64, pinned: true }
         assert human.stdout.contains("pinned entry 7")
         assert_safe(human.stdout)
 
-        let mut_entry = sample_entry()
-        let mut_entry = procheiro_core.Entry {
+        let unpinned = procheiro_core.Entry {
             pinned: false,
-            ..mut_entry
+            ..sample_entry()
         }
         let unpin_response = procheiro_core.Response.ok(1u64, procheiro_core.ResultBody.Pin(procheiro_core.EntryResult {
-            entry: mut_entry,
+            entry: unpinned,
         }))
         let json = run_case(["pin", "--unpin", "7", "--json"], [unpin_response], CaseOptions {})?
         assert json.probed_code == procheiro_client.EXIT_OK
@@ -432,16 +528,11 @@ test "clear human and json report removed and remaining counts" {
 
 test "doctor human reports all passing checks from client and daemon" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
-        let checks: Vec<procheiro_core.DoctorCheck> = [
-            doctor_check("database", true, "database open"),
-            doctor_check("wayland_protocol", true, "ext-data-control-v1 available"),
+        let responses: Vec<procheiro_core.Response> = [
+            status_response(1u64),
+            doctor_response(2u64, good_doctor_checks()),
         ]
-        let responses: Vec<procheiro_core.Response> = [status_response(1u64), doctor_response(2u64, checks)]
-        let result = run_case(
-            ["doctor"],
-            responses,
-            CaseOptions { wayland_display: "wayland-1", create_wayland_socket: true },
-        )?
+        let result = run_case(["doctor"], responses, CaseOptions {})?
         assert result.probed_code == procheiro_client.EXIT_OK
         assert result.requests.len() == 2u64
         assert result.requests[0].id == 1u64
@@ -452,52 +543,68 @@ test "doctor human reports all passing checks from client and daemon" {
         assert result.stdout.contains("PASS daemon_version:")
         assert result.stdout.contains("PASS state_dir_permissions:")
         assert result.stdout.contains("PASS database: database open")
-        assert result.stdout.contains("PASS wayland_protocol: ext-data-control-v1 available")
+        assert result.stdout.contains("PASS wayland: ext-data-control-v1 available")
         assert result.stdout.contains("PASS build_info:")
         assert result.stdout.contains("doctor: all checks passed")
         assert result.stderr.is_empty()
     }
 }
 
-test "doctor json reports all passing checks" {
+test "doctor json reports all passing checks and preserves daemon check names" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         let checks: Vec<procheiro_core.DoctorCheck> = [
             doctor_check("database", true, "database open"),
-            doctor_check("wayland_protocol", true, "wlr-data-control-unstable-v1 v2"),
+            doctor_check("wayland", true, "wlr-data-control-unstable-v1 v2"),
         ]
         let responses: Vec<procheiro_core.Response> = [status_response(1u64), doctor_response(2u64, checks)]
-        let result = run_case(
-            ["doctor", "--json"],
-            responses,
-            CaseOptions { wayland_display: "wayland-1", create_wayland_socket: true },
-        )?
+        let result = run_case(["doctor", "--json"], responses, CaseOptions {})?
         assert result.probed_code == procheiro_client.EXIT_OK
         let report = std.json.decode<procheiro_core.DoctorReport>(result.stdout.trim())?
         assert report.checks.len() == 6u64
-        let required: Vec<str> = ["socket", "daemon_version", "state_dir_permissions", "database", "wayland_protocol", "build_info"]
-        for index in 0..required.len() {
-            assert report.checks[index].name == required[index]
-            assert report.checks[index].passed
+        assert check_named(report, "socket")?.passed
+        assert check_named(report, "daemon_version")?.passed
+        assert check_named(report, "state_dir_permissions")?.passed
+        assert check_named(report, "database")?.passed
+        assert check_named(report, "wayland")?.passed
+        assert check_named(report, "build_info")?.detail.contains("procheiro-client 0.1.0")
+        assert !has_check(report, "wayland_protocol")
+    }
+}
+
+test "doctor accepts canonical aliases and preserves them without duplicate synthesized checks" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let aliases: Vec<(str, str)> = [
+            ("db", "wayland"),
+            ("storage", "data_control"),
+            ("sqlite", "data-control"),
+        ]
+        for pair in aliases {
+            let (database_alias, wayland_alias) = pair
+            let checks: Vec<procheiro_core.DoctorCheck> = [
+                doctor_check(database_alias, true, "ok"),
+                doctor_check(wayland_alias, true, "ok"),
+            ]
+            let responses: Vec<procheiro_core.Response> = [status_response(1u64), doctor_response(2u64, checks)]
+            let result = run_case(["doctor", "--json"], responses, CaseOptions {})?
+            assert result.probed_code == procheiro_client.EXIT_OK
+            let report = std.json.decode<procheiro_core.DoctorReport>(result.stdout.trim())?
+            assert report.checks.len() == 6u64
+            assert check_named(report, database_alias)?.passed
+            assert check_named(report, wayland_alias)?.passed
+            assert !has_check(report, "database")
+            assert !has_check(report, "wayland_protocol")
         }
-        assert report.checks[5].detail.contains("procheiro-client 0.1.0")
     }
 }
 
 test "doctor human reports failed checks with clear reasons" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         let checks: Vec<procheiro_core.DoctorCheck> = [
-            doctor_check("database_open", false, "database is locked"),
+            doctor_check("database", false, "database is locked"),
+            doctor_check("wayland", false, "no data-control protocol"),
         ]
         let responses: Vec<procheiro_core.Response> = [status_response(1u64), doctor_response(2u64, checks)]
-        let result = run_case(
-            ["doctor"],
-            responses,
-            CaseOptions {
-                state_mode: 0o755u32,
-                wayland_display: "missing-wayland",
-                create_wayland_socket: false,
-            },
-        )?
+        let result = run_case(["doctor"], responses, CaseOptions { state_mode: 0o755u32 })?
         assert result.probed_code == procheiro_client.EXIT_DOCTOR_FAILED
         assert result.stdout.contains("PASS socket:")
         assert result.stdout.contains("PASS daemon_version:")
@@ -505,8 +612,7 @@ test "doctor human reports failed checks with clear reasons" {
         assert result.stdout.contains("0755")
         assert result.stdout.contains("expected 0700")
         assert result.stdout.contains("FAIL database: database is locked")
-        assert result.stdout.contains("FAIL wayland_protocol:")
-        assert result.stdout.contains("not available")
+        assert result.stdout.contains("FAIL wayland: no data-control protocol")
         assert result.stdout.contains("PASS build_info:")
         assert result.stdout.contains("doctor: 3 check(s) failed")
     }
@@ -522,52 +628,153 @@ test "doctor json reports failures and missing state directory when offline" {
         assert result.probed_code == procheiro_client.EXIT_DOCTOR_FAILED
         let report = std.json.decode<procheiro_core.DoctorReport>(result.stdout.trim())?
         assert report.checks.len() == 6u64
-        assert report.checks[0].name == "socket" && !report.checks[0].passed
-        assert report.checks[0].detail.contains("unreachable")
-        assert report.checks[1].name == "daemon_version" && !report.checks[1].passed
-        assert report.checks[2].name == "state_dir_permissions" && !report.checks[2].passed
-        assert report.checks[2].detail.contains("not accessible")
-        assert report.checks[3].name == "database" && !report.checks[3].passed
-        assert report.checks[4].name == "wayland_protocol" && !report.checks[4].passed
-        assert report.checks[4].detail.contains("WAYLAND_DISPLAY")
-        assert report.checks[5].name == "build_info" && report.checks[5].passed
+        let socket = check_named(report, "socket")?
+        assert !socket.passed
+        assert socket.detail.contains("unreachable")
+        let version = check_named(report, "daemon_version")?
+        assert !version.passed
+        let state = check_named(report, "state_dir_permissions")?
+        assert !state.passed
+        assert state.detail.contains("not accessible")
+        let database = check_named(report, "database")?
+        assert !database.passed
+        assert database.detail.contains("daemon unreachable")
+        let wayland = check_named(report, "wayland_protocol")?
+        assert !wayland.passed
+        assert wayland.detail.contains("daemon unreachable")
+        assert check_named(report, "build_info")?.passed
         assert result.stderr.is_empty()
     }
 }
 
-test "doctor reports a missing daemon database check clearly" {
+test "doctor requires daemon database and Wayland checks and preserves unrelated checks" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
-        let checks: Vec<procheiro_core.DoctorCheck> = [doctor_check("storage", true, "ok")]
+        let checks: Vec<procheiro_core.DoctorCheck> = [
+            doctor_check("queue", true, "idle"),
+            doctor_check("not_database_related", true, "ok"),
+        ]
         let responses: Vec<procheiro_core.Response> = [status_response(1u64), doctor_response(2u64, checks)]
-        let result = run_case(
-            ["doctor", "--json"],
-            responses,
-            CaseOptions { wayland_display: "wayland-1", create_wayland_socket: true },
-        )?
+        let result = run_case(["doctor", "--json"], responses, CaseOptions {})?
         assert result.probed_code == procheiro_client.EXIT_DOCTOR_FAILED
         let report = std.json.decode<procheiro_core.DoctorReport>(result.stdout.trim())?
-        assert report.checks.len() == 7u64
-        assert report.checks[3].name == "database" && !report.checks[3].passed
-        assert report.checks[3].detail.contains("did not report database status")
-        assert report.checks[4].name == "wayland_protocol" && report.checks[4].passed
-        assert report.checks[4].detail.contains("unverified by daemon")
-        assert report.checks[6].name == "storage"
+        assert report.checks.len() == 8u64
+        assert check_named(report, "queue")?.passed
+        assert check_named(report, "not_database_related")?.passed
+        let database = check_named(report, "database")?
+        assert !database.passed
+        assert database.detail.contains("did not report database status")
+        let wayland = check_named(report, "wayland_protocol")?
+        assert !wayland.passed
+        assert wayland.detail.contains("did not report Wayland protocol availability")
+        assert count_check(report, "database") == 1u64
+        assert count_check(report, "wayland_protocol") == 1u64
     }
 }
 
-test "usage errors exit 2 without echoing raw tokens" {
+test "doctor reports a daemon doctor failure as failed database and Wayland checks" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
-        let human = run_case(["totally-unknown-command-SECRET"], Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
+        let failed = procheiro_core.Response.err(2u64, procheiro_core.ErrorObject.new(
+            procheiro_core.ErrorCode.Internal,
+            "doctor unavailable",
+        ))
+        let responses: Vec<procheiro_core.Response> = [status_response(1u64), failed]
+        let result = run_case(["doctor", "--json"], responses, CaseOptions {})?
+        assert result.probed_code == procheiro_client.EXIT_DOCTOR_FAILED
+        let report = std.json.decode<procheiro_core.DoctorReport>(result.stdout.trim())?
+        let database = check_named(report, "database")?
+        assert !database.passed
+        assert database.detail.contains("doctor unavailable")
+        let wayland = check_named(report, "wayland_protocol")?
+        assert !wayland.passed
+        assert wayland.detail.contains("doctor unavailable")
+    }
+}
+
+test "doctor reports protocol and app version mismatches clearly" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let protocol_mismatch = status_with(1u64, "0.1.0", 2u32)
+        let responses: Vec<procheiro_core.Response> = [
+            protocol_mismatch,
+            doctor_response(2u64, good_doctor_checks()),
+        ]
+        let protocol_result = run_case(["doctor"], responses, CaseOptions {})?
+        assert protocol_result.probed_code == procheiro_client.EXIT_DOCTOR_FAILED
+        assert protocol_result.stdout.contains("FAIL daemon_version:")
+        assert protocol_result.stdout.contains("protocol 2")
+        assert protocol_result.stdout.contains("expected 1")
+
+        let app_mismatch = status_with(1u64, "9.9.9", procheiro_core.PROTOCOL_VERSION)
+        let responses2: Vec<procheiro_core.Response> = [
+            app_mismatch,
+            doctor_response(2u64, good_doctor_checks()),
+        ]
+        let app_result = run_case(["doctor"], responses2, CaseOptions {})?
+        assert app_result.probed_code == procheiro_client.EXIT_DOCTOR_FAILED
+        assert app_result.stdout.contains("FAIL daemon_version:")
+        assert app_result.stdout.contains("9.9.9")
+        assert app_result.stdout.contains("0.1.0")
+    }
+}
+
+test "doctor fails on missing or unparseable daemon versions" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let missing = status_with(1u64, "", procheiro_core.PROTOCOL_VERSION)
+        let responses: Vec<procheiro_core.Response> = [
+            missing,
+            doctor_response(2u64, good_doctor_checks()),
+        ]
+        let missing_result = run_case(["doctor", "--json"], responses, CaseOptions {})?
+        assert missing_result.probed_code == procheiro_client.EXIT_DOCTOR_FAILED
+        let report = std.json.decode<procheiro_core.DoctorReport>(missing_result.stdout.trim())?
+        let version = check_named(report, "daemon_version")?
+        assert !version.passed
+        assert version.detail.contains("did not report a version")
+
+        let unparseable = status_with(1u64, "not-a-version", procheiro_core.PROTOCOL_VERSION)
+        let responses2: Vec<procheiro_core.Response> = [
+            unparseable,
+            doctor_response(2u64, good_doctor_checks()),
+        ]
+        let bad_result = run_case(["doctor", "--json"], responses2, CaseOptions {})?
+        assert bad_result.probed_code == procheiro_client.EXIT_DOCTOR_FAILED
+        let report2 = std.json.decode<procheiro_core.DoctorReport>(bad_result.stdout.trim())?
+        let version2 = check_named(report2, "daemon_version")?
+        assert !version2.passed
+        assert version2.detail.contains("unparseable version")
+    }
+}
+
+test "usage errors exit 2 without echoing search queries" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let human = run_case(
+            ["search", "--limit", "bad", SECRET_QUERY],
+            Vec.new<procheiro_core.Response>(),
+            CaseOptions { serve: false },
+        )?
         assert human.probed_code == procheiro_client.EXIT_USAGE
         assert human.stdout.is_empty()
-        assert human.stderr.contains("unknown command")
-        assert !human.stderr.contains("totally-unknown-command-SECRET")
+        assert human.stderr.contains("error:")
+        assert !human.stderr.contains(SECRET_QUERY)
 
-        let json = run_case(["--json", "search"], Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
+        let json = run_case(
+            ["--json", "copy"],
+            Vec.new<procheiro_core.Response>(),
+            CaseOptions { serve: false },
+        )?
         assert json.probed_code == procheiro_client.EXIT_USAGE
         let body = std.json.decode<procheiro_client.ErrorBody>(json.stderr.trim())?
         assert body.code == "usage"
-        assert body.message == "search requires a query"
+        assert body.message.contains("missing required")
+
+        let missing_query = run_case(
+            ["--json", "search"],
+            Vec.new<procheiro_core.Response>(),
+            CaseOptions { serve: false },
+        )?
+        assert missing_query.probed_code == procheiro_client.EXIT_USAGE
+        let missing_body = std.json.decode<procheiro_client.ErrorBody>(missing_query.stderr.trim())?
+        assert missing_body.code == "usage"
+        assert missing_body.message == "search requires a query"
     }
 }
 
@@ -588,14 +795,22 @@ test "invalid limit error never echoes the query or value" {
 
 test "missing daemon exits 3 cleanly and never echoes the query" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
-        let human = run_case(["search", SECRET_QUERY], Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
+        let human = run_case(
+            ["search", SECRET_QUERY],
+            Vec.new<procheiro_core.Response>(),
+            CaseOptions { serve: false },
+        )?
         assert human.probed_code == procheiro_client.EXIT_DAEMON_UNAVAILABLE
         assert human.stdout.is_empty()
         assert human.stderr.contains("daemon socket unreachable")
         assert !human.stderr.contains(SECRET_QUERY)
         assert human.stderr.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES + 64u64
 
-        let json = run_case(["--json", "status"], Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
+        let json = run_case(
+            ["--json", "status"],
+            Vec.new<procheiro_core.Response>(),
+            CaseOptions { serve: false },
+        )?
         assert json.probed_code == procheiro_client.EXIT_DAEMON_UNAVAILABLE
         let body = std.json.decode<procheiro_client.ErrorBody>(json.stderr.trim())?
         assert body.code == "daemon_unavailable"
@@ -609,10 +824,10 @@ test "daemon error responses exit 4 with bounded messages and no query echo" {
             procheiro_core.ErrorCode.NotFound,
             "entry 99 not found",
         ))
-        let human = run_case(["copy", "99", "ignored"], Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
-        assert human.probed_code == procheiro_client.EXIT_USAGE
+        let usage = run_case(["copy", "99", "ignored"], Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
+        assert usage.probed_code == procheiro_client.EXIT_USAGE
 
-        let human = run_case(["copy", "99"], [response.clone()], CaseOptions {})?
+        let human = run_case(["copy", "99"], [response], CaseOptions {})?
         assert human.probed_code == procheiro_client.EXIT_DAEMON_ERROR
         assert human.stdout.is_empty()
         assert human.stderr.contains("not_found")
@@ -655,30 +870,77 @@ test "unexpected result shape exits 3 as a protocol failure" {
     }
 }
 
-test "doctor reports a daemon protocol version mismatch clearly" {
+test "transport error variants map to stable CLI codes and bounded messages" {
+    let (closed_code, closed_message) = procheiro_client.describe_transport_error(procheiro_core.TransportError.Closed)
+    assert closed_code == "transport"
+    assert closed_message == "daemon closed the connection"
+
+    let (io_code, io_message) = procheiro_client.describe_transport_error(procheiro_core.TransportError.Io {
+        message: "write failed",
+    })
+    assert io_code == "transport"
+    assert io_message.contains("write failed")
+
+    let (frame_code, frame_message) = procheiro_client.describe_transport_error(procheiro_core.TransportError.Frame {
+        error: procheiro_core.FrameError.MalformedJson,
+    })
+    assert frame_code == "protocol"
+    assert frame_message.contains("malformed JSON frame")
+
+    let (protocol_code, protocol_message) = procheiro_client.describe_transport_error(procheiro_core.TransportError.Protocol {
+        message: "peer mismatch",
+    })
+    assert protocol_code == "protocol"
+    assert protocol_message.contains("peer mismatch")
+    assert protocol_message.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES + 64u64
+}
+
+test "closed daemon connection exits 3 as a transport failure" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
-        let wrong_status = procheiro_core.Response.ok(1u64, procheiro_core.ResultBody.Status(procheiro_core.StatusInfo {
-            paused: false,
-            entries: 0u64,
-            pinned: 0u64,
-            bytes: 0u64,
-            protocol_version: 2u32,
-            daemon_version: "9.9.9",
-        }))
-        let checks: Vec<procheiro_core.DoctorCheck> = [
-            doctor_check("database", true, "database open"),
-            doctor_check("wayland_protocol", true, "ext-data-control-v1 available"),
-        ]
-        let responses: Vec<procheiro_core.Response> = [wrong_status, doctor_response(2u64, checks)]
-        let result = run_case(
-            ["doctor"],
-            responses,
-            CaseOptions { wayland_display: "wayland-1", create_wayland_socket: true },
-        )?
-        assert result.probed_code == procheiro_client.EXIT_DOCTOR_FAILED
-        assert result.stdout.contains("FAIL daemon_version:")
-        assert result.stdout.contains("protocol 2")
-        assert result.stdout.contains("expected 1")
+        let replies: Vec<Reply> = [Reply.Close]
+        let result = run_case_replies(["status", "--json"], replies, CaseOptions {})?
+        assert result.probed_code == procheiro_client.EXIT_DAEMON_UNAVAILABLE
+        assert result.requests[0].command == procheiro_core.Command.Status
+        let body = std.json.decode<procheiro_client.ErrorBody>(result.stderr.trim())?
+        assert body.code == "transport"
+        assert body.message.contains("closed the connection")
+    }
+}
+
+test "malformed daemon frame exits 3 as a protocol failure" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let replies: Vec<Reply> = [Reply.Raw("not json\n")]
+        let result = run_case_replies(["status", "--json"], replies, CaseOptions {})?
+        assert result.probed_code == procheiro_client.EXIT_DAEMON_UNAVAILABLE
+        let body = std.json.decode<procheiro_client.ErrorBody>(result.stderr.trim())?
+        assert body.code == "protocol"
+        assert body.message.contains("malformed JSON frame")
+    }
+}
+
+test "mismatched daemon response id exits 3 as a protocol failure" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let replies: Vec<Reply> = [Reply.Frame(status_response(99u64))]
+        let result = run_case_replies(["status", "--json"], replies, CaseOptions {})?
+        assert result.probed_code == procheiro_client.EXIT_DAEMON_UNAVAILABLE
+        let body = std.json.decode<procheiro_client.ErrorBody>(result.stderr.trim())?
+        assert body.code == "protocol"
+        assert body.message.contains("id does not match")
+    }
+}
+
+test "broken stdout pipe is normal while other output errors are internal" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.Env.Empty, std.sys.Stdio.BrokenPipe } {
+            let broken = procheiro_client.run_args(["doctor"])
+            assert broken == procheiro_client.EXIT_DOCTOR_FAILED
+            let version = procheiro_client.run_args(["--version"])
+            assert version == procheiro_client.EXIT_OK
+        }
+        provide { std.sys.Env.Empty, std.sys.Stdio.Full } {
+            let full = procheiro_client.run_args(["doctor"])
+            assert full == procheiro_client.EXIT_INTERNAL
+        }
     }
 }
 
@@ -687,13 +949,14 @@ test "help and version exit 0 without touching the daemon" {
         let help = run_case(["--help"], Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
         assert help.probed_code == procheiro_client.EXIT_OK
         assert help.stdout.contains("Usage: procheiro-client")
-        assert help.stdout.contains("search <QUERY>")
+        assert help.stdout.contains("search")
         assert help.stdout.contains("Exit codes:")
+        assert help.stdout.contains("Output never includes clipboard payloads")
         assert help.stderr.is_empty()
 
         let sub = run_case(["copy", "--help"], Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
         assert sub.probed_code == procheiro_client.EXIT_OK
-        assert sub.stdout.contains("copy <ID>")
+        assert sub.stdout.contains("Usage: procheiro-client copy <ID>")
 
         let version = run_case(["--version"], Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
         assert version.probed_code == procheiro_client.EXIT_OK

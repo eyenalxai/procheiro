@@ -1,454 +1,90 @@
-/// Command-line parsing, help text, and stable exit codes for the Procheiro client.
+/// Derived command-line schema, version, output modes, and stable exit codes.
 namespace procheiro_client
 
-/// Client build version reported by `--version` and doctor.
+/// Client and daemon package version.
 pub const CLIENT_VERSION: str = "0.1.0"
-/// Command succeeded.
+/// Expected daemon app version for compatibility.
+pub const EXPECTED_DAEMON_VERSION: str = CLIENT_VERSION
 pub const EXIT_OK: u8 = 0u8
-/// Unexpected local I/O or internal failure.
 pub const EXIT_INTERNAL: u8 = 1u8
-/// Bad command line, bad query syntax, or rejected search expression.
 pub const EXIT_USAGE: u8 = 2u8
-/// Daemon missing, unreachable, or speaking a bad protocol.
 pub const EXIT_DAEMON_UNAVAILABLE: u8 = 3u8
-/// Daemon answered with a protocol error object.
 pub const EXIT_DAEMON_ERROR: u8 = 4u8
-/// Doctor completed but at least one check failed.
 pub const EXIT_DOCTOR_FAILED: u8 = 5u8
-/// Search result limit when `--limit` is omitted.
+/// Default and maximum search result limits (`--limit`).
 pub const DEFAULT_SEARCH_LIMIT: u64 = 50u64
-/// Largest accepted `--limit` value.
 pub const MAX_SEARCH_LIMIT: u64 = 1000u64
-/// Program name used in usage text.
+/// Program name used in usage and version text.
 pub const PROGRAM_NAME: str = "procheiro-client"
 
-/// Requested client action.
-@derive(std.Eq, std.Show)
-pub enum Action {
+/// Output format selected by `--json` or `--human`.
+@derive(cli.Command, Copy, std.Eq, std.Show)
+pub enum OutputMode {
+    @cli.Command(flag: true, long: "human", help: "Emit human-readable output (default)")
+    Human,
+    @cli.Command(flag: true, long: "json", help: "Emit JSON output")
+    Json,
+}
+
+@derive(cli.Command, Copy)
+pub struct GlobalOptions {
+    pub output: OutputMode = .Human,
+}
+
+/// One parsed client subcommand.
+@derive(cli.Command)
+pub enum Subcommand {
+    @cli.Command(help: "Show daemon status")
     Status,
-    Search { query: str, limit: u64 },
-    List { limit: u64 },
-    Copy { id: u64 },
-    Pin { id: u64, pinned: bool },
-    Delete { id: u64 },
+    @cli.Command(help: "Search history with a fuzzy query")
+    Search {
+        @cli.Command(positional: true, value_name: "QUERY", allow_hyphen_values: true, help: "Search query words")
+        query: Vec<str>,
+        @cli.Command(long: "limit", value_name: "N", help: "Maximum results (1..=1000)")
+        limit: u64 = DEFAULT_SEARCH_LIMIT,
+    },
+    @cli.Command(help: "List recent entries (empty search)")
+    List {
+        @cli.Command(long: "limit", value_name: "N", help: "Maximum results (1..=1000)")
+        limit: u64 = DEFAULT_SEARCH_LIMIT,
+    },
+    @cli.Command(help: "Restore an entry to the clipboard")
+    Copy {
+        @cli.Command(positional: true, value_name: "ID", help: "Entry id")
+        id: u64,
+    },
+    @cli.Command(help: "Pin an entry, or unpin it with --unpin")
+    Pin {
+        @cli.Command(positional: true, value_name: "ID", help: "Entry id")
+        id: u64,
+        @cli.Command(long: "unpin", help: "Unpin instead of pin")
+        unpin: bool,
+    },
+    @cli.Command(help: "Delete an entry")
+    Delete {
+        @cli.Command(positional: true, value_name: "ID", help: "Entry id")
+        id: u64,
+    },
+    @cli.Command(help: "Pause capture")
     Pause,
+    @cli.Command(help: "Resume capture")
     Resume,
+    @cli.Command(help: "Clear history, blobs, thumbnails, caches, and owned selection")
     Clear,
+    @cli.Command(help: "Run diagnostics and report every check")
     Doctor,
 }
 
-/// Parsed top-level invocation.
-@derive(std.Eq, std.Show)
-pub enum Invocation {
-    Run { json: bool, action: Action },
-    Help { topic: str },
-    Version,
+/// Clipboard history CLI for Procheiro.
+@derive(cli.Command)
+pub struct Cli {
+    pub options: GlobalOptions,
+    pub command: Subcommand,
 }
 
-/// A refused command line. Messages never include raw argv tokens or query text.
-@derive(std.Eq, std.Show)
-pub struct ParseError {
-    pub message: str,
-    pub json: bool,
-}
-
-priv fn usage_error(message: str, json: bool) -> ParseError {
-    ParseError { message: message.clone(), json }
-}
-
-priv fn parse_u64_strict(text: str) -> Option<u64> {
-    if text.is_empty() {
-        return .None
-    }
-    let value: u64 = 0u64
-    for i in 0..text.len() {
-        let c: u8 = text.byte(i)
-        if c < '0' || c > '9' {
-            return .None
-        }
-        let digit: u64 = (c - '0').to_u64()
-        if value > (std.u64.MAX - digit) / 10u64 {
-            return .None
-        }
-        value = value * 10u64 + digit
-    }
-    .Some(value)
-}
-
-priv fn is_known_command(name: str) -> bool {
-    name == "status"
-        || name == "search"
-        || name == "list"
-        || name == "copy"
-        || name == "pin"
-        || name == "delete"
-        || name == "pause"
-        || name == "resume"
-        || name == "clear"
-        || name == "doctor"
-        || name == "help"
-        || name == "version"
-}
-
-priv fn parse_limit(text: str, json: bool) -> u64 fails { ParseError } {
-    let value: Option<u64> = parse_u64_strict(text)
-    let parsed: u64 = match value {
-        .Some(v) => v,
-        .None => fail usage_error("invalid limit: expected an integer from 1 to 1000", json),
-    }
-    if parsed < 1u64 || parsed > MAX_SEARCH_LIMIT {
-        fail usage_error("invalid limit: expected an integer from 1 to 1000", json)
-    }
-    parsed
-}
-
-priv fn parse_no_arg(
-    cmd: str,
-    move action: Action,
-    args: [str],
-    start: u64,
-    json_in: bool,
-) -> Invocation fails { ParseError } {
-    let json: bool = json_in
-    let i: u64 = start
-    let end_opts: bool = false
-    while i < args.len() {
-        let token: str = args[i]
-        if !end_opts {
-            if token == "--" {
-                end_opts = true
-                i += 1u64
-                continue
-            }
-            if token == "--json" {
-                json = true
-                i += 1u64
-                continue
-            }
-            if token == "-h" || token == "--help" {
-                return Invocation.Help { topic: cmd.clone() }
-            }
-            if token == "-V" || token == "--version" {
-                return Invocation.Version
-            }
-        }
-        fail usage_error("${cmd} takes no arguments", json)
-    }
-    Invocation.Run { json, action }
-}
-
-priv fn parse_id_command(
-    cmd: str,
-    args: [str],
-    start: u64,
-    json_in: bool,
-    allow_unpin: bool,
-) -> Invocation fails { ParseError } {
-    let json: bool = json_in
-    let i: u64 = start
-    let end_opts: bool = false
-    let id: Option<u64> = .None
-    let pinned: bool = true
-    while i < args.len() {
-        let token: str = args[i]
-        if !end_opts {
-            if token == "--" {
-                end_opts = true
-                i += 1u64
-                continue
-            }
-            if token == "--json" {
-                json = true
-                i += 1u64
-                continue
-            }
-            if token == "-h" || token == "--help" {
-                return Invocation.Help { topic: cmd.clone() }
-            }
-            if token == "-V" || token == "--version" {
-                return Invocation.Version
-            }
-            if allow_unpin && token == "--unpin" {
-                pinned = false
-                i += 1u64
-                continue
-            }
-            if token.len() > 1u64 && token.byte(0u64) == '-' {
-                fail usage_error("unexpected option; run 'procheiro-client --help' for usage", json)
-            }
-        }
-        if id is .Some(_) {
-            fail usage_error("${cmd} takes one entry id", json)
-        }
-        let value: Option<u64> = parse_u64_strict(token)
-        match value {
-            .Some(parsed) => id = .Some(parsed),
-            .None => fail usage_error("invalid entry id: expected an unsigned integer", json),
-        }
-        i += 1u64
-    }
-    let entry_id: u64 = match id {
-        .Some(value) => value,
-        .None => fail usage_error("${cmd} requires an entry id", json),
-    }
-    let action: Action = if cmd == "copy" {
-        Action.Copy { id: entry_id }
-    } else if cmd == "pin" {
-        Action.Pin { id: entry_id, pinned }
-    } else {
-        Action.Delete { id: entry_id }
-    }
-    Invocation.Run { json, action }
-}
-
-priv fn parse_search(args: [str], start: u64, json_in: bool) -> Invocation fails { ParseError } {
-    let json: bool = json_in
-    let i: u64 = start
-    let end_opts: bool = false
-    let limit: u64 = DEFAULT_SEARCH_LIMIT
-    let parts: Vec<str> = Vec.new<str>()
-    while i < args.len() {
-        let token: str = args[i]
-        if !end_opts {
-            if token == "--" {
-                end_opts = true
-                i += 1u64
-                continue
-            }
-            if token == "--json" {
-                json = true
-                i += 1u64
-                continue
-            }
-            if token == "-h" || token == "--help" {
-                return Invocation.Help { topic: "search" }
-            }
-            if token == "-V" || token == "--version" {
-                return Invocation.Version
-            }
-            if token == "--limit" {
-                if i + 1u64 >= args.len() {
-                    fail usage_error("limit requires a value", json)
-                }
-                limit = parse_limit(args[i + 1u64], json)?
-                i += 2u64
-                continue
-            }
-            if token.starts_with("--limit=") {
-                let raw: str = token[8u64..token.len()]
-                limit = parse_limit(raw, json)?
-                i += 1u64
-                continue
-            }
-            if token.len() > 1u64 && token.byte(0u64) == '-' {
-                fail usage_error("unexpected option; run 'procheiro-client --help' for usage", json)
-            }
-        }
-        parts.push(token.clone())
-        i += 1u64
-    }
-    if parts.is_empty() {
-        fail usage_error("search requires a query", json)
-    }
-    let query: str = std.text.join(parts, " ")
-    Invocation.Run { json, action: Action.Search { query, limit } }
-}
-
-priv fn parse_list(args: [str], start: u64, json_in: bool) -> Invocation fails { ParseError } {
-    let json: bool = json_in
-    let i: u64 = start
-    let end_opts: bool = false
-    let limit: u64 = DEFAULT_SEARCH_LIMIT
-    while i < args.len() {
-        let token: str = args[i]
-        if !end_opts {
-            if token == "--" {
-                end_opts = true
-                i += 1u64
-                continue
-            }
-            if token == "--json" {
-                json = true
-                i += 1u64
-                continue
-            }
-            if token == "-h" || token == "--help" {
-                return Invocation.Help { topic: "list" }
-            }
-            if token == "-V" || token == "--version" {
-                return Invocation.Version
-            }
-            if token == "--limit" {
-                if i + 1u64 >= args.len() {
-                    fail usage_error("limit requires a value", json)
-                }
-                limit = parse_limit(args[i + 1u64], json)?
-                i += 2u64
-                continue
-            }
-            if token.starts_with("--limit=") {
-                let raw: str = token[8u64..token.len()]
-                limit = parse_limit(raw, json)?
-                i += 1u64
-                continue
-            }
-            if token.len() > 1u64 && token.byte(0u64) == '-' {
-                fail usage_error("unexpected option; run 'procheiro-client --help' for usage", json)
-            }
-        }
-        fail usage_error("list takes no arguments", json)
-    }
-    Invocation.Run { json, action: Action.List { limit } }
-}
-
-/// Parses client arguments (without argv0). Never includes raw tokens in error messages.
-pub fn parse_args(args: [str]) -> Invocation fails { ParseError } {
-    let json: bool = false
-    for index in 0..args.len() {
-        let probe: str = args[index]
-        if probe == "--" {
-            break
-        }
-        if probe == "--json" {
-            json = true
-        }
-    }
-    let i: u64 = 0u64
-    while i < args.len() {
-        let token: str = args[i]
-        if token == "--json" {
-            json = true
-            i += 1u64
-            continue
-        }
-        if token == "-h" || token == "--help" {
-            return Invocation.Help { topic: "" }
-        }
-        if token == "-V" || token == "--version" {
-            return Invocation.Version
-        }
-        if token.len() > 1u64 && token.byte(0u64) == '-' {
-            fail usage_error("unexpected option; run 'procheiro-client --help' for usage", json)
-        }
-        break
-    }
-    if i >= args.len() {
-        fail usage_error("missing command; run 'procheiro-client --help' for usage", json)
-    }
-    let cmd: str = args[i]
-    let start: u64 = i + 1u64
-    if cmd == "help" {
-        let rest: u64 = args.len() - start
-        if rest == 0u64 {
-            return Invocation.Help { topic: "" }
-        }
-        if rest > 1u64 {
-            fail usage_error("help takes at most one topic", json)
-        }
-        let topic: str = args[start]
-        if !is_known_command(topic) {
-            fail usage_error("unknown help topic; run 'procheiro-client --help' for usage", json)
-        }
-        return Invocation.Help { topic: topic.clone() }
-    }
-    if cmd == "version" {
-        let rest: u64 = args.len() - start
-        if rest > 0u64 {
-            fail usage_error("version takes no arguments", json)
-        }
-        return Invocation.Version
-    }
-    if cmd == "status" {
-        return parse_no_arg("status", Action.Status, args, start, json)?
-    }
-    if cmd == "pause" {
-        return parse_no_arg("pause", Action.Pause, args, start, json)?
-    }
-    if cmd == "resume" {
-        return parse_no_arg("resume", Action.Resume, args, start, json)?
-    }
-    if cmd == "clear" {
-        return parse_no_arg("clear", Action.Clear, args, start, json)?
-    }
-    if cmd == "doctor" {
-        return parse_no_arg("doctor", Action.Doctor, args, start, json)?
-    }
-    if cmd == "search" {
-        return parse_search(args, start, json)?
-    }
-    if cmd == "list" {
-        return parse_list(args, start, json)?
-    }
-    if cmd == "copy" {
-        return parse_id_command("copy", args, start, json, false)?
-    }
-    if cmd == "pin" {
-        return parse_id_command("pin", args, start, json, true)?
-    }
-    if cmd == "delete" {
-        return parse_id_command("delete", args, start, json, false)?
-    }
-    fail usage_error("unknown command; run 'procheiro-client --help' for usage", json)
-}
-
-/// One-line version text.
-pub fn version_text() -> str {
-    "${PROGRAM_NAME} ${CLIENT_VERSION}\n"
-}
-
-/// Help for the root command or one subcommand.
-pub fn help_text(topic: str) -> str {
-    if topic == "status" {
-        return "Show daemon status.\n\nUsage: procheiro-client [--json] status\n"
-    }
-    if topic == "search" {
-        return "Search history with a fuzzy query.\n\nUsage: procheiro-client [--json] search [--limit N] <QUERY...>\n\nOptions:\n  --limit N  Maximum results (default 50, max 1000)\n  --json     Emit JSON output\n"
-    }
-    if topic == "list" {
-        return "List recent entries (empty search).\n\nUsage: procheiro-client [--json] list [--limit N]\n\nOptions:\n  --limit N  Maximum results (default 50, max 1000)\n  --json     Emit JSON output\n"
-    }
-    if topic == "copy" {
-        return "Restore an entry to the clipboard.\n\nUsage: procheiro-client [--json] copy <ID>\n"
-    }
-    if topic == "pin" {
-        return "Pin an entry, or unpin it with --unpin.\n\nUsage: procheiro-client [--json] pin [--unpin] <ID>\n"
-    }
-    if topic == "delete" {
-        return "Delete an entry.\n\nUsage: procheiro-client [--json] delete <ID>\n"
-    }
-    if topic == "pause" {
-        return "Pause clipboard capture.\n\nUsage: procheiro-client [--json] pause\n"
-    }
-    if topic == "resume" {
-        return "Resume clipboard capture.\n\nUsage: procheiro-client [--json] resume\n"
-    }
-    if topic == "clear" {
-        return "Clear entries, blobs, thumbnails, caches, and any live owned selection.\n\nUsage: procheiro-client [--json] clear\n"
-    }
-    if topic == "doctor" {
-        return "Run diagnostics and print every check with pass/fail and a reason.\n\nUsage: procheiro-client [--json] doctor\n\nExit code is 5 when any check fails.\n"
-    }
+/// Footer shown on root help: exit codes and privacy/erasure contract.
+pub fn after_help() -> str {
     let out: str = ""
-    out.push("${PROGRAM_NAME} ${CLIENT_VERSION}\n")
-    out.push("Clipboard history CLI for Procheiro.\n\n")
-    out.push("Usage: procheiro-client [--json] <COMMAND>\n\n")
-    out.push("Commands:\n")
-    out.push("  status          Show daemon status\n")
-    out.push("  search <QUERY>  Search history (--limit N, default 50)\n")
-    out.push("  list            List recent entries (--limit N)\n")
-    out.push("  copy <ID>       Restore an entry to the clipboard\n")
-    out.push("  pin <ID>        Pin an entry (--unpin to unpin)\n")
-    out.push("  delete <ID>     Delete an entry\n")
-    out.push("  pause           Pause capture\n")
-    out.push("  resume          Resume capture\n")
-    out.push("  clear           Clear history, blobs, thumbnails, caches, and owned selection\n")
-    out.push("  doctor          Run diagnostics and report every check\n")
-    out.push("  help [COMMAND]  Print help\n")
-    out.push("  version         Print version\n\n")
-    out.push("Options:\n")
-    out.push("  --json      Emit JSON output (errors as JSON on stderr)\n")
-    out.push("  -h, --help  Print help\n")
-    out.push("  -V, --version  Print version\n\n")
     out.push("Exit codes:\n")
     out.push("  0 success\n")
     out.push("  1 internal error\n")
@@ -457,6 +93,39 @@ pub fn help_text(topic: str) -> str {
     out.push("  4 daemon request rejected\n")
     out.push("  5 doctor reported failed checks\n\n")
     out.push("Output never includes clipboard payloads, previews, credentials, or window titles.\n")
-    out.push("Deletion and clear are logical removal, not guaranteed physical erasure.\n")
+    out.push("Deletion and clear are logical removal, not guaranteed physical erasure.")
     out
+}
+
+/// Scans `--json`/`--human` before parsing so usage errors honor the requested mode.
+pub fn requested_output(args: [str]) -> OutputMode {
+    let mode: OutputMode = .Human
+    let end_opts = false
+    for token in args {
+        if end_opts {
+            continue
+        }
+        if token == "--" {
+            end_opts = true
+            continue
+        }
+        if token == "--json" {
+            mode = .Json
+        } else if token == "--human" {
+            mode = .Human
+        }
+    }
+    mode
+}
+
+pub fn parse_args(args: [str]) -> Cli fails { cli.Usage } {
+    let base: cli.Spec = cli.with_after_help(
+        cli.with_version(cli.describe<Cli>(PROGRAM_NAME), "${PROGRAM_NAME} ${CLIENT_VERSION}"),
+        after_help(),
+    )
+    let spec: cli.Spec = match requested_output(args) {
+        OutputMode.Human => cli.with_error_style(move base, cli.ErrorStyle.Clap),
+        OutputMode.Json => cli.with_error_style(move base, cli.ErrorStyle.Compact { prefix: "" }),
+    }
+    cli.parse_spec<Cli>(move spec, args)?
 }
