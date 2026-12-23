@@ -62,10 +62,19 @@ cycles smart/sensitive/insensitive case mode.
 
 The installed Blood 0.0.19 cannot compile the external fetched `ui` package C sources
 because of `-fno-gnu-inline-asm` / header path confinement. The committed
-`verify.sh` therefore assembles a temporary workspace from the repo's
+`build.sh` therefore assembles a temporary workspace from the repo's
 `procheiro-core`/`procheiro-picker` plus a local Blood checkout's `pkg/ui` and
 dependencies (including `pkg/toml`), compiles with the `BLOOD_CC` wrapper
-(`$HOME/.local/bin/wgpu-cc`), and runs check, tests, lint, build, and the live smoke:
+(`$HOME/.local/bin/wgpu-cc`), and writes the requested output binary:
+
+```sh
+BLOOD_SRC=/home/ulezot/Projects/other/blood \
+BLOOD_CC="$HOME/.local/bin/wgpu-cc" \
+./procheiro-picker/build.sh -o bin/procheiro-picker
+```
+
+`verify.sh` uses `build.sh --verify` to also run check, tests, and lint before
+running the live smoke:
 
 ```sh
 BLOOD_SRC=/home/ulezot/Projects/other/blood \
@@ -73,11 +82,10 @@ BLOOD_CC="$HOME/.local/bin/wgpu-cc" \
 ./procheiro-picker/verify.sh
 ```
 
-`BLOOD_SRC` defaults to `/home/ulezot/Projects/other/blood`; both environment
-variables can be overridden. The script cleans its temporary workspace on exit.
 Root workspace commands (`blood check`, `blood test`, `blood lint`, and the
 core/daemon/client builds) cover only the non-picker members because of this
-compiler limitation.
+compiler limitation. See the repository root `README.md` for full build,
+packaging, systemd unit, acceptance, and operating documentation.
 
 `live_smoke.sh` can also be run directly. It uses the same `BLOOD_SRC` default (or
 `PICKER_BIN` for a prebuilt binary), a fake daemon over a temporary Unix socket,

@@ -13,9 +13,7 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-REPO_ROOT=$(CDPATH= cd -- "$ROOT/.." && pwd)
 BLOOD_SRC="${BLOOD_SRC:-/home/ulezot/Projects/other/blood}"
-BLOOD_PKG_ROOT="$BLOOD_SRC/pkg"
 BLOOD_CC="${BLOOD_CC:-$HOME/.local/bin/wgpu-cc}"
 
 command -v hyprctl >/dev/null 2>&1 || { echo "skip: hyprctl unavailable" >&2; exit 2; }
@@ -45,39 +43,9 @@ if [ -n "${PICKER_BIN:-}" ]; then
     [ -x "$PICKER_BIN" ] || { echo "PICKER_BIN is not executable: $PICKER_BIN" >&2; exit 2; }
     PICKER="$PICKER_BIN"
 else
-    [ -x "$BLOOD_CC" ] || { echo "skip: missing BLOOD_CC $BLOOD_CC" >&2; exit 2; }
-    [ -d "$BLOOD_PKG_ROOT/ui" ] || { echo "skip: BLOOD_SRC=$BLOOD_SRC has no pkg/ui" >&2; exit 2; }
-    [ -d "$BLOOD_PKG_ROOT/toml" ] || { echo "skip: BLOOD_SRC=$BLOOD_SRC has no pkg/toml" >&2; exit 2; }
-    WS="$WORK/ws"
-    mkdir -p "$WS/pkg"
-    cp -a "$BLOOD_PKG_ROOT/abi" "$BLOOD_PKG_ROOT/ui" "$BLOOD_PKG_ROOT/toml" "$WS/pkg/"
-    [ -d "$BLOOD_PKG_ROOT/verify" ] && cp -a "$BLOOD_PKG_ROOT/verify" "$WS/pkg/"
-    tar -C "$REPO_ROOT" --exclude='.blood' -cf - procheiro-core procheiro-picker package.lock | tar -C "$WS" -xf -
-    cat > "$WS/procheiro-picker/package.blood" <<'PKG'
-Package {
-    name: "procheiro-picker"
-    version: "0.1.0"
-    src: "."
-    entry: "procheiro_picker.main"
-    deps: [
-        Dep { name: "procheiro-core", source: .Path { path: "../procheiro-core" }, caps: [.Clock, .Fs, .Stdio], allow_ffi: true }
-        Dep { name: "ui", allow_ffi: true }
-        Dep { name: "image", source: .Blood }
-        Dep { name: "toml" }
-        Dep { name: "ui.tokens" }
-    ]
-}
-PKG
-    cat > "$WS/workspace.blood" <<'WSF'
-Workspace {
-    members: ["procheiro-core", "procheiro-picker", "pkg/abi", "pkg/ui", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/tokens", "pkg/toml", "pkg/verify"]
-    grants: [
-        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
-    ]
-}
-WSF
-    (cd "$WS" && BLOOD_CC="$BLOOD_CC" blood build procheiro-picker -o "$WORK/picker" >/dev/null)
     PICKER="$WORK/picker"
+    BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="$BLOOD_CC" PROCHEIRO_BUILD_TMP="${PROCHEIRO_BUILD_TMP:-$WORK}" \
+        "$ROOT/build.sh" -o "$PICKER" >/dev/null
 fi
 
 case "$WAYLAND_DISPLAY" in

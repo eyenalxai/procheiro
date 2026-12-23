@@ -21,7 +21,10 @@ live_require_prerequisites() {
 
 snapshot_host_config() {
     {
-        find "$HOME/.config/hypr" "$HOME/.config/omarchy" -type f -printf '%p %s %T@\n' 2>/dev/null || true
+        find "$HOME/.config/hypr" "$HOME/.config/omarchy" "$HOME/.config/systemd/user" \
+            -type f -printf '%p %s %T@\n' 2>/dev/null || true
+        find "$HOME/.local/state/procheiro" \
+            -printf '%p %s %T@\n' 2>/dev/null || true
     } | sort
 }
 
