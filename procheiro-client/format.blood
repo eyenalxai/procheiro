@@ -1,0 +1,272 @@
+/// Redacted output shapes and human/JSON renderers for the Procheiro client.
+namespace procheiro_client
+
+/// Safe entry metadata for output. Deliberately excludes payloads, previews, fingerprints,
+/// thumbnails, URL text, and URL titles.
+@derive(std.Json, std.Eq, std.Show)
+pub struct EntryView {
+    pub id: u64,
+    pub kind: procheiro_core.EntryKind,
+    pub mime: str,
+    pub byte_size: u64,
+    pub created_at: u64,
+    pub last_seen_at: u64,
+    pub last_used_at: u64,
+    pub seen_count: u64,
+    pub use_count: u64,
+    pub pinned: bool,
+    pub app_id: Option<str> = .None,
+}
+
+/// Safe search result view.
+@derive(std.Json, std.Eq, std.Show)
+pub struct SearchView {
+    pub entries: Vec<EntryView>,
+    pub regex_error: Option<str> = .None,
+}
+
+/// Safe pin result view.
+@derive(std.Json, std.Eq, std.Show)
+pub struct PinView {
+    pub entry: EntryView,
+}
+
+/// One CLI error object written to stderr in JSON mode.
+@derive(std.Json, std.Eq, std.Show)
+pub struct ErrorBody {
+    pub code: str,
+    pub message: str,
+}
+
+/// Command result ready to render.
+@derive(std.Eq, std.Show)
+pub enum Outcome {
+    Status(procheiro_core.StatusInfo),
+    Search(SearchView),
+    Copy(procheiro_core.CopyResult),
+    Pin(PinView),
+    Delete(procheiro_core.DeleteResult),
+    Pause(procheiro_core.PauseResult),
+    Resume(procheiro_core.PauseResult),
+    Clear(procheiro_core.ClearResult),
+    Doctor(procheiro_core.DoctorReport),
+}
+
+/// Rendered output and exit status for one invocation.
+pub struct Rendered {
+    pub stdout: str,
+    pub stderr: str,
+    pub code: u8,
+}
+
+/// Projects an entry onto the safe output subset.
+pub fn EntryView.from_entry(entry: procheiro_core.Entry) -> EntryView {
+    EntryView {
+        id: entry.id,
+        kind: entry.kind,
+        mime: entry.mime.clone(),
+        byte_size: entry.byte_size,
+        created_at: entry.created_at,
+        last_seen_at: entry.last_seen_at,
+        last_used_at: entry.last_used_at,
+        seen_count: entry.seen_count,
+        use_count: entry.use_count,
+        pinned: entry.pinned,
+        app_id: match entry.app_id {
+            .Some(value) => .Some(value.clone()),
+            .None => .None,
+        },
+    }
+}
+
+/// Projects search results onto safe entries and a bounded inline regex error.
+pub fn SearchView.from_results(results: procheiro_core.SearchResults) -> SearchView {
+    let entries: Vec<EntryView> = Vec.with_capacity(results.entries.len())
+    for i in 0..results.entries.len() {
+        entries.push(EntryView.from_entry(results.entries[i]))
+    }
+    let regex_error: Option<str> = match results.regex_error {
+        .Some(text) => .Some(procheiro_core.bound_message(text)),
+        .None => .None,
+    }
+    SearchView { entries, regex_error }
+}
+
+/// Projects a pin result onto a safe entry.
+pub fn PinView.from_result(result: procheiro_core.EntryResult) -> PinView {
+    PinView { entry: EntryView.from_entry(result.entry) }
+}
+
+/// Bounds every doctor check detail defensively.
+pub fn safe_doctor_report(report: procheiro_core.DoctorReport) -> procheiro_core.DoctorReport {
+    let checks: Vec<procheiro_core.DoctorCheck> = Vec.with_capacity(report.checks.len())
+    for i in 0..report.checks.len() {
+        let source = report.checks[i]
+        checks.push(procheiro_core.DoctorCheck {
+            name: source.name.clone(),
+            passed: source.passed,
+            detail: procheiro_core.bound_message(source.detail),
+        })
+    }
+    procheiro_core.DoctorReport { checks }
+}
+
+priv fn bool_text(value: bool) -> str {
+    if value { "true" } else { "false" }
+}
+
+priv fn kind_text(kind: procheiro_core.EntryKind) -> str {
+    match kind {
+        .Text => "text",
+        .Url => "url",
+        .File => "file",
+        .Image => "image",
+    }
+}
+
+priv fn format_entry(mut out: str, entry: EntryView) {
+    let app: str = match entry.app_id {
+        .Some(value) => value,
+        .None => "-",
+    }
+    let kind: str = kind_text(entry.kind)
+    let pinned: str = bool_text(entry.pinned)
+    out.push("id=${entry.id} kind=${kind} mime=${entry.mime} bytes=${entry.byte_size} pinned=${pinned} app=${app} seen=${entry.seen_count} used=${entry.use_count}\n")
+}
+
+priv fn format_status(info: procheiro_core.StatusInfo) -> str {
+    let out: str = ""
+    out.push("paused: ${bool_text(info.paused)}\n")
+    out.push("entries: ${info.entries}\n")
+    out.push("pinned: ${info.pinned}\n")
+    out.push("bytes: ${info.bytes}\n")
+    out.push("daemon_version: ${info.daemon_version}\n")
+    out.push("protocol_version: ${info.protocol_version}\n")
+    out
+}
+
+priv fn format_doctor_human(report: procheiro_core.DoctorReport) -> Rendered {
+    let out: str = ""
+    let failed: u64 = 0u64
+    for i in 0..report.checks.len() {
+        let check = report.checks[i]
+        let state: str = if check.passed { "PASS" } else { "FAIL" }
+        if !check.passed {
+            failed += 1u64
+        }
+        out.push("${state} ${check.name}: ${procheiro_core.bound_message(check.detail)}\n")
+    }
+    if failed == 0u64 {
+        out.push("doctor: all checks passed\n")
+    } else {
+        out.push("doctor: ${failed} check(s) failed\n")
+    }
+    let code: u8 = if failed == 0u64 { EXIT_OK } else { EXIT_DOCTOR_FAILED }
+    Rendered { stdout: out, stderr: "", code }
+}
+
+/// Renders an outcome in JSON or human form. Exit status is 5 for a failing doctor report
+/// and 2 for a search response carrying an inline regex error.
+pub fn render(move outcome: Outcome, json: bool) -> Rendered {
+    if json {
+        let code: u8 = EXIT_OK
+        let body: str = match outcome {
+            Outcome.Status(info) => std.json.encode(info),
+            Outcome.Search(view) => {
+                if view.regex_error is .Some(_) {
+                    code = EXIT_USAGE
+                }
+                std.json.encode(view)
+            },
+            Outcome.Copy(result) => std.json.encode(result),
+            Outcome.Pin(view) => std.json.encode(view),
+            Outcome.Delete(result) => std.json.encode(result),
+            Outcome.Pause(result) => std.json.encode(result),
+            Outcome.Resume(result) => std.json.encode(result),
+            Outcome.Clear(result) => std.json.encode(result),
+            Outcome.Doctor(report) => {
+                for i in 0..report.checks.len() {
+                    if !report.checks[i].passed {
+                        code = EXIT_DOCTOR_FAILED
+                    }
+                }
+                std.json.encode(safe_doctor_report(report))
+            },
+        }
+        let out: str = body
+        out.push("\n")
+        return Rendered { stdout: out, stderr: "", code }
+    }
+    match outcome {
+        Outcome.Status(info) => Rendered { stdout: format_status(info), stderr: "", code: EXIT_OK },
+        Outcome.Search(view) => {
+            let out: str = ""
+            if view.entries.is_empty() {
+                out.push("no entries\n")
+            } else {
+                for i in 0..view.entries.len() {
+                    format_entry(mut out, view.entries[i])
+                }
+            }
+            let stderr: str = match view.regex_error {
+                .Some(text) => "procheiro-client: search error: ${procheiro_core.bound_message(text)}",
+                .None => "",
+            }
+            let code: u8 = if view.regex_error is .Some(_) { EXIT_USAGE } else { EXIT_OK }
+            Rendered { stdout: out, stderr, code }
+        },
+        Outcome.Copy(result) => {
+            let out: str = if result.copied {
+                "copied entry ${result.id}\n"
+            } else {
+                "entry ${result.id} was not copied\n"
+            }
+            Rendered { stdout: out, stderr: "", code: EXIT_OK }
+        },
+        Outcome.Pin(view) => {
+            let out: str = if view.entry.pinned {
+                "pinned entry ${view.entry.id}\n"
+            } else {
+                "unpinned entry ${view.entry.id}\n"
+            }
+            Rendered { stdout: out, stderr: "", code: EXIT_OK }
+        },
+        Outcome.Delete(result) => {
+            let out: str = if result.deleted {
+                "deleted entry ${result.id}\n"
+            } else {
+                "entry ${result.id} was not deleted\n"
+            }
+            Rendered { stdout: out, stderr: "", code: EXIT_OK }
+        },
+        Outcome.Pause(result) => {
+            let out: str = if result.paused {
+                "capture paused\n"
+            } else {
+                "capture was not paused\n"
+            }
+            Rendered { stdout: out, stderr: "", code: EXIT_OK }
+        },
+        Outcome.Resume(result) => {
+            let out: str = if !result.paused {
+                "capture resumed\n"
+            } else {
+                "capture was not resumed\n"
+            }
+            Rendered { stdout: out, stderr: "", code: EXIT_OK }
+        },
+        Outcome.Clear(result) => {
+            let out: str = ""
+            out.push("entries_removed: ${result.entries_removed}\n")
+            out.push("blobs_removed: ${result.blobs_removed}\n")
+            out.push("thumbnails_removed: ${result.thumbnails_removed}\n")
+            out.push("caches_removed: ${result.caches_removed}\n")
+            out.push("entries_remaining: ${result.entries_remaining}\n")
+            out.push("bytes_remaining: ${result.bytes_remaining}\n")
+            out.push("selection_cleared: ${bool_text(result.selection_cleared)}\n")
+            out.push("note: removal is logical, not guaranteed physical erasure\n")
+            Rendered { stdout: out, stderr: "", code: EXIT_OK }
+        },
+        Outcome.Doctor(report) => format_doctor_human(report),
+    }
+}

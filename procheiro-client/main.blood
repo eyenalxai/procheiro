@@ -1,7 +1,9 @@
-/// Procheiro client binary stub.
+/// Procheiro client entry point: CLI commands and doctor.
 namespace procheiro_client
 
 pub fn main() -> u8 {
-    let _ = procheiro_core.ENTRY_KIND_COUNT
-    0u8
+    provide { std.sys.Host } {
+        let args: Vec<str> = std.os.args()
+        procheiro_client.run_args(args)
+    }
 }

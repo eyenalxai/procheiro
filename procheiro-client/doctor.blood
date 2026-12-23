@@ -1,0 +1,276 @@
+/// Client-side doctor checks, merged with checks reported by the daemon Doctor command.
+namespace procheiro_client
+
+priv fn make_check(name: str, passed: bool, detail: str) -> procheiro_core.DoctorCheck {
+    procheiro_core.DoctorCheck {
+        name: name.clone(),
+        passed,
+        detail: procheiro_core.bound_message(detail),
+    }
+}
+
+priv fn oct_digit(value: u16) -> str {
+    if value == 0u16 {
+        "0"
+    } else if value == 1u16 {
+        "1"
+    } else if value == 2u16 {
+        "2"
+    } else if value == 3u16 {
+        "3"
+    } else if value == 4u16 {
+        "4"
+    } else if value == 5u16 {
+        "5"
+    } else if value == 6u16 {
+        "6"
+    } else {
+        "7"
+    }
+}
+
+priv fn oct_mode(mode: u16) -> str {
+    let bits: u16 = mode & 0o777u16
+    let out: str = "0"
+    out.push(oct_digit((bits >> 6u16) & 7u16))
+    out.push(oct_digit((bits >> 3u16) & 7u16))
+    out.push(oct_digit(bits & 7u16))
+    out
+}
+
+priv fn state_dir_check(
+    paths_opt: Option<procheiro_core.Paths>,
+    path_problem: str,
+) -> procheiro_core.DoctorCheck needs { std.sys.Fs } {
+    match paths_opt {
+        .None => make_check("state_dir_permissions", false, "cannot resolve state directory: ${path_problem}"),
+        .Some(paths) => {
+            let info: std.sys.Stat = try {
+                std.sys.Fs.stat(paths.state_dir)?
+            } catch {
+                error => return make_check(
+                    "state_dir_permissions",
+                    false,
+                    "state directory is not accessible: ${std.sys.IoKind.message(error.kind)}",
+                ),
+            }
+            if info.kind != std.sys.FileKind.Dir {
+                return make_check("state_dir_permissions", false, "state directory path is not a directory")
+            }
+            let mode: u16 = info.mode & 0o777u16
+            if mode != 0o700u16 {
+                return make_check(
+                    "state_dir_permissions",
+                    false,
+                    "state directory permissions are ${oct_mode(mode)}, expected 0700",
+                )
+            }
+            make_check("state_dir_permissions", true, "state directory is 0700")
+        },
+    }
+}
+
+priv fn wayland_client_check() -> procheiro_core.DoctorCheck needs { std.sys.Env, std.sys.Fs } {
+    let display: Option<str> = std.sys.Env.var("WAYLAND_DISPLAY")
+    match display {
+        .None => make_check("wayland_protocol", false, "WAYLAND_DISPLAY is not set"),
+        .Some(raw_display) => {
+            if raw_display.is_empty() {
+                return make_check("wayland_protocol", false, "WAYLAND_DISPLAY is empty")
+            }
+            let socket_path: str = if std.path.is_abs(raw_display) {
+                raw_display.clone()
+            } else {
+                let runtime: str = match std.sys.Env.var("XDG_RUNTIME_DIR") {
+                    .Some(value) => value,
+                    .None => "",
+                }
+                if runtime.is_empty() || !std.path.is_abs(runtime) {
+                    return make_check("wayland_protocol", false, "XDG_RUNTIME_DIR is not set or not absolute")
+                }
+                std.path.join(runtime, raw_display)
+            }
+            let info: std.sys.Stat = try {
+                std.sys.Fs.stat(socket_path)?
+            } catch {
+                error => return make_check(
+                    "wayland_protocol",
+                    false,
+                    "Wayland display socket is not available: ${std.sys.IoKind.message(error.kind)}",
+                ),
+            }
+            if info.kind != std.sys.FileKind.Other {
+                return make_check("wayland_protocol", false, "Wayland display path is not a socket")
+            }
+            make_check(
+                "wayland_protocol",
+                true,
+                "Wayland display socket available: ${socket_path} (data-control protocol unverified by daemon)",
+            )
+        },
+    }
+}
+
+priv fn is_database_name(name: str) -> bool {
+    name == "db" || name.contains("database")
+}
+
+priv fn is_wayland_name(name: str) -> bool {
+    name.contains("wayland") || name.contains("data_control") || name.contains("data-control")
+}
+
+/// Runs every diagnostic check. Never fails: each failed probe becomes a failed check with a
+/// bounded reason. Client checks come first in a stable order, followed by extra daemon checks.
+pub fn run_doctor() -> procheiro_core.DoctorReport needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    let path_problem: str = ""
+    let paths_opt: Option<procheiro_core.Paths> = try {
+        .Some(procheiro_core.Paths.resolve()?)
+    } catch {
+        error => {
+            path_problem = path_error_text(error)
+            .None
+        },
+    }
+
+    let socket_check: procheiro_core.DoctorCheck = make_check("socket", false, "not checked")
+    let daemon_version_check: procheiro_core.DoctorCheck = make_check("daemon_version", false, "not checked")
+    let database_from_daemon: Option<procheiro_core.DoctorCheck> = .None
+    let wayland_from_daemon: Option<procheiro_core.DoctorCheck> = .None
+    let extras: Vec<procheiro_core.DoctorCheck> = Vec.new<procheiro_core.DoctorCheck>()
+    let doctor_problem: str = ""
+
+    if paths_opt is .Some(paths) {
+        let connected: bool = false
+        match call_daemon(paths.socket_path, 1u64, procheiro_core.Command.Status) {
+            CallResult.Ok { response } => {
+                connected = true
+                socket_check = make_check("socket", true, "connected to ${paths.socket_path}")
+                if response.error is .Some(err) {
+                    daemon_version_check = make_check(
+                        "daemon_version",
+                        false,
+                        "daemon rejected status request: ${error_code_name(err.code)}",
+                    )
+                } else {
+                    match response.result {
+                        .Some(procheiro_core.ResultBody.Status(info)) => {
+                            if info.protocol_version != procheiro_core.PROTOCOL_VERSION {
+                                daemon_version_check = make_check(
+                                    "daemon_version",
+                                    false,
+                                    "daemon speaks protocol ${info.protocol_version}, expected ${procheiro_core.PROTOCOL_VERSION}",
+                                )
+                            } else if info.daemon_version.is_empty() {
+                                daemon_version_check = make_check("daemon_version", false, "daemon did not report a version")
+                            } else {
+                                daemon_version_check = make_check(
+                                    "daemon_version",
+                                    true,
+                                    "daemon ${info.daemon_version}, protocol ${info.protocol_version}",
+                                )
+                            }
+                        },
+                        _ => {
+                            daemon_version_check = make_check(
+                                "daemon_version",
+                                false,
+                                "daemon returned an unexpected status response",
+                            )
+                        },
+                    }
+                }
+            },
+            CallResult.Failed { connected: was_connected, message, .. } => {
+                connected = was_connected
+                if was_connected {
+                    socket_check = make_check("socket", true, "connected to ${paths.socket_path}")
+                    daemon_version_check = make_check("daemon_version", false, message)
+                } else {
+                    socket_check = make_check("socket", false, message)
+                    daemon_version_check = make_check("daemon_version", false, "daemon unreachable")
+                }
+            },
+        }
+        if connected {
+            match call_daemon(paths.socket_path, 2u64, procheiro_core.Command.Doctor) {
+                CallResult.Ok { response: doctor_response } => {
+                    if doctor_response.error is .Some(err) {
+                        doctor_problem = "daemon rejected doctor request (${error_code_name(err.code)}): ${procheiro_core.bound_message(err.message)}"
+                    } else {
+                        match doctor_response.result {
+                            .Some(procheiro_core.ResultBody.Doctor(report)) => {
+                                let found_database: bool = false
+                                let found_wayland: bool = false
+                                for index in 0..report.checks.len() {
+                                    let source = report.checks[index]
+                                    let name: str = source.name.clone()
+                                    let passed: bool = source.passed
+                                    let detail: str = procheiro_core.bound_message(source.detail)
+                                    if is_database_name(name) && !found_database {
+                                        database_from_daemon = .Some(make_check("database", passed, detail))
+                                        found_database = true
+                                    } else if is_wayland_name(name) && !found_wayland {
+                                        wayland_from_daemon = .Some(make_check("wayland_protocol", passed, detail))
+                                        found_wayland = true
+                                    } else {
+                                        extras.push(make_check(name, passed, detail))
+                                    }
+                                }
+                                let problem: str = if found_database {
+                                    ""
+                                } else {
+                                    "daemon doctor did not report database status"
+                                }
+                                if !problem.is_empty() {
+                                    doctor_problem = problem
+                                }
+                            },
+                            _ => {
+                                doctor_problem = "daemon returned an unexpected doctor response"
+                            },
+                        }
+                    }
+                },
+                CallResult.Failed { message, .. } => {
+                    doctor_problem = message
+                },
+            }
+        } else if doctor_problem.is_empty() {
+            doctor_problem = "daemon unreachable"
+        }
+    } else {
+        socket_check = make_check("socket", false, "cannot resolve socket path: ${path_problem}")
+        daemon_version_check = make_check("daemon_version", false, "cannot resolve daemon socket path")
+        doctor_problem = "cannot resolve daemon socket"
+    }
+
+    let database_check: procheiro_core.DoctorCheck = match database_from_daemon {
+        .Some(found) => found,
+        .None => make_check(
+            "database",
+            false,
+            if doctor_problem.is_empty() { "database status unavailable" } else { doctor_problem },
+        ),
+    }
+    let wayland_check: procheiro_core.DoctorCheck = match wayland_from_daemon {
+        .Some(found) => found,
+        .None => wayland_client_check(),
+    }
+
+    let checks: Vec<procheiro_core.DoctorCheck> = Vec.with_capacity(6u64 + extras.len())
+    checks.push(socket_check)
+    checks.push(daemon_version_check)
+    checks.push(state_dir_check(paths_opt, path_problem))
+    checks.push(database_check)
+    checks.push(wayland_check)
+    checks.push(make_check(
+        "build_info",
+        true,
+        "${PROGRAM_NAME} ${CLIENT_VERSION}, protocol ${procheiro_core.PROTOCOL_VERSION}",
+    ))
+    for index in 0..extras.len() {
+        let source = extras[index]
+        checks.push(make_check(source.name, source.passed, source.detail))
+    }
+    procheiro_core.DoctorReport { checks }
+}
