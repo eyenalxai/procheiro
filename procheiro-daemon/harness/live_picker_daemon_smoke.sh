@@ -12,61 +12,39 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+. "$ROOT/procheiro-daemon/harness/live_smoke_common.sh"
 BLOOD_SRC="${BLOOD_SRC:-/home/ulezot/Projects/other/blood}"
 BLOOD_PKG_ROOT="$BLOOD_SRC/pkg"
 BLOOD_CC="${BLOOD_CC:-$HOME/.local/bin/wgpu-cc}"
 DAEMON_BIN="${DAEMON_BIN:-}"
 CLIENT_BIN="${CLIENT_BIN:-}"
+PICKER_BIN="${PICKER_BIN:-}"
 
-if [ -z "${WAYLAND_DISPLAY:-}" ] || [ -z "${XDG_RUNTIME_DIR:-}" ]; then
-    echo "skip: WAYLAND_DISPLAY/XDG_RUNTIME_DIR is not set" >&2
-    exit 0
+live_require_prerequisites hyprctl wtype wl-copy wl-paste python3 blood
+if [ -n "$PICKER_BIN" ]; then
+    [ -x "$PICKER_BIN" ] || { echo "picker binary is not executable: $PICKER_BIN" >&2; exit 2; }
+else
+    [ -x "$BLOOD_CC" ] || { echo "live smoke prerequisite missing: BLOOD_CC $BLOOD_CC" >&2; exit 2; }
+    [ -d "$BLOOD_PKG_ROOT/ui" ] || { echo "live smoke prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/ui" >&2; exit 2; }
+    [ -d "$BLOOD_PKG_ROOT/toml" ] || { echo "live smoke prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/toml" >&2; exit 2; }
 fi
-if ! command -v hyprctl >/dev/null 2>&1 || ! hyprctl version >/dev/null 2>&1; then
-    echo "skip: no reachable Hyprland session" >&2
-    exit 0
-fi
-for tool in hyprctl wtype wl-copy wl-paste python3 blood; do
-    command -v "$tool" >/dev/null 2>&1 || { echo "skip: $tool unavailable" >&2; exit 2; }
-done
 
-WORK_BASE="${PROCHEIRO_LIVE_TMP:-/tmp/opencode}"
-mkdir -p "$WORK_BASE"
-WORK=$(mktemp -d "$WORK_BASE/proch21-picker-live.XXXXXX")
-RUN="$WORK/run"
-STATE="$WORK/state"
-CONFIG="$WORK/config"
-HOME_TMP="$WORK/home"
+live_init_work proch21-picker-live
 DAEMON_PID=0
 PICKER_PID=0
 TOUCHED=0
 
 cleanup() {
-    [ "$PICKER_PID" != 0 ] && kill "$PICKER_PID" 2>/dev/null || true
-    [ "$DAEMON_PID" != 0 ] && kill "$DAEMON_PID" 2>/dev/null || true
-    [ "$PICKER_PID" != 0 ] && wait "$PICKER_PID" 2>/dev/null || true
-    [ "$DAEMON_PID" != 0 ] && wait "$DAEMON_PID" 2>/dev/null || true
-    if [ "$TOUCHED" = 1 ]; then
-        wl-copy --clear >/dev/null 2>&1 || true
-    fi
-    rm -rf "$WORK"
+    live_terminate "$PICKER_PID"
+    live_terminate "$DAEMON_PID"
+    live_cleanup
 }
 trap cleanup EXIT
 
-if [ -z "$DAEMON_BIN" ]; then
-    DAEMON_BIN="$WORK/procheiro-daemon"
-    (cd "$ROOT" && blood --db "$WORK/blood-db" build procheiro_daemon.main -o "$DAEMON_BIN" >/dev/null)
-fi
-if [ -z "$CLIENT_BIN" ]; then
-    CLIENT_BIN="$WORK/procheiro-client"
-    (cd "$ROOT" && blood --db "$WORK/blood-db" build procheiro_client.main -o "$CLIENT_BIN" >/dev/null)
-fi
-if [ -n "${PICKER_BIN:-}" ]; then
+live_build_binaries
+if [ -n "$PICKER_BIN" ]; then
     PICKER="$PICKER_BIN"
 else
-    [ -x "$BLOOD_CC" ] || { echo "skip: missing BLOOD_CC $BLOOD_CC" >&2; exit 2; }
-    [ -d "$BLOOD_PKG_ROOT/ui" ] || { echo "skip: BLOOD_SRC=$BLOOD_SRC has no pkg/ui" >&2; exit 2; }
-    [ -d "$BLOOD_PKG_ROOT/toml" ] || { echo "skip: BLOOD_SRC=$BLOOD_SRC has no pkg/toml" >&2; exit 2; }
     WS="$WORK/ws"
     mkdir -p "$WS/pkg"
     cp -a "$BLOOD_PKG_ROOT/abi" "$BLOOD_PKG_ROOT/ui" "$BLOOD_PKG_ROOT/toml" "$WS/pkg/"
@@ -99,38 +77,7 @@ WSF
     PICKER="$WORK/picker"
 fi
 [ -x "$PICKER" ] || { echo "picker binary is not executable: $PICKER" >&2; exit 2; }
-
-mkdir -p "$RUN" "$STATE" "$CONFIG" "$HOME_TMP"
-chmod 700 "$RUN" "$STATE" "$CONFIG" "$HOME_TMP"
-
-case "$WAYLAND_DISPLAY" in
-    /*) WAYLAND_ABS="$WAYLAND_DISPLAY" ;;
-    *) WAYLAND_ABS="${XDG_RUNTIME_DIR}/$WAYLAND_DISPLAY" ;;
-esac
-
-snapshot_host_config() {
-    {
-        find "$HOME/.config/hypr" "$HOME/.config/omarchy" -type f -printf '%p %s %T@\n' 2>/dev/null || true
-    } | sort
-}
-snapshot_host_config >"$WORK/config.before"
-
-cli() {
-    env XDG_RUNTIME_DIR="$RUN" XDG_STATE_HOME="$STATE" XDG_CONFIG_HOME="$CONFIG" HOME="$HOME_TMP" \
-        "$CLIENT_BIN" "$@"
-}
-
-env XDG_RUNTIME_DIR="$RUN" XDG_STATE_HOME="$STATE" XDG_CONFIG_HOME="$CONFIG" HOME="$HOME_TMP" \
-    XDG_CACHE_HOME="$WORK/cache" WAYLAND_DISPLAY="$WAYLAND_ABS" \
-    "$DAEMON_BIN" >"$WORK/daemon.out" 2>"$WORK/daemon.err" &
-DAEMON_PID=$!
-i=0
-while [ ! -S "$RUN/procheiro/procheiro.sock" ] && [ "$i" -lt 100 ]; do
-    kill -0 "$DAEMON_PID" 2>/dev/null || { cat "$WORK/daemon.err" >&2; echo "daemon exited before socket bind" >&2; exit 1; }
-    sleep 0.05
-    i=$((i + 1))
-done
-[ -S "$RUN/procheiro/procheiro.sock" ] || { cat "$WORK/daemon.err" >&2; echo "daemon socket missing" >&2; exit 1; }
+live_start_daemon
 
 TEXT_PAYLOAD="p21picker${RANDOM}$$"
 printf '%s' "$TEXT_PAYLOAD" >"$WORK/text.txt"
@@ -311,27 +258,7 @@ wait_picker_exit delete
 assert_layer_gone
 
 # Stop daemon cleanly.
-kill -TERM "$DAEMON_PID"
-i=0
-while kill -0 "$DAEMON_PID" 2>/dev/null && [ "$i" -lt 100 ]; do
-    sleep 0.05
-    i=$((i + 1))
-done
-WAIT_RC=0
-wait "$DAEMON_PID" || WAIT_RC=$?
-DAEMON_PID=0
-[ "$WAIT_RC" -eq 0 ] || { cat "$WORK/daemon.err" >&2; echo "daemon exit status $WAIT_RC" >&2; exit 1; }
-[ ! -e "$RUN/procheiro/procheiro.sock" ] || { echo "socket remained after shutdown" >&2; exit 1; }
-[ ! -e "$RUN/procheiro/procheiro.lock" ] || { echo "lock remained after shutdown" >&2; exit 1; }
-
-snapshot_host_config >"$WORK/config.after"
-if ! cmp -s "$WORK/config.before" "$WORK/config.after"; then
-    echo "host configuration changed during picker E2E" >&2
-    diff -u "$WORK/config.before" "$WORK/config.after" >&2 || true
-    exit 1
-fi
-if [ -s "$WORK/daemon.err" ]; then
-    cat "$WORK/daemon.err" >&2
-fi
+live_stop_daemon
+live_assert_host_config_unchanged "picker E2E"
 
 echo "live picker daemon smoke ok: image preview ready, search+copy, Ctrl+P pin, Delete delete, four clean closes, daemon shutdown, host config unchanged"

@@ -387,6 +387,26 @@ pub fn Session.poll(mut s: Session, timeout_ms: i32) -> bool needs { procheiro_d
     true
 }
 
+/// Pauses or resumes clipboard capture at the state machine boundary. Pausing
+/// cancels in-flight captures and destroys pending offers without requesting or
+/// reading payloads; resuming discards events queued while paused first.
+pub fn Session.set_paused(mut s: Session, paused: bool) needs { procheiro_daemon.wayland.Shim } {
+    if s.closed {
+        return
+    }
+    if paused {
+        let queue: Vec<procheiro_daemon.clipboard.Input> = Vec.new<procheiro_daemon.clipboard.Input>()
+        queue.push(procheiro_daemon.clipboard.Input.Pause)
+        run_inputs(mut s, move queue)
+        drain_shim_queue(mut s)
+    } else {
+        drain_shim_queue(mut s)
+        let queue: Vec<procheiro_daemon.clipboard.Input> = Vec.new<procheiro_daemon.clipboard.Input>()
+        queue.push(procheiro_daemon.clipboard.Input.Resume)
+        run_inputs(mut s, move queue)
+    }
+}
+
 /// True while a capture pipe or async restore send still needs pumping.
 pub fn Session.has_pending_work(s: Session) -> bool {
     !s.capture_fds.is_empty() || procheiro_daemon.clipboard.Machine.has_pending_sends(s.machine)

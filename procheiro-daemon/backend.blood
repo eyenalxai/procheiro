@@ -1,6 +1,6 @@
 /// Clipboard backend seam and the Wayland-backed implementation. The daemon runtime
-/// depends only on the `Clipboard` service; production wires `WaylandClipboard`, while
-/// tests can provide a scripted fake adapter.
+/// depends only on `ClipboardBackend`; production wires `ClipboardBackend.Wayland`,
+/// while tests can provide `ClipboardBackend.Fake`.
 namespace procheiro_daemon.backend
 
 /// One captured payload delivered by the clipboard backend.
@@ -12,11 +12,12 @@ pub struct CapturedOffer {
 }
 
 /// Clipboard transport operations used by the daemon event loop and command handlers.
-pub service Clipboard {
+pub service ClipboardBackend {
     fn poll(timeout_ms: i32) -> bool;
     fn take_captures() -> Vec<CapturedOffer>;
     fn restore(move offers: Vec<procheiro_daemon.clipboard.RestoreOffer>) -> bool;
     fn clear_selection() -> bool;
+    fn set_paused(paused: bool) -> ();
     fn busy() -> bool;
     fn protocol_id() -> i32;
     fn protocol_detail() -> str;
@@ -30,34 +31,24 @@ pub service Clipboard {
 pub fn capture_config(config: procheiro_core.Config) -> procheiro_daemon.clipboard.Config {
     let rules: Vec<procheiro_daemon.clipboard.CaptureRule> = Vec.new<procheiro_daemon.clipboard.CaptureRule>()
     let images: Vec<str> = procheiro_core.raster_image_mimes()
-    if images.len() > 0u64 {
+    if !images.is_empty() {
         rules.push(procheiro_daemon.clipboard.CaptureRule {
             mimes: images,
             max_bytes: config.bounds.max_image_bytes,
         })
     }
-    let urls: Vec<str> = Vec.new<str>()
-    urls.push(procheiro_core.URI_LIST_MIME.clone())
-    urls.push(procheiro_core.MOZ_URL_MIME.clone())
+    let urls: Vec<str> = [procheiro_core.URI_LIST_MIME.clone(), procheiro_core.MOZ_URL_MIME.clone()]
     rules.push(procheiro_daemon.clipboard.CaptureRule {
         mimes: urls,
         max_bytes: config.bounds.max_url_bytes,
     })
-    let texts: Vec<str> = procheiro_core.text_mime_aliases()
-    let upper_aliases: [str; 3] = ["UTF8_STRING", "TEXT", "STRING"]
-    for alias in upper_aliases {
-        if !texts.contains(alias) {
-            texts.push(alias.clone())
-        }
-    }
     rules.push(procheiro_daemon.clipboard.CaptureRule {
-        mimes: texts,
+        mimes: procheiro_core.text_mime_aliases(),
         max_bytes: config.bounds.max_text_bytes,
     })
 
     let result = procheiro_daemon.clipboard.Config.with_rules(move rules)
-    let blocked: Vec<str> = Vec.new<str>()
-    blocked.push(procheiro_core.SENSITIVE_MIME.clone())
+    let blocked: Vec<str> = [procheiro_core.SENSITIVE_MIME.clone()]
     result.blocked_mimes = move blocked
     result.capture_primary = config.capture_primary
     result
@@ -67,34 +58,15 @@ priv fn collect_captures(mut session: procheiro_daemon.session.Session) -> Vec<C
     let outcomes = procheiro_daemon.session.Session.take_outcomes(mut session)
     let out: Vec<CapturedOffer> = Vec.new<CapturedOffer>()
     for outcome in move outcomes {
-        match move outcome {
-            .Captured { mime, bytes, .. } => out.push(CapturedOffer { mime, bytes, app_id: .None }),
-            .SeatAdded { .. }
-            | .CaptureSkipped { .. }
-            | .CaptureCancelled { .. }
-            | .CaptureFailed { .. }
-            | .SelfEchoSuppressed { .. }
-            | .PrimaryIgnored { .. }
-            | .SelectionCleared { .. }
-            | .RestoreStarted { .. }
-            | .RestoreFailed { .. }
-            | .SendServed { .. }
-            | .SendFailed { .. }
-            | .SourceCancelled { .. }
-            | .DeviceRemoved { .. } => (),
+        if move outcome is .Captured { mime, bytes, .. } {
+            out.push(CapturedOffer { mime, bytes, app_id: .None })
         }
     }
     out
 }
 
-priv fn session_poll(mut s: procheiro_daemon.session.Session, timeout_ms: i32) -> bool needs { procheiro_daemon.wayland.Shim } {
-    procheiro_daemon.session.Session.poll(mut s, timeout_ms)
-}
-
 priv fn session_restore(mut s: procheiro_daemon.session.Session, move offers: Vec<procheiro_daemon.clipboard.RestoreOffer>) -> bool needs { procheiro_daemon.wayland.Shim } {
-    let seats = procheiro_daemon.session.Session.seat_count(s)
-    let seat: i32 = if seats > 0i32 { 0i32 } else { 0i32 }
-    procheiro_daemon.session.Session.restore(mut s, seat, move offers)
+    procheiro_daemon.session.Session.restore(mut s, 0i32, move offers)
     let outcomes = procheiro_daemon.session.Session.take_outcomes(mut s)
     let started = false
     let failed = false
@@ -102,83 +74,83 @@ priv fn session_restore(mut s: procheiro_daemon.session.Session, move offers: Ve
         match move outcome {
             .RestoreStarted { .. } => started = true,
             .RestoreFailed { .. } => failed = true,
-            .SeatAdded { .. }
-            | .Captured { .. }
-            | .CaptureSkipped { .. }
-            | .CaptureCancelled { .. }
-            | .CaptureFailed { .. }
-            | .SelfEchoSuppressed { .. }
-            | .PrimaryIgnored { .. }
-            | .SelectionCleared { .. }
-            | .SendServed { .. }
-            | .SendFailed { .. }
-            | .SourceCancelled { .. }
-            | .DeviceRemoved { .. } => (),
+            _ => (),
         }
     }
     started && !failed
 }
 
-priv fn session_clear_selection(mut s: procheiro_daemon.session.Session) -> bool needs { procheiro_daemon.wayland.Shim } {
-    procheiro_daemon.session.Session.clear_owned_selection(mut s)
+@derive(Copy, std.Eq, std.Show)
+priv enum SessionProtocol {
+    Closed,
+    Unavailable,
+    Ext,
+    Wlr { version: i32 },
 }
 
-priv fn session_busy(s: procheiro_daemon.session.Session) -> bool {
-    procheiro_daemon.session.Session.has_pending_work(s)
-}
-
-priv fn session_protocol_id(s: procheiro_daemon.session.Session) -> i32 needs { procheiro_daemon.wayland.Shim } {
+priv fn session_protocol(s: procheiro_daemon.session.Session) -> SessionProtocol needs { procheiro_daemon.wayland.Shim } {
     if procheiro_daemon.session.Session.is_closed(s) {
-        procheiro_daemon.wayland.PROTO_NONE
-    } else {
-        procheiro_daemon.session.Session.protocol(s)
+        return .Closed
+    }
+    let proto = procheiro_daemon.session.Session.protocol(s)
+    if proto == procheiro_daemon.wayland.PROTO_EXT {
+        return .Ext
+    }
+    if proto == procheiro_daemon.wayland.PROTO_WLR {
+        return .Wlr { version: procheiro_daemon.session.Session.wlr_version(s) }
+    }
+    .Unavailable
+}
+
+priv fn protocol_id_of(state: SessionProtocol) -> i32 {
+    match state {
+        .Ext => procheiro_daemon.wayland.PROTO_EXT,
+        .Wlr { .. } => procheiro_daemon.wayland.PROTO_WLR,
+        .Closed | .Unavailable => procheiro_daemon.wayland.PROTO_NONE,
     }
 }
 
-priv fn session_protocol_code(s: procheiro_daemon.session.Session) -> i32 needs { procheiro_daemon.wayland.Shim } {
-    let closed = procheiro_daemon.session.Session.is_closed(s)
-    let proto = session_protocol_id(s)
-    let version = if proto == procheiro_daemon.wayland.PROTO_WLR && !closed {
-        procheiro_daemon.session.Session.wlr_version(s)
-    } else {
-        0i32
-    }
-    if closed { -1i32 } else if proto == procheiro_daemon.wayland.PROTO_EXT { 1i32 } else if proto == procheiro_daemon.wayland.PROTO_WLR { version } else { 0i32 }
-}
-
-priv fn protocol_detail_text(code: i32) -> str {
-    if code < 0i32 || code == 0i32 {
-        "no data-control protocol available"
-    } else if code == 1i32 {
-        "ext-data-control-v1 available"
-    } else {
-        "wlr-data-control-unstable-v1 v${code}"
+priv fn protocol_detail_of(state: SessionProtocol) -> str {
+    match state {
+        .Closed | .Unavailable => "no data-control protocol available",
+        .Ext => "ext-data-control-v1 available",
+        .Wlr { version } => "wlr-data-control-unstable-v1 v${version}",
     }
 }
 
-priv fn session_last_error(s: procheiro_daemon.session.Session) -> Option<str> {
-    procheiro_daemon.session.Session.last_error(s)
-}
-
-priv fn session_shutdown(mut s: procheiro_daemon.session.Session) needs { procheiro_daemon.wayland.Shim } {
-    procheiro_daemon.session.Session.close(mut s)
-}
-
-pub layer WaylandClipboard(move live: procheiro_daemon.session.Session): Clipboard needs { procheiro_daemon.wayland.Shim } {
+/// Live Wayland data-control backend wrapping an already connected `Session`.
+pub layer ClipboardBackend.Wayland(move live: procheiro_daemon.session.Session): ClipboardBackend needs {
+    procheiro_daemon.wayland.Shim,
+    procheiro_daemon.app_id.SourceAppId,
+} {
     let session: std.sync.Mutex<procheiro_daemon.session.Session> = std.sync.Mutex.new(move live)
 
     fn poll(timeout_ms: i32) -> bool {
         std.sync.Mutex.with<procheiro_daemon.session.Session, bool>(
             session,
-            |mut s: procheiro_daemon.session.Session| -> bool { session_poll(mut s, timeout_ms) },
+            |mut s: procheiro_daemon.session.Session| -> bool {
+                procheiro_daemon.session.Session.poll(mut s, timeout_ms)
+            },
         )
     }
 
     fn take_captures() -> Vec<CapturedOffer> {
-        std.sync.Mutex.with<procheiro_daemon.session.Session, Vec<CapturedOffer>>(
+        let captures = std.sync.Mutex.with<procheiro_daemon.session.Session, Vec<CapturedOffer>>(
             session,
-            |mut s: procheiro_daemon.session.Session| -> Vec<CapturedOffer> { collect_captures(mut s) },
+            |mut s: procheiro_daemon.session.Session| -> Vec<CapturedOffer> {
+                collect_captures(mut s)
+            },
         )
+        if captures.is_empty() {
+            return captures
+        }
+        let app_id = procheiro_daemon.app_id.SourceAppId.current()
+        let i: u64 = 0u64
+        while i < captures.len() {
+            captures[i].app_id = app_id.clone()
+            i += 1u64
+        }
+        captures
     }
 
     fn restore(move offers: Vec<procheiro_daemon.clipboard.RestoreOffer>) -> bool {
@@ -191,43 +163,61 @@ pub layer WaylandClipboard(move live: procheiro_daemon.session.Session): Clipboa
     fn clear_selection() -> bool {
         std.sync.Mutex.with<procheiro_daemon.session.Session, bool>(
             session,
-            |mut s: procheiro_daemon.session.Session| -> bool { session_clear_selection(mut s) },
+            |mut s: procheiro_daemon.session.Session| -> bool {
+                procheiro_daemon.session.Session.clear_owned_selection(mut s)
+            },
+        )
+    }
+
+    fn set_paused(paused: bool) -> () {
+        std.sync.Mutex.with<procheiro_daemon.session.Session, ()>(
+            session,
+            |mut s: procheiro_daemon.session.Session| -> () {
+                procheiro_daemon.session.Session.set_paused(mut s, paused)
+            },
         )
     }
 
     fn busy() -> bool {
         std.sync.Mutex.with<procheiro_daemon.session.Session, bool>(
             session,
-            |mut s: procheiro_daemon.session.Session| -> bool { session_busy(s) },
+            |mut s: procheiro_daemon.session.Session| -> bool {
+                procheiro_daemon.session.Session.has_pending_work(s)
+            },
         )
     }
 
     fn protocol_id() -> i32 {
-        std.sync.Mutex.with<procheiro_daemon.session.Session, i32>(
+        let state = std.sync.Mutex.with<procheiro_daemon.session.Session, SessionProtocol>(
             session,
-            |mut s: procheiro_daemon.session.Session| -> i32 { session_protocol_id(s) },
+            |mut s: procheiro_daemon.session.Session| -> SessionProtocol { session_protocol(s) },
         )
+        protocol_id_of(state)
     }
 
     fn protocol_detail() -> str {
-        let code = std.sync.Mutex.with<procheiro_daemon.session.Session, i32>(
+        let state = std.sync.Mutex.with<procheiro_daemon.session.Session, SessionProtocol>(
             session,
-            |mut s: procheiro_daemon.session.Session| -> i32 { session_protocol_code(s) },
+            |mut s: procheiro_daemon.session.Session| -> SessionProtocol { session_protocol(s) },
         )
-        protocol_detail_text(code)
+        protocol_detail_of(state)
     }
 
     fn last_error() -> Option<str> {
         std.sync.Mutex.with<procheiro_daemon.session.Session, Option<str>>(
             session,
-            |mut s: procheiro_daemon.session.Session| -> Option<str> { session_last_error(s) },
+            |mut s: procheiro_daemon.session.Session| -> Option<str> {
+                procheiro_daemon.session.Session.last_error(s)
+            },
         )
     }
 
     fn shutdown() -> () {
         std.sync.Mutex.with<procheiro_daemon.session.Session, ()>(
             session,
-            |mut s: procheiro_daemon.session.Session| -> () { session_shutdown(mut s) },
+            |mut s: procheiro_daemon.session.Session| -> () {
+                procheiro_daemon.session.Session.close(mut s)
+            },
         )
     }
 }

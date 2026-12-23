@@ -1,0 +1,203 @@
+/// Best-effort source-application id provider for defense-in-depth app exclusion.
+/// The Wayland data-control protocols carry no source client identity, so the
+/// production provider sends the fixed `j/activewindow` request to Hyprland's
+/// local IPC socket and extracts only the focused window's `class`. The result is
+/// approximate (clipboard requests are racy), this module never reads or writes
+/// host configuration and never returns or logs window titles, and every failure
+/// falls back to `.None`.
+namespace procheiro_daemon.app_id
+
+/// Maximum bytes read from the Hyprland IPC response.
+pub const MAX_RESPONSE_BYTES: u64 = 16_384u64
+/// Maximum response chunks read before giving up.
+priv const MAX_RESPONSE_CHUNKS: u64 = 8u64
+/// Hyprland IPC command that returns the active window as JSON.
+priv const ACTIVE_WINDOW_REQUEST: str = "j/activewindow"
+/// Maximum time spent waiting for each response chunk.
+priv const WAIT_SLICE_NS: u64 = 20_000_000u64
+
+/// Source app-id lookup seam. Production wires `SourceAppId.Hyprland`; tests can
+/// provide a scripted fake.
+pub service SourceAppId {
+    fn current() -> Option<str>;
+}
+
+/// Production best-effort provider over Hyprland's local request socket.
+pub layer SourceAppId.Hyprland: SourceAppId needs {
+    std.sys.Env,
+    std.sys.Unix,
+    std.sys.Net,
+    std.sys.Poll,
+} {
+    fn current() -> Option<str> {
+        query_active_class()
+    }
+}
+
+priv fn safe_signature(signature: str) -> bool {
+    if signature.is_empty() {
+        return false
+    }
+    if signature == "." || signature == ".." {
+        return false
+    }
+    for i in 0..signature.len() {
+        let b = signature.byte(i)
+        if b == 47u8 || b == 92u8 || b == 0u8 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn socket_path() -> Option<str> needs { std.sys.Env } {
+    let .Some(signature) = std.sys.Env.var("HYPRLAND_INSTANCE_SIGNATURE") else {
+        return .None
+    }
+    if !safe_signature(signature) {
+        return .None
+    }
+    let .Some(runtime) = std.sys.Env.var("XDG_RUNTIME_DIR") else {
+        return .None
+    }
+    if runtime.is_empty() {
+        return .None
+    }
+    let hypr_dir = std.path.join(runtime, "hypr")
+    let instance_dir = std.path.join(hypr_dir, signature)
+    .Some(std.path.join(instance_dir, ".socket.sock"))
+}
+
+priv fn close_poller_quiet(mut poller: std.sys.Poller) -> bool needs { std.sys.Poll } {
+    try {
+        std.sys.Poll.close(mut poller)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn read_bounded(fd: std.os.Fd) -> Option<std.bytes.Bytes> needs { std.sys.Net, std.sys.Poll } {
+    let data = std.bytes.Bytes.with_capacity(4096u64)
+    let opened: Result<std.sys.Poller, std.sys.IoError> = try {
+        .Ok(std.sys.Poll.open()?)
+    } catch {
+        error => .Err(error),
+    }
+    let .Ok(poller) = opened else {
+        return .None
+    }
+    let registered: Result<(), std.sys.IoError> = try {
+        std.sys.Poll.register_fd(
+            mut poller,
+            fd.borrow(),
+            std.sys.Token { raw: 0u64 },
+            std.sys.Interest.of(.Readable),
+        )?
+        .Ok(())
+    } catch {
+        error => .Err(error),
+    }
+    if registered is .Err(_) {
+        let _ = close_poller_quiet(mut poller)
+        return .None
+    }
+    let events: Vec<std.sys.PollEvent> = Vec.new<std.sys.PollEvent>()
+    let done = false
+    let chunks = 0u64
+    while !done && chunks < MAX_RESPONSE_CHUNKS && data.len() < MAX_RESPONSE_BYTES {
+        events.clear()
+        let waited: Result<u64, std.sys.IoError> = try {
+            .Ok(std.sys.Poll.wait(mut poller, mut events, .Some(WAIT_SLICE_NS))?)
+        } catch {
+            error => .Err(error),
+        }
+        match waited {
+            .Err(_) => done = true,
+            .Ok(0u64) => done = true,
+            .Ok(_) => {
+                chunks += 1u64
+                let remaining = MAX_RESPONSE_BYTES - data.len()
+                let read: Result<u64, std.sys.IoError> = try {
+                    .Ok(std.sys.Net.recv_upto(fd, mut data, remaining)?)
+                } catch {
+                    error => .Err(error),
+                }
+                match read {
+                    .Ok(0u64) => done = true,
+                    .Ok(_) => (),
+                    .Err(_) => done = true,
+                }
+            },
+        }
+    }
+    let _ = close_poller_quiet(mut poller)
+    if data.is_empty() {
+        .None
+    } else {
+        .Some(data)
+    }
+}
+
+priv fn parse_class(data: [u8]) -> Option<str> {
+    let parsed: Result<str, std.json.Bad> = try {
+        let cursor: std.json.Cursor = std.json.Cursor.new(data)
+        let class_cursor = cursor.field("class")?
+        .Ok(class_cursor.as_str()?)
+    } catch {
+        error => .Err(error),
+    }
+    if parsed is .Ok(value) {
+        let trimmed = value.trim()
+        if trimmed.is_empty() {
+            .None
+        } else {
+            .Some(trimmed.clone())
+        }
+    } else {
+        .None
+    }
+}
+
+priv fn query_active_class() -> Option<str> needs {
+    std.sys.Env,
+    std.sys.Unix,
+    std.sys.Net,
+    std.sys.Poll,
+} {
+    let .Some(path) = socket_path() else {
+        return .None
+    }
+    let connected: Result<std.os.Fd, std.sys.IoError> = try {
+        .Ok(std.sys.Unix.connect(path)?)
+    } catch {
+        error => .Err(error),
+    }
+    let .Ok(fd) = connected else {
+        return .None
+    }
+    defer std.sys.Net.close_quiet(move fd)
+    let request: Vec<u8> = std.bytes.of_str(ACTIVE_WINDOW_REQUEST)
+    let sent: Result<(), std.sys.IoError> = try {
+        std.sys.Net.send(fd, request.view_of())?
+        .Ok(())
+    } catch {
+        error => .Err(error),
+    }
+    if sent is .Err(_) {
+        return .None
+    }
+    let nonblocking: Result<(), std.sys.IoError> = try {
+        std.sys.Net.set_nonblocking(fd, true)?
+        .Ok(())
+    } catch {
+        error => .Err(error),
+    }
+    if nonblocking is .Err(_) {
+        return .None
+    }
+    let .Some(data) = read_bounded(fd) else {
+        return .None
+    }
+    parse_class(data.view_of())
+}

@@ -11,7 +11,7 @@ pub const PREVIEW_TEXT_LIMIT: u64 = 16_384u64
 pub const MAX_RESULTS: u64 = 1_000u64
 
 /// Content-policy seam for turning a captured payload into an `EntryDraft`.
-pub service CapturePolicy {
+pub service Policy {
     fn draft(
         mime: str,
         payload: [u8],
@@ -21,7 +21,7 @@ pub service CapturePolicy {
 }
 
 /// Production policy adapter over `procheiro_core.build_draft`.
-pub layer CorePolicy: CapturePolicy {
+pub layer Policy.Core: Policy {
     fn draft(
         mime: str,
         payload: [u8],
@@ -103,8 +103,6 @@ priv fn replace_doc_entry(mut st: RuntimeState, move entry: procheiro_core.Entry
             st.docs[index].entry = move entry
         },
         .None => {
-            let id = entry.id
-            let _ = id
             let search_text: str = entry.preview.clone()
             st.docs.push(procheiro_core.SearchDoc {
                 entry,
@@ -160,7 +158,7 @@ priv fn load_index() -> Vec<procheiro_core.SearchDoc> needs { procheiro_core.Sto
     out
 }
 
-priv fn ingest_capture(mut st: RuntimeState, move offer: procheiro_daemon.backend.CapturedOffer) needs { procheiro_core.Store, CapturePolicy } {
+priv fn ingest_capture(mut st: RuntimeState, move offer: procheiro_daemon.backend.CapturedOffer) needs { procheiro_core.Store, Policy } {
     if st.paused {
         return
     }
@@ -170,7 +168,7 @@ priv fn ingest_capture(mut st: RuntimeState, move offer: procheiro_daemon.backen
     if procheiro_core.is_sensitive_mime(offer.mime) {
         return
     }
-    let built: Result<procheiro_core.EntryDraft, procheiro_core.PolicyError> = CapturePolicy.draft(
+    let built: Result<procheiro_core.EntryDraft, procheiro_core.PolicyError> = Policy.draft(
         offer.mime,
         offer.bytes.view_of(),
         st.config,
@@ -284,8 +282,8 @@ priv fn preview_response(request_id: u64, mut st: RuntimeState, id: u64) -> proc
         return store_error_response(request_id, procheiro_core.StoreError.NotFound)
     }
     let text = preview_text(mut st, stored)
-    let mut_thumb: Option<Vec<u8>> = stored.thumbnail
-    let thumbnail_base64: Option<str> = match mut_thumb {
+    let thumbnail: Option<Vec<u8>> = stored.thumbnail
+    let thumbnail_base64: Option<str> = match thumbnail {
         .Some(bytes) => if bytes.is_empty() {
             .None
         } else {
@@ -315,14 +313,7 @@ priv fn restore_offers(kind: procheiro_core.EntryKind, mime: str, move payload: 
     if kind is procheiro_core.EntryKind.Image {
         offers.push(procheiro_daemon.clipboard.RestoreOffer { mime: mime.clone(), bytes: payload })
     } else if base == "text/plain" {
-        let aliases: [str; 5] = [
-            "text/plain;charset=utf-8",
-            "text/plain",
-            "UTF8_STRING",
-            "TEXT",
-            "STRING",
-        ]
-        for alias in aliases {
+        for alias in procheiro_core.text_mime_aliases() {
             offers.push(procheiro_daemon.clipboard.RestoreOffer {
                 mime: alias.clone(),
                 bytes: payload.clone(),
@@ -334,44 +325,28 @@ priv fn restore_offers(kind: procheiro_core.EntryKind, mime: str, move payload: 
     offers
 }
 
-priv fn code_name(code: procheiro_core.ErrorCode) -> str {
-    match code {
-        .BadRequest => "bad_request",
-        .UnsupportedVersion => "unsupported_version",
-        .NotFound => "not_found",
-        .InvalidState => "invalid_state",
-        .TooLarge => "too_large",
-        .MalformedFrame => "malformed_frame",
-        .Io => "io",
-        .Internal => "internal",
-        .Unsupported => "unsupported",
+priv fn store_error_parts(error: procheiro_core.StoreError) -> (procheiro_core.ErrorCode, str) {
+    match error {
+        .NotFound => (procheiro_core.ErrorCode.NotFound, "entry not found"),
+        .TooLarge { .. } => (procheiro_core.ErrorCode.InvalidState, "entry exceeds the configured size limit"),
+        .EntryLimitReached { .. } | .QuotaExceeded { .. } => (procheiro_core.ErrorCode.InvalidState, "storage limit reached"),
+        .InvalidDraft { .. } => (procheiro_core.ErrorCode.InvalidState, "store rejected the entry"),
+        .InvalidConfig { .. } => (procheiro_core.ErrorCode.InvalidState, "invalid configuration"),
+        .Io { .. } => (procheiro_core.ErrorCode.Internal, "state directory is unavailable"),
+        .Database { .. } => (procheiro_core.ErrorCode.Internal, "database is unavailable"),
     }
 }
 
-priv fn store_error_message(error: procheiro_core.StoreError) -> str {
-    match error {
-        .NotFound => "entry not found",
-        .TooLarge { .. } => "entry exceeds the configured size limit",
-        .EntryLimitReached { .. } | .QuotaExceeded { .. } => "storage limit reached",
-        .InvalidDraft { .. } => "store rejected the entry",
-        .InvalidConfig { .. } => "invalid configuration",
-        .Io { .. } | .Database { .. } => "store is unavailable",
-    }
-}
-
-priv fn store_error_code(error: procheiro_core.StoreError) -> procheiro_core.ErrorCode {
-    match error {
-        .NotFound => procheiro_core.ErrorCode.NotFound,
-        .Io { .. } | .Database { .. } => procheiro_core.ErrorCode.Internal,
-        .InvalidConfig { .. } | .InvalidDraft { .. } => procheiro_core.ErrorCode.InvalidState,
-        .TooLarge { .. } | .EntryLimitReached { .. } | .QuotaExceeded { .. } => procheiro_core.ErrorCode.InvalidState,
-    }
+pub fn store_error_text(error: procheiro_core.StoreError) -> str {
+    let (_, text) = store_error_parts(error)
+    text
 }
 
 priv fn store_error_response(request_id: u64, error: procheiro_core.StoreError) -> procheiro_core.Response {
+    let (code, message) = store_error_parts(error)
     procheiro_core.Response.err(
         request_id,
-        procheiro_core.ErrorObject.new(store_error_code(error), store_error_message(error)),
+        procheiro_core.ErrorObject.new(code, message),
     )
 }
 
@@ -436,7 +411,7 @@ priv fn delete_response(request_id: u64, mut st: RuntimeState, id: u64) -> proch
     }
 }
 
-priv fn copy_response(request_id: u64, mut st: RuntimeState, id: u64) -> procheiro_core.Response needs { procheiro_core.Store, procheiro_daemon.backend.Clipboard } {
+priv fn copy_response(request_id: u64, mut st: RuntimeState, id: u64) -> procheiro_core.Response needs { procheiro_core.Store, procheiro_daemon.backend.ClipboardBackend } {
     let loaded: Result<procheiro_core.StoredEntry, procheiro_core.StoreError> = try {
         .Ok(procheiro_core.Store.get(id)?)
     } catch {
@@ -447,7 +422,7 @@ priv fn copy_response(request_id: u64, mut st: RuntimeState, id: u64) -> prochei
     }
     let entry = stored.entry
     let offers = restore_offers(entry.kind, entry.mime, move stored.payload)
-    let copied = procheiro_daemon.backend.Clipboard.restore(move offers)
+    let copied = procheiro_daemon.backend.ClipboardBackend.restore(move offers)
     if !copied {
         return procheiro_core.Response.ok(
             request_id,
@@ -472,7 +447,7 @@ priv fn copy_response(request_id: u64, mut st: RuntimeState, id: u64) -> prochei
     }
 }
 
-priv fn clear_response(request_id: u64, mut st: RuntimeState) -> procheiro_core.Response needs { procheiro_core.Store, procheiro_daemon.backend.Clipboard } {
+priv fn clear_response(request_id: u64, mut st: RuntimeState) -> procheiro_core.Response needs { procheiro_core.Store, procheiro_daemon.backend.ClipboardBackend } {
     let cleared: Result<procheiro_core.ClearReport, procheiro_core.StoreError> = try {
         .Ok(procheiro_core.Store.clear()?)
     } catch {
@@ -482,7 +457,7 @@ priv fn clear_response(request_id: u64, mut st: RuntimeState) -> procheiro_core.
         .Ok(value) => value,
         .Err(error) => return store_error_response(request_id, error),
     }
-    let selection_cleared = procheiro_daemon.backend.Clipboard.clear_selection()
+    let selection_cleared = procheiro_daemon.backend.ClipboardBackend.clear_selection()
     st.docs.clear()
     if report.entries_removed > 0u64
         || report.blobs_removed > 0u64
@@ -505,7 +480,7 @@ priv fn clear_response(request_id: u64, mut st: RuntimeState) -> procheiro_core.
     )
 }
 
-priv fn doctor_response(request_id: u64, st: RuntimeState) -> procheiro_core.Response needs { procheiro_core.Store, procheiro_daemon.backend.Clipboard } {
+priv fn doctor_response(request_id: u64, st: RuntimeState) -> procheiro_core.Response needs { procheiro_core.Store, procheiro_daemon.backend.ClipboardBackend } {
     let checks: Vec<procheiro_core.DoctorCheck> = Vec.new<procheiro_core.DoctorCheck>()
     let db_result: Result<u64, procheiro_core.StoreError> = try {
         .Ok(procheiro_core.Store.schema_version()?)
@@ -521,11 +496,11 @@ priv fn doctor_response(request_id: u64, st: RuntimeState) -> procheiro_core.Res
         .Err(error) => checks.push(procheiro_core.DoctorCheck {
             name: "database",
             passed: false,
-            detail: procheiro_core.bound_message("database unavailable: ${store_error_message(error)}"),
+            detail: procheiro_core.bound_message("database unavailable: ${procheiro_daemon.runtime.store_error_text(error)}"),
         }),
     }
-    let protocol = procheiro_daemon.backend.Clipboard.protocol_id()
-    let detail = procheiro_daemon.backend.Clipboard.protocol_detail()
+    let protocol = procheiro_daemon.backend.ClipboardBackend.protocol_id()
+    let detail = procheiro_daemon.backend.ClipboardBackend.protocol_detail()
     let protocol_ok = protocol == procheiro_daemon.wayland.PROTO_EXT || protocol == procheiro_daemon.wayland.PROTO_WLR
     let wayland_ok = protocol_ok && !st.backend_failed
     let wayland_detail = if st.backend_failed {
@@ -545,22 +520,20 @@ priv fn doctor_response(request_id: u64, st: RuntimeState) -> procheiro_core.Res
 }
 
 /// Daemon runtime layer implementing both the IPC `Router` and the event-loop `Control`.
-pub layer DaemonLayer(move config: procheiro_core.Config): procheiro_core.Router, Control
+pub layer Control.Daemon(move config: procheiro_core.Config): procheiro_core.Router, Control
     needs {
         procheiro_core.Store,
-        procheiro_daemon.backend.Clipboard,
-        CapturePolicy,
+        procheiro_daemon.backend.ClipboardBackend,
+        Policy,
         std.sys.Clock,
     } {
     let state: std.sync.Mutex<RuntimeState> = new_layer_state(config)
 
     fn status(request_id: u64) -> Option<procheiro_core.Response> {
-        std.sync.Mutex.with<RuntimeState, Option<procheiro_core.Response>>(
+        .Some(std.sync.Mutex.with<RuntimeState, procheiro_core.Response>(
             state,
-            |mut st: RuntimeState| -> Option<procheiro_core.Response> {
-                .Some(status_response(request_id, st))
-            },
-        )
+            |mut st: RuntimeState| -> procheiro_core.Response { status_response(request_id, st) },
+        ))
     }
 
     fn search(
@@ -570,105 +543,86 @@ pub layer DaemonLayer(move config: procheiro_core.Config): procheiro_core.Router
         pattern_mode: procheiro_core.SearchPatternMode,
         case_mode: procheiro_core.SearchCaseMode,
     ) -> Option<procheiro_core.Response> {
-        std.sync.Mutex.with<RuntimeState, Option<procheiro_core.Response>>(
+        .Some(std.sync.Mutex.with<RuntimeState, procheiro_core.Response>(
             state,
-            |mut st: RuntimeState| -> Option<procheiro_core.Response> {
+            |mut st: RuntimeState| -> procheiro_core.Response {
                 let results = search_state(st, query, limit, pattern_mode, case_mode)
-                .Some(procheiro_core.Response.ok(
-                    request_id,
-                    procheiro_core.ResultBody.Search(results),
-                ))
+                procheiro_core.Response.ok(request_id, procheiro_core.ResultBody.Search(results))
             },
-        )
+        ))
     }
 
     fn preview(request_id: u64, entry_id: u64) -> Option<procheiro_core.Response> {
-        std.sync.Mutex.with<RuntimeState, Option<procheiro_core.Response>>(
+        .Some(std.sync.Mutex.with<RuntimeState, procheiro_core.Response>(
             state,
-            |mut st: RuntimeState| -> Option<procheiro_core.Response> {
-                .Some(preview_response(request_id, mut st, entry_id))
-            },
-        )
+            |mut st: RuntimeState| -> procheiro_core.Response { preview_response(request_id, mut st, entry_id) },
+        ))
     }
 
     fn copy(request_id: u64, entry_id: u64) -> Option<procheiro_core.Response> {
-        std.sync.Mutex.with<RuntimeState, Option<procheiro_core.Response>>(
+        .Some(std.sync.Mutex.with<RuntimeState, procheiro_core.Response>(
             state,
-            |mut st: RuntimeState| -> Option<procheiro_core.Response> {
-                .Some(copy_response(request_id, mut st, entry_id))
-            },
-        )
+            |mut st: RuntimeState| -> procheiro_core.Response { copy_response(request_id, mut st, entry_id) },
+        ))
     }
 
     fn pin(request_id: u64, entry_id: u64, pinned: bool) -> Option<procheiro_core.Response> {
-        std.sync.Mutex.with<RuntimeState, Option<procheiro_core.Response>>(
+        .Some(std.sync.Mutex.with<RuntimeState, procheiro_core.Response>(
             state,
-            |mut st: RuntimeState| -> Option<procheiro_core.Response> {
-                .Some(pin_response(request_id, mut st, entry_id, pinned))
-            },
-        )
+            |mut st: RuntimeState| -> procheiro_core.Response { pin_response(request_id, mut st, entry_id, pinned) },
+        ))
     }
 
     fn delete(request_id: u64, entry_id: u64) -> Option<procheiro_core.Response> {
-        std.sync.Mutex.with<RuntimeState, Option<procheiro_core.Response>>(
+        .Some(std.sync.Mutex.with<RuntimeState, procheiro_core.Response>(
             state,
-            |mut st: RuntimeState| -> Option<procheiro_core.Response> {
-                .Some(delete_response(request_id, mut st, entry_id))
-            },
-        )
+            |mut st: RuntimeState| -> procheiro_core.Response { delete_response(request_id, mut st, entry_id) },
+        ))
     }
 
     fn pause(request_id: u64) -> Option<procheiro_core.Response> {
-        std.sync.Mutex.with<RuntimeState, Option<procheiro_core.Response>>(
+        .Some(std.sync.Mutex.with<RuntimeState, procheiro_core.Response>(
             state,
-            |mut st: RuntimeState| -> Option<procheiro_core.Response> {
+            |mut st: RuntimeState| -> procheiro_core.Response {
                 st.paused = true
-                .Some(procheiro_core.Response.ok(
-                    request_id,
-                    procheiro_core.ResultBody.Pause(procheiro_core.PauseResult { paused: true }),
-                ))
+                procheiro_daemon.backend.ClipboardBackend.set_paused(true)
+                procheiro_core.Response.ok(request_id, procheiro_core.ResultBody.Pause(procheiro_core.PauseResult { paused: true }))
             },
-        )
+        ))
     }
 
     fn resume(request_id: u64) -> Option<procheiro_core.Response> {
-        std.sync.Mutex.with<RuntimeState, Option<procheiro_core.Response>>(
+        .Some(std.sync.Mutex.with<RuntimeState, procheiro_core.Response>(
             state,
-            |mut st: RuntimeState| -> Option<procheiro_core.Response> {
+            |mut st: RuntimeState| -> procheiro_core.Response {
                 st.paused = false
-                .Some(procheiro_core.Response.ok(
-                    request_id,
-                    procheiro_core.ResultBody.Resume(procheiro_core.PauseResult { paused: false }),
-                ))
+                procheiro_daemon.backend.ClipboardBackend.set_paused(false)
+                procheiro_core.Response.ok(request_id, procheiro_core.ResultBody.Resume(procheiro_core.PauseResult { paused: false }))
             },
-        )
+        ))
     }
 
     fn clear(request_id: u64) -> Option<procheiro_core.Response> {
-        std.sync.Mutex.with<RuntimeState, Option<procheiro_core.Response>>(
+        .Some(std.sync.Mutex.with<RuntimeState, procheiro_core.Response>(
             state,
-            |mut st: RuntimeState| -> Option<procheiro_core.Response> {
-                .Some(clear_response(request_id, mut st))
-            },
-        )
+            |mut st: RuntimeState| -> procheiro_core.Response { clear_response(request_id, mut st) },
+        ))
     }
 
     fn doctor(request_id: u64) -> Option<procheiro_core.Response> {
-        std.sync.Mutex.with<RuntimeState, Option<procheiro_core.Response>>(
+        .Some(std.sync.Mutex.with<RuntimeState, procheiro_core.Response>(
             state,
-            |mut st: RuntimeState| -> Option<procheiro_core.Response> {
-                .Some(doctor_response(request_id, st))
-            },
-        )
+            |mut st: RuntimeState| -> procheiro_core.Response { doctor_response(request_id, st) },
+        ))
     }
 
     fn tick() -> bool {
         std.sync.Mutex.with<RuntimeState, bool>(
             state,
             |mut st: RuntimeState| -> bool {
-                let healthy = procheiro_daemon.backend.Clipboard.poll(0i32)
+                let healthy = procheiro_daemon.backend.ClipboardBackend.poll(0i32)
                 if healthy {
-                    let captures = procheiro_daemon.backend.Clipboard.take_captures()
+                    let captures = procheiro_daemon.backend.ClipboardBackend.take_captures()
                     for offer in move captures {
                         ingest_capture(mut st, move offer)
                     }
@@ -695,10 +649,10 @@ pub layer DaemonLayer(move config: procheiro_core.Config): procheiro_core.Router
     }
 
     fn busy() -> bool {
-        procheiro_daemon.backend.Clipboard.busy()
+        procheiro_daemon.backend.ClipboardBackend.busy()
     }
 
     fn shutdown() -> () {
-        procheiro_daemon.backend.Clipboard.shutdown()
+        procheiro_daemon.backend.ClipboardBackend.shutdown()
     }
 }

@@ -13,26 +13,6 @@ priv fn stderr_line(message: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(procheiro_core.bound_message(message))
 }
 
-priv fn path_problem(error: procheiro_core.PathError) -> str {
-    match error {
-        .MissingStateDir => "cannot determine state directory",
-        .MissingRuntimeDir => "XDG_RUNTIME_DIR is not set",
-        .RelativeRuntimeDir => "XDG_RUNTIME_DIR must be an absolute path",
-    }
-}
-
-priv fn store_problem(error: procheiro_core.StoreError) -> str {
-    match error {
-        .Io { .. } => "cannot prepare state directory",
-        .Database { .. } => "database unavailable",
-        .InvalidConfig { .. } => "invalid configuration",
-        .InvalidDraft { .. } => "invalid entry",
-        .TooLarge { .. } => "entry exceeds size limit",
-        .EntryLimitReached { .. } | .QuotaExceeded { .. } => "storage limit reached",
-        .NotFound => "entry not found",
-    }
-}
-
 priv fn server_problem(error: procheiro_core.ServerError) -> str {
     match error {
         .Path { .. } => "cannot resolve daemon paths",
@@ -200,24 +180,6 @@ priv fn process_slot(
     }
 }
 
-priv fn release_runtime(
-    mut poller: std.sys.Poller,
-    move watcher: std.sys.SignalWatcher,
-    move server: procheiro_core.Server,
-    paths: procheiro_core.Paths,
-) needs {
-    std.sys.Poll,
-    std.sys.Signals,
-    std.sys.Fs,
-    procheiro_daemon.runtime.Control,
-} {
-    procheiro_daemon.runtime.Control.shutdown()
-    let _ = close_poller_quiet(mut poller)
-    let _ = close_watcher_quiet(move watcher)
-    procheiro_core.Server.shutdown(move server)
-    let _ = remove_lock_quiet(paths.lock_path)
-}
-
 priv fn run_with_services(paths: procheiro_core.Paths) -> u8 needs {
     std.sys.Fs,
     std.sys.Stdio,
@@ -242,6 +204,9 @@ priv fn run_with_services(paths: procheiro_core.Paths) -> u8 needs {
             return 1u8
         },
     }
+    defer remove_lock_quiet(paths.lock_path)
+    defer procheiro_core.Server.shutdown(move server)
+    defer procheiro_daemon.runtime.Control.shutdown()
 
     let opened: Result<std.sys.Poller, std.sys.IoError> = try {
         .Ok(std.sys.Poll.open()?)
@@ -252,12 +217,10 @@ priv fn run_with_services(paths: procheiro_core.Paths) -> u8 needs {
         .Ok(value) => value,
         .Err(_) => {
             stderr_line("daemon: event loop unavailable")
-            procheiro_daemon.runtime.Control.shutdown()
-            procheiro_core.Server.shutdown(move server)
-            let _ = remove_lock_quiet(paths.lock_path)
             return 1u8
         },
     }
+    defer close_poller_quiet(mut poller)
 
     let watch_signals: Vec<std.sys.Signal> = [std.sys.Signal.Int, std.sys.Signal.Term]
     let watched: Result<std.sys.SignalWatcher, std.sys.IoError> = try {
@@ -269,13 +232,10 @@ priv fn run_with_services(paths: procheiro_core.Paths) -> u8 needs {
         .Ok(value) => value,
         .Err(_) => {
             stderr_line("daemon: signal handling unavailable")
-            procheiro_daemon.runtime.Control.shutdown()
-            let _ = close_poller_quiet(mut poller)
-            procheiro_core.Server.shutdown(move server)
-            let _ = remove_lock_quiet(paths.lock_path)
             return 1u8
         },
     }
+    defer close_watcher_quiet(move watcher)
 
     let listener_registered: Result<(), std.sys.IoError> = try {
         std.sys.Poll.register_fd(
@@ -290,11 +250,6 @@ priv fn run_with_services(paths: procheiro_core.Paths) -> u8 needs {
     }
     if listener_registered is .Err(_) {
         stderr_line("daemon: cannot watch IPC socket")
-        procheiro_daemon.runtime.Control.shutdown()
-        let _ = close_poller_quiet(mut poller)
-        let _ = close_watcher_quiet(move watcher)
-        procheiro_core.Server.shutdown(move server)
-        let _ = remove_lock_quiet(paths.lock_path)
         return 1u8
     }
     if std.sys.Signals.poll_fd(watcher) is .Some(signal_fd) {
@@ -311,11 +266,6 @@ priv fn run_with_services(paths: procheiro_core.Paths) -> u8 needs {
         }
         if signal_registered is .Err(_) {
             stderr_line("daemon: cannot watch signals")
-            procheiro_daemon.runtime.Control.shutdown()
-            let _ = close_poller_quiet(mut poller)
-            let _ = close_watcher_quiet(move watcher)
-            procheiro_core.Server.shutdown(move server)
-            let _ = remove_lock_quiet(paths.lock_path)
             return 1u8
         }
     }
@@ -339,8 +289,8 @@ priv fn run_with_services(paths: procheiro_core.Paths) -> u8 needs {
             exit_code = 2u8
             running = false
         } else {
-            for i in 0..events.len() {
-                let token = events[i].token.raw
+            for event in events {
+                let token = event.token.raw
                 if token == TOKEN_SIGNAL {
                     if drain_stop_signal(watcher) {
                         running = false
@@ -355,22 +305,12 @@ priv fn run_with_services(paths: procheiro_core.Paths) -> u8 needs {
         }
     }
 
-    let i: u64 = 0u64
-    while i < slots.len_linear() {
-        let held = std.mem.replace<Option<procheiro_core.Connection>>(mut slots[i], .None)
+    std.Vec.drain_with<Option<procheiro_core.Connection>>(move slots) { move held =>
         if move held is .Some(conn) {
             let _ = deregister_quiet(mut poller, procheiro_core.Connection.fd(conn))
             procheiro_core.Connection.close(move conn, mut subscribers)
         }
-        i += 1u64
     }
-    std.Vec.drain_with<Option<procheiro_core.Connection>>(move slots) { move held =>
-        if move held is .Some(conn) {
-            let spare = procheiro_core.Subscribers.new()
-            procheiro_core.Connection.close(move conn, mut spare)
-        }
-    }
-    release_runtime(mut poller, move watcher, move server, paths)
     exit_code
 }
 
@@ -393,7 +333,12 @@ priv fn prepare_daemon() -> Option<Prepared> needs {
     let paths = match resolved {
         .Ok(value) => value,
         .Err(error) => {
-            stderr_line("daemon: ${path_problem(error)}")
+            let reason = match error {
+                .MissingStateDir => "cannot determine state directory",
+                .MissingRuntimeDir => "XDG_RUNTIME_DIR is not set",
+                .RelativeRuntimeDir => "XDG_RUNTIME_DIR must be an absolute path",
+            }
+            stderr_line("daemon: ${reason}")
             return .None
         },
     }
@@ -406,7 +351,7 @@ priv fn prepare_daemon() -> Option<Prepared> needs {
     match prepared {
         .Ok(()) => (),
         .Err(store_error) => {
-            stderr_line("daemon: ${store_problem(store_error)}")
+            stderr_line("daemon: ${procheiro_daemon.runtime.store_error_text(store_error)}")
             return .None
         },
     }
@@ -451,9 +396,10 @@ pub fn main() -> u8 {
                     .Ok(provide {
                         sql.sqlite.Open(paths.db_path, .{}),
                         procheiro_core.SqliteStore(paths, procheiro_core.Config.defaults()),
-                        procheiro_daemon.backend.WaylandClipboard(move live),
-                        procheiro_daemon.runtime.CorePolicy,
-                        procheiro_daemon.runtime.DaemonLayer(procheiro_core.Config.defaults()),
+                        procheiro_daemon.backend.ClipboardBackend.Wayland(move live),
+                        procheiro_daemon.app_id.SourceAppId.Hyprland,
+                        procheiro_daemon.runtime.Policy.Core,
+                        procheiro_daemon.runtime.Control.Daemon(procheiro_core.Config.defaults()),
                     } {
                         run_with_services(paths)
                     })
