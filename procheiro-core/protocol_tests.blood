@@ -1,0 +1,305 @@
+namespace procheiro_core_tests
+
+priv fn sample_entry() -> procheiro_core.Entry {
+    procheiro_core.Entry {
+        id: 3u64,
+        kind: procheiro_core.EntryKind.Text,
+        mime: "text/plain;charset=utf-8",
+        preview: "hello world",
+        fingerprint: procheiro_core.dedup_fingerprint(b"hello world"),
+        byte_size: 11u64,
+        created_at: 10u64,
+        last_seen_at: 20u64,
+        last_used_at: 30u64,
+        seen_count: 2u64,
+        use_count: 1u64,
+        pinned: true,
+        app_id: .Some("foot"),
+    }
+}
+
+priv fn assert_command_roundtrip(move command: procheiro_core.Command) needs { std.test.Asserts } fails { procheiro_core.FrameError } {
+    let request = procheiro_core.Request.new(7u64, move command)
+    let frame = procheiro_core.encode_request_frame(request)?
+    let bytes = std.bytes.of_str(frame)
+    let back = procheiro_core.decode_request_frame(bytes.view_of())?
+    assert back.id == 7u64
+    assert back.version == procheiro_core.PROTOCOL_VERSION
+    assert back.command == request.command
+}
+
+priv fn assert_result_roundtrip(move result: procheiro_core.ResultBody) needs { std.test.Asserts } fails { procheiro_core.FrameError } {
+    let response = procheiro_core.Response.ok(9u64, move result)
+    let frame = procheiro_core.encode_response_frame(response)?
+    let bytes = std.bytes.of_str(frame)
+    let back = procheiro_core.decode_response_frame(bytes.view_of())?
+    assert back == response
+}
+
+priv fn request_error(frame: [u8]) -> Option<procheiro_core.FrameError> {
+    try {
+        let _ = procheiro_core.decode_request_frame(frame)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+priv fn response_error(frame: [u8]) -> Option<procheiro_core.FrameError> {
+    try {
+        let _ = procheiro_core.decode_response_frame(frame)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+test "commands round-trip through request frames" {
+    assert_command_roundtrip(procheiro_core.Command.Status)?
+    assert_command_roundtrip(procheiro_core.Command.Search { query: "git", limit: 25u64 })?
+    assert_command_roundtrip(procheiro_core.Command.Search { query: "url:example", limit: 50u64 })?
+    assert_command_roundtrip(procheiro_core.Command.Preview { id: 4u64 })?
+    assert_command_roundtrip(procheiro_core.Command.Copy { id: 4u64 })?
+    assert_command_roundtrip(procheiro_core.Command.Pin { id: 4u64, pinned: true })?
+    assert_command_roundtrip(procheiro_core.Command.Pin { id: 4u64, pinned: false })?
+    assert_command_roundtrip(procheiro_core.Command.Delete { id: 4u64 })?
+    assert_command_roundtrip(procheiro_core.Command.Pause)?
+    assert_command_roundtrip(procheiro_core.Command.Resume)?
+    assert_command_roundtrip(procheiro_core.Command.Clear)?
+    assert_command_roundtrip(procheiro_core.Command.Doctor)?
+    assert_command_roundtrip(procheiro_core.Command.Subscribe)?
+}
+
+test "request decoding fills the default search limit" {
+    let line = "{\"version\":1,\"id\":2,\"command\":{\"search\":{\"query\":\"x\"}}}\n"
+    let bytes = std.bytes.of_str(line)
+    let back = procheiro_core.decode_request_frame(bytes.view_of())?
+    assert back.command == procheiro_core.Command.Search { query: "x", limit: 50u64 }
+}
+
+test "results round-trip for every command" {
+    let entries: Vec<procheiro_core.Entry> = Vec.new<procheiro_core.Entry>()
+    entries.push(sample_entry())
+    assert_result_roundtrip(procheiro_core.ResultBody.Status(procheiro_core.StatusInfo {
+        paused: false,
+        entries: 3u64,
+        pinned: 1u64,
+        bytes: 1024u64,
+        daemon_version: "0.1.0",
+    }))?
+
+    assert_result_roundtrip(procheiro_core.ResultBody.Search(procheiro_core.SearchResults {
+        entries,
+        regex_error: .None,
+    }))?
+
+    assert_result_roundtrip(procheiro_core.ResultBody.Search(procheiro_core.SearchResults {
+        entries: Vec.new<procheiro_core.Entry>(),
+        regex_error: .Some("bad regex"),
+    }))?
+
+    assert_result_roundtrip(procheiro_core.ResultBody.Preview(procheiro_core.PreviewInfo {
+        entry: sample_entry(),
+        text: .Some("hello world"),
+        thumbnail_base64: .None,
+        thumbnail_mime: .None,
+    }))?
+
+    assert_result_roundtrip(procheiro_core.ResultBody.Preview(procheiro_core.PreviewInfo {
+        entry: sample_entry(),
+        text: .None,
+        thumbnail_base64: .Some("iVBORw0KGgo="),
+        thumbnail_mime: .Some("image/png"),
+    }))?
+
+    assert_result_roundtrip(procheiro_core.ResultBody.Copy(procheiro_core.CopyResult {
+        id: 3u64,
+        copied: true,
+    }))?
+
+    assert_result_roundtrip(procheiro_core.ResultBody.Pin(procheiro_core.EntryResult {
+        entry: sample_entry(),
+    }))?
+
+    assert_result_roundtrip(procheiro_core.ResultBody.Delete(procheiro_core.DeleteResult {
+        id: 3u64,
+        deleted: true,
+    }))?
+
+    assert_result_roundtrip(procheiro_core.ResultBody.Pause(procheiro_core.PauseResult { paused: true }))?
+    assert_result_roundtrip(procheiro_core.ResultBody.Resume(procheiro_core.PauseResult { paused: false }))?
+
+    assert_result_roundtrip(procheiro_core.ResultBody.Clear(procheiro_core.ClearResult {
+        entries_removed: 10u64,
+        blobs_removed: 4u64,
+        thumbnails_removed: 2u64,
+        caches_removed: 1u64,
+        entries_remaining: 0u64,
+        bytes_remaining: 0u64,
+        selection_cleared: true,
+    }))?
+
+    let checks: Vec<procheiro_core.DoctorCheck> = Vec.new<procheiro_core.DoctorCheck>()
+    checks.push(procheiro_core.DoctorCheck {
+        name: "socket",
+        passed: true,
+        detail: "reachable",
+    })
+    assert_result_roundtrip(procheiro_core.ResultBody.Doctor(procheiro_core.DoctorReport {
+        checks,
+    }))?
+
+    assert_result_roundtrip(procheiro_core.ResultBody.Subscribe(procheiro_core.SubscribeResult {
+        subscribed: true,
+    }))?
+}
+
+test "error responses round-trip and bound their message" {
+    let response = procheiro_core.Response.err(11u64, procheiro_core.ErrorObject.new(
+        procheiro_core.ErrorCode.NotFound,
+        "missing entry",
+    ))
+    let frame = procheiro_core.encode_response_frame(response)?
+    let bytes = std.bytes.of_str(frame)
+    let back = procheiro_core.decode_response_frame(bytes.view_of())?
+    assert back.version == procheiro_core.PROTOCOL_VERSION
+    assert back.id == 11u64
+    assert back.result is .None
+    assert back.error is .Some(err) && err.code == procheiro_core.ErrorCode.NotFound
+    assert back.error is .Some(err) && err.message == "missing entry"
+
+    let long: str = ""
+    for _ in 0..600u64 {
+        long.push("x")
+    }
+    let bounded = procheiro_core.ErrorObject.new(procheiro_core.ErrorCode.BadRequest, long)
+    assert bounded.message.len() == procheiro_core.MAX_ERROR_MESSAGE_BYTES
+
+    let wide: str = ""
+    wide.push("a")
+    for _ in 0..256u64 {
+        wide.push("é")
+    }
+    let cut = procheiro_core.bound_message(wide, 512u64)
+    assert cut.len() == 511u64
+}
+
+test "events round-trip and version-check" {
+    let event = procheiro_core.Event.new(procheiro_core.EventBody.Changed { revision: 5u64 })
+    let frame = procheiro_core.encode_event_frame(event)?
+    let bytes = std.bytes.of_str(frame)
+    let back = procheiro_core.decode_event_frame(bytes.view_of())?
+    assert back == event
+
+    let old = procheiro_core.Event { version: 2u32, event: procheiro_core.EventBody.Changed { revision: 6u64 } }
+    let old_frame = procheiro_core.encode_frame<procheiro_core.Event>(old)?
+    let old_bytes = std.bytes.of_str(old_frame)
+    let got: Option<procheiro_core.FrameError> = try {
+        let _ = procheiro_core.decode_event_frame(old_bytes.view_of())?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    assert got == .Some(procheiro_core.FrameError.UnsupportedVersion { expected: 1u32, found: 2u32 })
+}
+
+test "protocol version mismatches and malformed frames fail cleanly" {
+    let request = procheiro_core.Request { version: 2u32, id: 1u64, command: procheiro_core.Command.Status }
+    let frame = procheiro_core.encode_frame<procheiro_core.Request>(request)?
+    let bytes = std.bytes.of_str(frame)
+    assert request_error(bytes.view_of()) == .Some(procheiro_core.FrameError.UnsupportedVersion {
+        expected: 1u32,
+        found: 2u32,
+    })
+
+    assert request_error(b"") == .Some(procheiro_core.FrameError.Empty)
+    assert request_error(b"{\"version\":1,\"id\":1,\"command\":\"status\"}") == .Some(procheiro_core.FrameError.MissingNewline)
+    assert request_error(b"not json\n") == .Some(procheiro_core.FrameError.MalformedJson)
+    assert request_error(b"{}\n") == .Some(procheiro_core.FrameError.MalformedJson)
+    assert request_error(b"{\"version\":1,\n\"id\":1,\"command\":\"status\"}\n") == .Some(procheiro_core.FrameError.EmbeddedNewline)
+
+    let too_big: Option<procheiro_core.FrameError> = try {
+        let _ = procheiro_core.encode_frame<procheiro_core.Request>(
+            procheiro_core.Request.new(1u64, procheiro_core.Command.Status),
+            8u64,
+        )?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    assert too_big == .Some(procheiro_core.FrameError.TooLarge { limit: 8u64 })
+
+    let small_decode: Option<procheiro_core.FrameError> = try {
+        let _ = procheiro_core.decode_frame<procheiro_core.Request>(
+            b"{\"version\":1,\"id\":1,\"command\":\"status\"}\n",
+            8u64,
+        )?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    assert small_decode == .Some(procheiro_core.FrameError.TooLarge { limit: 8u64 })
+}
+
+test "response shape validation rejects missing or duplicate bodies" {
+    let missing = std.bytes.of_str("{\"version\":1,\"id\":1}\n")
+    assert response_error(missing.view_of()) == .Some(procheiro_core.FrameError.InvalidResponse)
+
+    let empty = procheiro_core.Response { version: 1u32, id: 1u64, result: .None, error: .None }
+    let encoded_empty: Option<procheiro_core.FrameError> = try {
+        let _ = procheiro_core.encode_response_frame(empty)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    assert encoded_empty == .Some(procheiro_core.FrameError.InvalidResponse)
+
+    let both = procheiro_core.Response {
+        version: 1u32,
+        id: 1u64,
+        result: .Some(procheiro_core.ResultBody.Pause(procheiro_core.PauseResult { paused: true })),
+        error: .Some(procheiro_core.ErrorObject.new(procheiro_core.ErrorCode.Internal, "boom")),
+    }
+    let encoded_both: Option<procheiro_core.FrameError> = try {
+        let _ = procheiro_core.encode_response_frame(both)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    assert encoded_both == .Some(procheiro_core.FrameError.InvalidResponse)
+
+    let frame = procheiro_core.encode_frame<procheiro_core.Response>(both)?
+    let frame_bytes = std.bytes.of_str(frame)
+    assert response_error(frame_bytes.view_of()) == .Some(procheiro_core.FrameError.InvalidResponse)
+}
+
+test "error message bound applies on encode and decode" {
+    let long: str = ""
+    for _ in 0..600u64 {
+        long.push("x")
+    }
+    let raw = procheiro_core.Response {
+        version: 1u32,
+        id: 5u64,
+        result: .None,
+        error: .Some(procheiro_core.ErrorObject {
+            code: procheiro_core.ErrorCode.BadRequest,
+            message: long.clone(),
+        }),
+    }
+    let encoded_bad: Option<procheiro_core.FrameError> = try {
+        let _ = procheiro_core.encode_response_frame(raw)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    assert encoded_bad == .Some(procheiro_core.FrameError.ErrorMessageTooLong {
+        limit: procheiro_core.MAX_ERROR_MESSAGE_BYTES,
+    })
+
+    let frame = procheiro_core.encode_frame<procheiro_core.Response>(raw)?
+    let frame_bytes = std.bytes.of_str(frame)
+    assert response_error(frame_bytes.view_of()) == .Some(procheiro_core.FrameError.ErrorMessageTooLong {
+        limit: procheiro_core.MAX_ERROR_MESSAGE_BYTES,
+    })
+}

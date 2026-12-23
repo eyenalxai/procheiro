@@ -1,0 +1,74 @@
+namespace procheiro_core_tests
+
+test "entry kinds encode as lowercase names" {
+    assert std.json.encode(procheiro_core.EntryKind.Text) == "\"text\""
+    assert std.json.encode(procheiro_core.EntryKind.Url) == "\"url\""
+    assert std.json.encode(procheiro_core.EntryKind.File) == "\"file\""
+    assert std.json.encode(procheiro_core.EntryKind.Image) == "\"image\""
+    let back: procheiro_core.EntryKind = std.json.decode<procheiro_core.EntryKind>("\"image\"")?
+    assert back == procheiro_core.EntryKind.Image
+    assert procheiro_core.ENTRY_KIND_COUNT == 4u64
+}
+
+test "dedup fingerprint is deterministic and distinguishes payloads" {
+    let a: str = procheiro_core.dedup_fingerprint(b"alpha")
+    let b: str = procheiro_core.dedup_fingerprint(b"alpha")
+    let c: str = procheiro_core.dedup_fingerprint(b"beta")
+    assert a == b
+    assert a != c
+    assert a.len() == 32u64
+    assert std.enc.is_lower_hex(a)
+}
+
+test "entry and draft carry settled metadata fields" {
+    let image = procheiro_core.ImageInfo {
+        format: "png",
+        mime: "image/png",
+        width: 640u64,
+        height: 480u64,
+        has_alpha: true,
+        animated: false,
+        thumbnail_width: 256u64,
+        thumbnail_height: 192u64,
+    }
+    let url = procheiro_core.UrlInfo {
+        canonical: "https://example.com/a?x=1#frag",
+        dedup_key: "https://example.com/a?x=1",
+        display: "example.com/a?x=1",
+        title: .Some("Example"),
+    }
+    let entry = procheiro_core.Entry {
+        id: 7u64,
+        kind: procheiro_core.EntryKind.Url,
+        mime: "text/uri-list",
+        preview: "https://example.com/a?x=1",
+        fingerprint: procheiro_core.dedup_fingerprint(b"https://example.com/a?x=1"),
+        byte_size: 44u64,
+        created_at: 100u64,
+        last_seen_at: 101u64,
+        last_used_at: 102u64,
+        seen_count: 2u64,
+        use_count: 1u64,
+        pinned: true,
+        app_id: .Some("foot"),
+        image: .Some(image.clone()),
+        url: .Some(url.clone()),
+    }
+    let draft = procheiro_core.EntryDraft {
+        kind: entry.kind,
+        mime: entry.mime.clone(),
+        preview: entry.preview.clone(),
+        payload: std.bytes.of_str("https://example.com/a?x=1"),
+        search_text: "https://example.com/a?x=1",
+        fingerprint: entry.fingerprint.clone(),
+        byte_size: entry.byte_size,
+        app_id: .Some("foot"),
+        image: .Some(image.clone()),
+        url: .Some(url.clone()),
+        thumbnail: .Some(std.bytes.of_str("thumb")),
+    }
+    assert draft.kind == procheiro_core.EntryKind.Url
+    assert draft.image is .Some(info) && info.width == 640u64
+    assert draft.url is .Some(info) && info.title is .Some("Example")
+    assert procheiro_core.SENSITIVE_MIME == "x-kde-passwordManagerHint"
+}

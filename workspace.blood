@@ -1,0 +1,4 @@
+/// Procheiro workspace: shared core library plus daemon, picker, and client binaries.
+Workspace {
+    members: ["procheiro-core", "procheiro-daemon", "procheiro-picker", "procheiro-client"]
+}

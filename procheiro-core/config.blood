@@ -1,0 +1,178 @@
+/// Configuration, settled bounds, validation, and XDG path layout.
+namespace procheiro_core
+
+/// Default entry cap.
+pub const DEFAULT_MAX_ENTRIES: u64 = 1_000u64
+/// Default text capture limit (2 MiB).
+pub const DEFAULT_MAX_TEXT_BYTES: u64 = 2u64 * 1024u64 * 1024u64
+/// Default URL capture limit (64 KiB).
+pub const DEFAULT_MAX_URL_BYTES: u64 = 64u64 * 1024u64
+/// Default image capture limit (32 MiB).
+pub const DEFAULT_MAX_IMAGE_BYTES: u64 = 32u64 * 1024u64 * 1024u64
+/// Hard ceiling for an image capture (64 MiB).
+pub const MAX_IMAGE_BYTES_HARD: u64 = 64u64 * 1024u64 * 1024u64
+/// Default and hard ceiling for decoded image pixels (32 megapixels).
+pub const DEFAULT_MAX_DECODED_PIXELS: u64 = 32_000_000u64
+/// Hard ceiling for decoded image pixels.
+pub const MAX_DECODED_PIXELS_HARD: u64 = DEFAULT_MAX_DECODED_PIXELS
+/// Default and hard ceiling for the thumbnail's longest edge.
+pub const DEFAULT_THUMBNAIL_MAX_PX: u64 = 256u64
+/// Hard ceiling for the thumbnail's longest edge.
+pub const THUMBNAIL_MAX_PX_HARD: u64 = DEFAULT_THUMBNAIL_MAX_PX
+/// Default blob quota (512 MiB).
+pub const DEFAULT_BLOB_QUOTA_BYTES: u64 = 512u64 * 1024u64 * 1024u64
+/// Default normalized search excerpt cap (16 KiB) and its hard ceiling.
+pub const DEFAULT_SEARCH_EXCERPT_BYTES: u64 = 16u64 * 1024u64
+/// Hard ceiling for the normalized search excerpt.
+pub const SEARCH_EXCERPT_BYTES_HARD: u64 = DEFAULT_SEARCH_EXCERPT_BYTES
+/// TTL is off by default.
+pub const DEFAULT_TTL_SECONDS: u64 = 0u64
+
+/// Application state directory name.
+pub const STATE_DIR_NAME: str = "procheiro"
+/// Runtime directory name.
+pub const RUNTIME_DIR_NAME: str = "procheiro"
+/// Database file name inside the state directory.
+pub const DB_FILE_NAME: str = "history.db"
+/// Directory holding content-addressed original payloads.
+pub const BLOBS_DIR_NAME: str = "blobs"
+/// Directory holding thumbnails.
+pub const THUMBS_DIR_NAME: str = "thumbs"
+/// Unix socket file name inside the runtime directory.
+pub const SOCKET_FILE_NAME: str = "procheiro.sock"
+/// Single-daemon lock file name inside the runtime directory.
+pub const LOCK_FILE_NAME: str = "procheiro.lock"
+
+/// Configured capture, retention, and storage bounds. Pinned entries are always exempt
+/// from LRU eviction; TTL `0` means off.
+@derive(std.Json, Copy, std.Eq, std.Show)
+pub struct Bounds {
+    pub max_entries: u64 = DEFAULT_MAX_ENTRIES,
+    pub max_text_bytes: u64 = DEFAULT_MAX_TEXT_BYTES,
+    pub max_url_bytes: u64 = DEFAULT_MAX_URL_BYTES,
+    pub max_image_bytes: u64 = DEFAULT_MAX_IMAGE_BYTES,
+    pub max_decoded_pixels: u64 = DEFAULT_MAX_DECODED_PIXELS,
+    pub thumbnail_max_px: u64 = DEFAULT_THUMBNAIL_MAX_PX,
+    pub blob_quota_bytes: u64 = DEFAULT_BLOB_QUOTA_BYTES,
+    pub ttl_seconds: u64 = DEFAULT_TTL_SECONDS,
+}
+
+/// Reasons a configuration is rejected.
+@derive(Copy, std.Eq, std.Show)
+pub enum ConfigError {
+    InvalidMaxEntries,
+    InvalidMaxTextBytes,
+    InvalidMaxUrlBytes,
+    InvalidMaxImageBytes,
+    InvalidMaxDecodedPixels,
+    InvalidThumbnailMaxPx,
+    InvalidBlobQuota,
+    InvalidSearchExcerptBytes,
+    EmptyExcludedAppId,
+}
+
+/// Application configuration: bounds plus capture and privacy switches.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Config {
+    pub bounds: Bounds = Bounds {},
+    pub search_excerpt_bytes: u64 = DEFAULT_SEARCH_EXCERPT_BYTES,
+    pub excluded_app_ids: Vec<str> = Vec.new<str>(),
+    pub capture_primary: bool = false,
+}
+
+/// Returns the default bounds.
+pub fn Bounds.defaults() -> Bounds {
+    Bounds {}
+}
+
+/// Returns the default configuration.
+pub fn Config.defaults() -> Config {
+    Config {}
+}
+
+/// Validates bounds against positive values and hard ceilings.
+pub fn Bounds.validate(b: Bounds) -> () fails { ConfigError } {
+    if b.max_entries == 0u64 {
+        fail ConfigError.InvalidMaxEntries
+    }
+    if b.max_text_bytes == 0u64 {
+        fail ConfigError.InvalidMaxTextBytes
+    }
+    if b.max_url_bytes == 0u64 {
+        fail ConfigError.InvalidMaxUrlBytes
+    }
+    if b.max_image_bytes == 0u64 || b.max_image_bytes > MAX_IMAGE_BYTES_HARD {
+        fail ConfigError.InvalidMaxImageBytes
+    }
+    if b.max_decoded_pixels == 0u64 || b.max_decoded_pixels > MAX_DECODED_PIXELS_HARD {
+        fail ConfigError.InvalidMaxDecodedPixels
+    }
+    if b.thumbnail_max_px == 0u64 || b.thumbnail_max_px > THUMBNAIL_MAX_PX_HARD {
+        fail ConfigError.InvalidThumbnailMaxPx
+    }
+    if b.blob_quota_bytes == 0u64 {
+        fail ConfigError.InvalidBlobQuota
+    }
+}
+
+/// Validates the full configuration.
+pub fn Config.validate(c: Config) -> () fails { ConfigError } {
+    Bounds.validate(c.bounds)?
+    if c.search_excerpt_bytes == 0u64 || c.search_excerpt_bytes > SEARCH_EXCERPT_BYTES_HARD {
+        fail ConfigError.InvalidSearchExcerptBytes
+    }
+    for app_id in c.excluded_app_ids {
+        if app_id.trim().is_empty() {
+            fail ConfigError.EmptyExcludedAppId
+        }
+    }
+}
+
+/// Derived XDG paths for the daemon and clients.
+@derive(std.Eq, std.Show)
+pub struct Paths {
+    pub state_dir: str,
+    pub runtime_dir: str,
+    pub db_path: str,
+    pub blobs_dir: str,
+    pub thumbs_dir: str,
+    pub socket_path: str,
+    pub lock_path: str,
+}
+
+/// Reasons path resolution can fail.
+@derive(Copy, std.Eq, std.Show)
+pub enum PathError {
+    MissingStateDir,
+    MissingRuntimeDir,
+    RelativeRuntimeDir,
+}
+
+/// Resolves `$XDG_STATE_HOME/procheiro` and `$XDG_RUNTIME_DIR/procheiro`.
+pub fn Paths.resolve() -> Paths needs { std.sys.Env } fails { PathError } {
+    let state_base: str = match std.sys.state_dir() {
+        .Some(value) => value,
+        .None => fail PathError.MissingStateDir,
+    }
+    let runtime_base: str = match std.sys.Env.var("XDG_RUNTIME_DIR") {
+        .Some(value) => value,
+        .None => fail PathError.MissingRuntimeDir,
+    }
+    if runtime_base.is_empty() {
+        fail PathError.MissingRuntimeDir
+    }
+    if !std.path.is_abs(runtime_base) {
+        fail PathError.RelativeRuntimeDir
+    }
+    let state_dir: str = std.path.join(state_base, STATE_DIR_NAME)
+    let runtime_dir: str = std.path.join(runtime_base, RUNTIME_DIR_NAME)
+    Paths {
+        state_dir,
+        runtime_dir,
+        db_path: std.path.join(state_dir, DB_FILE_NAME),
+        blobs_dir: std.path.join(state_dir, BLOBS_DIR_NAME),
+        thumbs_dir: std.path.join(state_dir, THUMBS_DIR_NAME),
+        socket_path: std.path.join(runtime_dir, SOCKET_FILE_NAME),
+        lock_path: std.path.join(runtime_dir, LOCK_FILE_NAME),
+    }
+}

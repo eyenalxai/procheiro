@@ -1,0 +1,8 @@
+/// Procheiro daemon entry point. Capture, storage, search, and IPC land in later work.
+Package {
+    name: "procheiro-daemon"
+    version: "0.1.0"
+    src: "."
+    entry: "procheiro_daemon.main"
+    deps: [Dep { name: "procheiro-core", source: .Path { path: "../procheiro-core" } }]
+}

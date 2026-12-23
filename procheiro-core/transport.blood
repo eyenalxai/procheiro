@@ -1,0 +1,149 @@
+/// Bounded client transport over the owner-only Unix stream socket.
+namespace procheiro_core
+
+/// Transport and framing failure with a bounded message.
+@derive(std.Eq, std.Show)
+pub enum TransportError {
+    Closed,
+    Connect { message: str },
+    Io { message: str },
+    Frame { error: procheiro_core.FrameError },
+    Protocol { message: str },
+}
+
+/// Buffered newline-frame reader. Leftover bytes after one frame stay buffered for the next.
+pub struct FrameReader {
+    priv buf: std.bytes.Bytes,
+    priv max_frame_bytes: u64,
+}
+
+/// Creates a frame reader bounded by `max_frame_bytes`, capped at the protocol hard limit.
+pub fn FrameReader.new(max_frame_bytes: u64) -> FrameReader {
+    let limit: u64 = if max_frame_bytes > procheiro_core.MAX_FRAME_BYTES {
+        procheiro_core.MAX_FRAME_BYTES
+    } else {
+        max_frame_bytes
+    }
+    FrameReader { buf: std.bytes.Bytes.with_capacity(4096u64), max_frame_bytes: limit }
+}
+
+priv fn find_newline(bytes: [u8]) -> Option<u64> {
+    for i in 0..bytes.len() {
+        if bytes[i] == 10u8 {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn io_message(e: std.sys.IoError) -> str {
+    procheiro_core.bound_message(std.text.show(e), procheiro_core.MAX_ERROR_MESSAGE_BYTES)
+}
+
+/// Reads one complete newline-terminated frame from `fd`. Fails cleanly on EOF, an
+/// unterminated frame, or a frame over the limit.
+pub fn FrameReader.read_frame(mut r: FrameReader, fd: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Net } fails { TransportError } {
+    loop {
+        let current: [u8] = r.buf.view_of()
+        if find_newline(current) is .Some(nl) {
+            let frame_len: u64 = nl + 1u64
+            if frame_len > r.max_frame_bytes {
+                fail TransportError.Frame { error: procheiro_core.FrameError.TooLarge { limit: r.max_frame_bytes } }
+            }
+            let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(frame_len)
+            out.push_bytes(current[0u64..frame_len])
+            r.buf.consume(frame_len)
+            return out
+        }
+        if r.buf.len() >= r.max_frame_bytes {
+            fail TransportError.Frame { error: procheiro_core.FrameError.TooLarge { limit: r.max_frame_bytes } }
+        }
+        let want: u64 = r.max_frame_bytes - r.buf.len()
+        let n: u64 = try {
+            std.sys.Net.recv_upto(fd, mut r.buf, want)?
+        } catch {
+            e => fail TransportError.Io { message: io_message(e) },
+        }
+        if n == 0u64 {
+            if r.buf.len() == 0u64 {
+                fail TransportError.Closed
+            }
+            fail TransportError.Frame { error: procheiro_core.FrameError.MissingNewline }
+        }
+    }
+}
+
+/// Connects to the Unix socket at `path` and verifies the peer runs as the current user.
+pub fn connect(path: str) -> std.os.Fd needs { std.sys.Unix, std.sys.Net } fails { TransportError } {
+    let fd: std.os.Fd = try {
+        std.sys.Unix.connect(path)?
+    } catch {
+        e => fail TransportError.Connect { message: io_message(e) },
+    }
+    let expected: u32 = match std.os.current_euid() {
+        .Some(uid) => uid,
+        .None => {
+            std.sys.Net.close_quiet(move fd)
+            fail TransportError.Protocol { message: "current user is unavailable" }
+        },
+    }
+    let peer_uid: u32 = try {
+        let peer = std.sys.Unix.peer(fd)?
+        peer.uid()
+    } catch {
+        e => {
+            std.sys.Net.close_quiet(move fd)
+            fail TransportError.Connect { message: io_message(e) }
+        },
+    }
+    if peer_uid != expected {
+        std.sys.Net.close_quiet(move fd)
+        fail TransportError.Connect { message: "socket peer is not the current user" }
+    }
+    fd
+}
+
+/// Sends one request frame.
+pub fn send_request(fd: std.os.Fd, request: procheiro_core.Request, max_frame_bytes: u64 = procheiro_core.MAX_FRAME_BYTES) -> () needs { std.sys.Net } fails { TransportError } {
+    let frame: str = try {
+        procheiro_core.encode_request_frame(request)?
+    } catch {
+        e => fail TransportError.Frame { error: e },
+    }
+    if frame.len() > max_frame_bytes {
+        fail TransportError.Frame { error: procheiro_core.FrameError.TooLarge { limit: max_frame_bytes } }
+    }
+    let bytes: Vec<u8> = std.bytes.of_str(frame)
+    try {
+        std.sys.Net.send(fd, bytes)?
+    } catch {
+        e => fail TransportError.Io { message: io_message(e) },
+    }
+}
+
+/// Reads and decodes one response frame.
+pub fn read_response(fd: std.os.Fd, mut reader: FrameReader) -> procheiro_core.Response needs { std.sys.Net } fails { TransportError } {
+    let frame: std.bytes.Bytes = reader.read_frame(fd)?
+    try {
+        procheiro_core.decode_response_frame(frame.view_of())?
+    } catch {
+        e => fail TransportError.Frame { error: e },
+    }
+}
+
+/// Reads and decodes one event frame.
+pub fn read_event(fd: std.os.Fd, mut reader: FrameReader) -> procheiro_core.Event needs { std.sys.Net } fails { TransportError } {
+    let frame: std.bytes.Bytes = reader.read_frame(fd)?
+    try {
+        procheiro_core.decode_event_frame(frame.view_of())?
+    } catch {
+        e => fail TransportError.Frame { error: e },
+    }
+}
+
+/// Sends one request and reads its response on a fresh reader.
+pub fn call(fd: std.os.Fd, id: u64, command: procheiro_core.Command, max_frame_bytes: u64 = procheiro_core.MAX_FRAME_BYTES) -> procheiro_core.Response needs { std.sys.Net } fails { TransportError } {
+    send_request(fd, procheiro_core.Request.new(id, command.clone()), max_frame_bytes)?
+    let reader: FrameReader = FrameReader.new(max_frame_bytes)
+    read_response(fd, mut reader)?
+}
