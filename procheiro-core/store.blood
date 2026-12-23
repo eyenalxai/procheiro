@@ -65,8 +65,10 @@ pub struct Usage {
     pub bytes: u64,
 }
 
-/// Result of clearing owned data, reporting removed counts and what remains.
-@derive(Copy, std.Eq, std.Show)
+/// Result of clearing owned data, reporting removed counts and what remains. Deletion is logical
+/// only; physical storage erasure is not guaranteed. `bytes_remaining` sums remaining originals,
+/// thumbnails, and cache bytes.
+@derive(std.Eq, std.Show)
 pub struct ClearReport {
     pub entries_removed: u64,
     pub blobs_removed: u64,
@@ -75,16 +77,20 @@ pub struct ClearReport {
     pub entries_remaining: u64,
     pub blobs_remaining: u64,
     pub thumbnails_remaining: u64,
+    pub caches_remaining: u64,
     pub bytes_remaining: u64,
+    pub cache_bytes_remaining: u64,
 }
 
 /// Local history store operations. Entry timestamps are Unix seconds from `std.sys.Clock`.
 pub service Store {
     /// Inserts a draft under its non-security dedup fingerprint. A duplicate merges counts and
-    /// metadata, keeps the stored original payload and created_at, and promotes the entry.
-    /// Retention enforces `max_entries`, `ttl_seconds` when non-zero, and `blob_quota_bytes`
-    /// (originals plus thumbnails) by evicting least-recent unpinned entries; pinned entries are
-    /// exempt. `evicted` lists removed ids.
+    /// metadata, keeps the stored original payload and created_at, and promotes the entry. An
+    /// incoming thumbnail replaces the stored thumbnail; changed image metadata without an
+    /// incoming thumbnail clears the stale thumbnail reference/content. Retention enforces
+    /// `max_entries`, `ttl_seconds` when non-zero, and `blob_quota_bytes` (originals plus
+    /// thumbnails) by evicting least-recent unpinned entries; pinned entries are exempt.
+    /// `evicted` lists removed ids.
     fn insert(move draft: EntryDraft) -> InsertResult fails { StoreError };
     /// Returns entry metadata, original payload, normalized search text, and thumbnail bytes.
     fn get(id: u64) -> StoredEntry fails { StoreError };
@@ -98,7 +104,8 @@ pub service Store {
     fn delete(id: u64) -> bool fails { StoreError };
     /// Records a copy/use, incrementing use_count and refreshing last_used_at and recency.
     fn mark_used(id: u64) -> Entry fails { StoreError };
-    /// Deletes all owned rows, content-addressed originals, thumbnails, and `cache/` files.
+    /// Deletes all owned rows, content-addressed originals, thumbnails, and `cache/` files,
+    /// reporting logical deletions and any remains (including cache leftovers).
     fn clear() -> ClearReport fails { StoreError };
     /// Reports entry counts and on-disk original/thumbnail counts and bytes.
     fn usage() -> Usage fails { StoreError };
@@ -247,78 +254,56 @@ priv fn opt_text(value: Option<str>) -> sql.Val {
 }
 
 priv fn kind_to_str(kind: EntryKind) -> str {
-    match kind {
-        EntryKind.Text => "text",
-        EntryKind.Url => "url",
-        EntryKind.File => "file",
-        EntryKind.Image => "image",
-    }
+    let encoded: str = std.json.encode(kind)
+    encoded[1u64..encoded.len() - 1u64].clone()
 }
 
 priv fn kind_from_str(value: str) -> EntryKind fails { StoreError } {
-    if value == "text" {
-        return EntryKind.Text
+    let encoded: str = "\"$value\""
+    try {
+        std.json.decode<EntryKind>(encoded)?
+    } catch {
+        std.json.Bad { .. } => fail StoreError.Database { message: "invalid stored entry kind" },
     }
-    if value == "url" {
-        return EntryKind.Url
+}
+
+priv fn require_text(value: Option<str>, message: str) -> str fails { StoreError } {
+    if value is .Some(text) {
+        return text.clone()
     }
-    if value == "file" {
-        return EntryKind.File
-    }
-    if value == "image" {
-        return EntryKind.Image
-    }
-    fail StoreError.Database { message: "invalid stored entry kind" }
+    fail StoreError.Database { message: message.clone() }
 }
 
 priv fn row_to_entry(row: EntryRow) -> Entry fails { StoreError } {
     let kind: EntryKind = kind_from_str(row.kind)?
-    let image: Option<ImageInfo> = match row.image_format {
-        .Some(format) => {
-            let mime: str = match row.image_mime {
-                .Some(value) => value.clone(),
-                .None => fail StoreError.Database { message: "missing image MIME metadata" },
-            }
-            .Some(ImageInfo {
-                format: format.clone(),
-                mime,
-                width: row.image_width,
-                height: row.image_height,
-                has_alpha: row.image_has_alpha,
-                animated: row.image_animated,
-                thumbnail_width: row.image_thumbnail_width,
-                thumbnail_height: row.image_thumbnail_height,
-            })
-        },
-        .None => .None,
+    let image: Option<ImageInfo> = if row.image_format is .Some(format) {
+        let mime: str = require_text(row.image_mime, "missing image MIME metadata")?
+        .Some(ImageInfo {
+            format: format.clone(),
+            mime,
+            width: row.image_width,
+            height: row.image_height,
+            has_alpha: row.image_has_alpha,
+            animated: row.image_animated,
+            thumbnail_width: row.image_thumbnail_width,
+            thumbnail_height: row.image_thumbnail_height,
+        })
+    } else {
+        .None
     }
-    let url: Option<UrlInfo> = match row.url_canonical {
-        .Some(canonical) => {
-            let dedup_key: str = match row.url_dedup_key {
-                .Some(value) => value.clone(),
-                .None => fail StoreError.Database { message: "missing URL dedup metadata" },
-            }
-            let display: str = match row.url_display {
-                .Some(value) => value.clone(),
-                .None => fail StoreError.Database { message: "missing URL display metadata" },
-            }
-            let title: Option<str> = match row.url_title {
-                .Some(value) => .Some(value.clone()),
-                .None => .None,
-            }
-            .Some(UrlInfo {
-                canonical: canonical.clone(),
-                dedup_key,
-                display,
-                title,
-            })
-        },
-        .None => .None,
+    let url: Option<UrlInfo> = if row.url_canonical is .Some(canonical) {
+        let dedup_key: str = require_text(row.url_dedup_key, "missing URL dedup metadata")?
+        let display: str = require_text(row.url_display, "missing URL display metadata")?
+        .Some(UrlInfo {
+            canonical: canonical.clone(),
+            dedup_key,
+            display,
+            title: row.url_title.clone(),
+        })
+    } else {
+        .None
     }
-    let app_id: Option<str> = match row.app_id {
-        .Some(value) => .Some(value.clone()),
-        .None => .None,
-    }
+    let app_id: Option<str> = row.app_id.clone()
     let mime: str = row.mime.clone()
     let preview: str = row.preview.clone()
     let fingerprint: str = row.fingerprint.clone()
@@ -546,8 +531,8 @@ priv fn scan_tree(root: str) -> (u64, u64) needs { std.sys.Fs } fails { StoreErr
         for entry in entries {
             let child: str = std.path.join(dir, entry.name)
             match entry.kind {
-                std.sys.FileKind.Dir => stack.push(child),
-                std.sys.FileKind.File => {
+                .Dir => stack.push(child),
+                .File => {
                     files += 1u64
                     let st = try {
                         std.sys.Fs.stat(child)?
@@ -556,7 +541,7 @@ priv fn scan_tree(root: str) -> (u64, u64) needs { std.sys.Fs } fails { StoreErr
                     }
                     bytes += st.len
                 },
-                _ => (),
+                .Symlink | .Other => (),
             }
         }
     }
@@ -587,9 +572,9 @@ priv fn validate_draft(bounds: Bounds, draft: EntryDraft) -> () fails { StoreErr
         fail StoreError.InvalidDraft { reason: "byte_size must match payload length" }
     }
     let limit: u64 = match draft.kind {
-        EntryKind.Url => bounds.max_url_bytes,
-        EntryKind.Image => bounds.max_image_bytes,
-        _ => bounds.max_text_bytes,
+        .Url => bounds.max_url_bytes,
+        .Image => bounds.max_image_bytes,
+        .Text | .File => bounds.max_text_bytes,
     }
     if payload_len > limit {
         fail StoreError.TooLarge { limit }
@@ -648,10 +633,10 @@ priv fn load_row_by_id(id: u64) -> EntryRow needs { sql.Db } fails { StoreError 
     } catch {
         e => fail db_err(e),
     }
-    match row {
-        .Some(found) => found,
-        .None => fail StoreError.NotFound,
+    let .Some(found) = row else {
+        fail StoreError.NotFound
     }
+    found
 }
 
 priv fn load_row_by_fingerprint(fingerprint: str) -> Option<EntryRow> needs { sql.Db } fails { StoreError } {
@@ -669,141 +654,91 @@ priv fn merge_opt_text(old: Option<str>, new: Option<str>) -> Option<str> {
     }
 }
 
-priv fn update_duplicate_in_tx(draft: EntryDraft, row: EntryRow, now: u64) -> Entry needs { sql.Db } fails { StoreError } {
-    let next: u64 = next_recency()?
-    let seen: u64 = row.seen_count + 1u64
-    let app_id: Option<str> = merge_opt_text(row.app_id, draft.app_id)
-    let preview: str = if row.preview.is_empty() {
-        draft.preview
-    } else {
-        row.preview
+priv fn opt_text_eq(value: Option<str>, expected: str) -> bool {
+    if value is .Some(found) {
+        return found == expected
     }
-    let search_text: str = if row.search_text.is_empty() {
-        draft.search_text
-    } else {
-        row.search_text
-    }
+    false
+}
+
+priv fn image_metadata_same(row: EntryRow, info: ImageInfo) -> bool {
+    opt_text_eq(row.image_format, info.format)
+        && opt_text_eq(row.image_mime, info.mime)
+        && row.image_width == info.width
+        && row.image_height == info.height
+        && row.image_has_alpha == info.has_alpha
+        && row.image_animated == info.animated
+        && row.image_thumbnail_width == info.thumbnail_width
+        && row.image_thumbnail_height == info.thumbnail_height
+}
+
+priv fn upsert_image_metadata(entry_id: u64, info: ImageInfo) -> () needs { sql.Db } fails { StoreError } {
     try {
         let _ = sql.exec(
-            "UPDATE entries SET seen_count = ?, last_seen_at = ?, recency_seq = ?, app_id = ?, preview = ?, search_text = ? WHERE id = ?",
+            "INSERT OR REPLACE INTO images(entry_id, format, mime, width, height, has_alpha, animated, thumbnail_width, thumbnail_height) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
-                int_val(seen),
-                int_val(now),
-                int_val(next),
-                opt_text(app_id),
-                sql.text(preview),
-                sql.text(search_text),
-                int_val(row.id),
+                int_val(entry_id),
+                sql.text(info.format),
+                sql.text(info.mime),
+                int_val(info.width),
+                int_val(info.height),
+                sql.bool(info.has_alpha),
+                sql.bool(info.animated),
+                int_val(info.thumbnail_width),
+                int_val(info.thumbnail_height),
             ],
         )?
     } catch {
         e => fail db_err(e),
     }
-    match draft.image {
-        .Some(info) => {
-            try {
-                let _ = sql.exec(
-                    "INSERT OR REPLACE INTO images(entry_id, format, mime, width, height, has_alpha, animated, thumbnail_width, thumbnail_height) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    [
-                        int_val(row.id),
-                        sql.text(info.format),
-                        sql.text(info.mime),
-                        int_val(info.width),
-                        int_val(info.height),
-                        sql.bool(info.has_alpha),
-                        sql.bool(info.animated),
-                        int_val(info.thumbnail_width),
-                        int_val(info.thumbnail_height),
-                    ],
-                )?
-            } catch {
-                e => fail db_err(e),
-            }
-        },
-        .None => (),
+}
+
+priv fn upsert_url_metadata(entry_id: u64, info: UrlInfo) -> () needs { sql.Db } fails { StoreError } {
+    try {
+        let _ = sql.exec(
+            "INSERT OR REPLACE INTO url_entries(entry_id, canonical, dedup_key, display, title) VALUES (?, ?, ?, ?, ?)",
+            [
+                int_val(entry_id),
+                sql.text(info.canonical),
+                sql.text(info.dedup_key),
+                sql.text(info.display),
+                opt_text(info.title),
+            ],
+        )?
+    } catch {
+        e => fail db_err(e),
     }
-    match draft.url {
-        .Some(info) => {
-            if row.url_canonical is .Some(_) {
-                let title: Option<str> = merge_opt_text(row.url_title, info.title)
-                try {
-                    let _ = sql.exec(
-                        "UPDATE url_entries SET title = ? WHERE entry_id = ?",
-                        [opt_text(title), int_val(row.id)],
-                    )?
-                } catch {
-                    e => fail db_err(e),
-                }
-            } else {
-                try {
-                    let _ = sql.exec(
-                        "INSERT OR REPLACE INTO url_entries(entry_id, canonical, dedup_key, display, title) VALUES (?, ?, ?, ?, ?)",
-                        [
-                            int_val(row.id),
-                            sql.text(info.canonical),
-                            sql.text(info.dedup_key),
-                            sql.text(info.display),
-                            opt_text(info.title),
-                        ],
-                    )?
-                } catch {
-                    e => fail db_err(e),
-                }
-            }
-        },
-        .None => (),
+}
+
+priv fn update_url_title(entry_id: u64, existing: Option<str>, incoming: Option<str>) -> () needs { sql.Db } fails { StoreError } {
+    let title: Option<str> = merge_opt_text(existing, incoming)
+    try {
+        let _ = sql.exec(
+            "UPDATE url_entries SET title = ? WHERE entry_id = ?",
+            [opt_text(title), int_val(entry_id)],
+        )?
+    } catch {
+        e => fail db_err(e),
     }
-    let updated: EntryRow = load_row_by_id(row.id)?
-    row_to_entry(updated)?
 }
 
 priv fn insert_image_url(draft: EntryDraft, entry_id: u64) -> () needs { sql.Db } fails { StoreError } {
-    match draft.image {
-        .Some(info) => {
-            try {
-                let _ = sql.exec(
-                    "INSERT OR REPLACE INTO images(entry_id, format, mime, width, height, has_alpha, animated, thumbnail_width, thumbnail_height) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    [
-                        int_val(entry_id),
-                        sql.text(info.format),
-                        sql.text(info.mime),
-                        int_val(info.width),
-                        int_val(info.height),
-                        sql.bool(info.has_alpha),
-                        sql.bool(info.animated),
-                        int_val(info.thumbnail_width),
-                        int_val(info.thumbnail_height),
-                    ],
-                )?
-            } catch {
-                e => fail db_err(e),
-            }
-        },
-        .None => (),
+    if draft.image is .Some(info) {
+        upsert_image_metadata(entry_id, info)?
     }
-    match draft.url {
-        .Some(info) => {
-            try {
-                let _ = sql.exec(
-                    "INSERT OR REPLACE INTO url_entries(entry_id, canonical, dedup_key, display, title) VALUES (?, ?, ?, ?, ?)",
-                    [
-                        int_val(entry_id),
-                        sql.text(info.canonical),
-                        sql.text(info.dedup_key),
-                        sql.text(info.display),
-                        opt_text(info.title),
-                    ],
-                )?
-            } catch {
-                e => fail db_err(e),
-            }
-        },
-        .None => (),
+    if draft.url is .Some(info) {
+        upsert_url_metadata(entry_id, info)?
     }
 }
 
-priv struct InsertPlan {
+priv struct WritePlan {
     priv entry: Entry,
+    priv evicted: Vec<u64>,
+    priv delete_blobs: Vec<str>,
+    priv delete_thumbs: Vec<str>,
+}
+
+priv struct RetentionOutcome {
     priv evicted: Vec<u64>,
     priv delete_blobs: Vec<str>,
     priv delete_thumbs: Vec<str>,
@@ -833,52 +768,196 @@ priv fn evict_row(row: EvictRow, total_bytes: u64, blobs_root: str, thumbs_root:
         }
         delete_blob = .Some(row.blob_key.clone())
     }
-    match row.thumb_key {
-        .Some(thumb_key) => {
-            let thumb_refs: u64 = try {
-                sql.scalar<u64>("SELECT count(*) FROM entries WHERE thumb_key = ?", [sql.text(thumb_key)])?
-            } catch {
-                e => fail db_err(e),
+    if row.thumb_key is .Some(thumb_key) {
+        let thumb_refs: u64 = try {
+            sql.scalar<u64>("SELECT count(*) FROM entries WHERE thumb_key = ?", [sql.text(thumb_key)])?
+        } catch {
+            e => fail db_err(e),
+        }
+        if thumb_refs == 0u64 {
+            let thumb_path: str = std.path.join(thumbs_root, thumb_key)
+            let size: u64 = file_size_if_exists(thumb_path)?
+            if remaining >= size {
+                remaining -= size
+            } else {
+                remaining = 0u64
             }
-            if thumb_refs == 0u64 {
-                let thumb_path: str = std.path.join(thumbs_root, thumb_key)
-                let size: u64 = file_size_if_exists(thumb_path)?
-                if remaining >= size {
-                    remaining -= size
-                } else {
-                    remaining = 0u64
-                }
-                delete_thumb = .Some(thumb_key.clone())
-            }
-        },
-        .None => (),
+            delete_thumb = .Some(thumb_key.clone())
+        }
     }
     (remaining, delete_blob, delete_thumb)
 }
 
-priv fn next_evict_candidate(new_id: u64) -> Option<EvictRow> needs { sql.Db } fails { StoreError } {
+priv fn record_eviction(id: u64, outcome: (u64, Option<str>, Option<str>), mut evicted: Vec<u64>, mut delete_blobs: Vec<str>, mut delete_thumbs: Vec<str>) -> u64 {
+    evicted.push(id)
+    if outcome.1 is .Some(key) {
+        delete_blobs.push(key.clone())
+    }
+    if outcome.2 is .Some(key) {
+        delete_thumbs.push(key.clone())
+    }
+    outcome.0
+}
+
+priv fn next_evict_candidate(protected_id: u64) -> Option<EvictRow> needs { sql.Db } fails { StoreError } {
     try {
         sql.query_opt<EvictRow>(
             "SELECT id, blob_key, thumb_key FROM entries WHERE id != ? AND pinned = 0 ORDER BY recency_seq ASC, id ASC LIMIT 1",
-            [int_val(new_id)],
+            [int_val(protected_id)],
         )?
     } catch {
         e => fail db_err(e),
     }
 }
 
-priv fn next_expired_candidate(new_id: u64, cutoff: u64) -> Option<EvictRow> needs { sql.Db } fails { StoreError } {
+priv fn next_expired_candidate(protected_id: u64, cutoff: u64) -> Option<EvictRow> needs { sql.Db } fails { StoreError } {
     try {
         sql.query_opt<EvictRow>(
             "SELECT id, blob_key, thumb_key FROM entries WHERE id != ? AND pinned = 0 AND last_seen_at < ? ORDER BY recency_seq ASC, id ASC LIMIT 1",
-            [int_val(new_id), int_val(cutoff)],
+            [int_val(protected_id), int_val(cutoff)],
         )?
     } catch {
         e => fail db_err(e),
     }
 }
 
-priv fn insert_new_in_tx(draft: EntryDraft, blob_key: str, thumb_key: Option<str>, now: u64, bounds: Bounds, blobs_root: str, thumbs_root: str) -> InsertPlan needs { sql.Db, std.sys.Fs } fails { StoreError } {
+priv fn plan_retention(protected_id: u64, bounds: Bounds, now: u64, blobs_root: str, thumbs_root: str, reclaimed_bytes: u64) -> RetentionOutcome needs { sql.Db, std.sys.Fs } fails { StoreError } {
+    let blob_usage: (u64, u64) = scan_tree(blobs_root)?
+    let thumb_usage: (u64, u64) = scan_tree(thumbs_root)?
+    let scanned: u64 = blob_usage.1 + thumb_usage.1
+    let total_bytes: u64 = if scanned >= reclaimed_bytes {
+        scanned - reclaimed_bytes
+    } else {
+        0u64
+    }
+    let total_entries: u64 = try {
+        sql.scalar<u64>("SELECT count(*) FROM entries", [])?
+    } catch {
+        e => fail db_err(e),
+    }
+    let evicted: Vec<u64> = []
+    let delete_blobs: Vec<str> = []
+    let delete_thumbs: Vec<str> = []
+    if bounds.ttl_seconds > 0u64 && now > bounds.ttl_seconds {
+        let cutoff: u64 = now - bounds.ttl_seconds
+        loop {
+            let .Some(candidate) = next_expired_candidate(protected_id, cutoff)? else {
+                break
+            }
+            let id: u64 = candidate.id
+            let outcome = evict_row(candidate, total_bytes, blobs_root, thumbs_root)?
+            total_bytes = record_eviction(id, outcome, mut evicted, mut delete_blobs, mut delete_thumbs)
+            total_entries -= 1u64
+        }
+    }
+    while total_entries > bounds.max_entries {
+        let .Some(candidate) = next_evict_candidate(protected_id)? else {
+            fail StoreError.EntryLimitReached { limit: bounds.max_entries }
+        }
+        let id: u64 = candidate.id
+        let outcome = evict_row(candidate, total_bytes, blobs_root, thumbs_root)?
+        total_bytes = record_eviction(id, outcome, mut evicted, mut delete_blobs, mut delete_thumbs)
+        total_entries -= 1u64
+    }
+    while total_bytes > bounds.blob_quota_bytes {
+        let .Some(candidate) = next_evict_candidate(protected_id)? else {
+            fail StoreError.QuotaExceeded { limit: bounds.blob_quota_bytes }
+        }
+        let id: u64 = candidate.id
+        let outcome = evict_row(candidate, total_bytes, blobs_root, thumbs_root)?
+        total_bytes = record_eviction(id, outcome, mut evicted, mut delete_blobs, mut delete_thumbs)
+        total_entries -= 1u64
+    }
+    RetentionOutcome { evicted, delete_blobs, delete_thumbs }
+}
+
+/// Merges a duplicate draft into `row`: seen count and recency, app_id/preview/search text,
+/// image and URL metadata, and thumbnail reference. Staged new thumbnails replace the stored
+/// thumbnail; changed image metadata without an incoming thumbnail clears the stale reference.
+priv fn merge_duplicate_in_tx(draft: EntryDraft, row: EntryRow, now: u64, new_thumb_key: Option<str>, bounds: Bounds, blobs_root: str, thumbs_root: str) -> WritePlan needs { sql.Db, std.sys.Fs } fails { StoreError } {
+    let next: u64 = next_recency()?
+    let seen: u64 = row.seen_count + 1u64
+    let app_id: Option<str> = merge_opt_text(row.app_id, draft.app_id)
+    let preview: str = if row.preview.is_empty() {
+        draft.preview
+    } else {
+        row.preview
+    }
+    let search_text: str = if row.search_text.is_empty() {
+        draft.search_text
+    } else {
+        row.search_text
+    }
+    let old_thumb: Option<str> = row.thumb_key.clone()
+    let metadata_changed: bool = if draft.image is .Some(info) {
+        !image_metadata_same(row, info)
+    } else {
+        false
+    }
+    let next_thumb: Option<str> = if new_thumb_key is .Some(key) {
+        .Some(key.clone())
+    } else if metadata_changed {
+        .None
+    } else {
+        old_thumb.clone()
+    }
+    try {
+        let _ = sql.exec(
+            "UPDATE entries SET seen_count = ?, last_seen_at = ?, recency_seq = ?, app_id = ?, preview = ?, search_text = ?, thumb_key = ? WHERE id = ?",
+            [
+                int_val(seen),
+                int_val(now),
+                int_val(next),
+                opt_text(app_id),
+                sql.text(preview),
+                sql.text(search_text),
+                opt_text(next_thumb),
+                int_val(row.id),
+            ],
+        )?
+    } catch {
+        e => fail db_err(e),
+    }
+    if draft.image is .Some(info) {
+        upsert_image_metadata(row.id, info)?
+    }
+    if draft.url is .Some(info) {
+        if row.url_canonical is .Some(_) {
+            update_url_title(row.id, row.url_title, info.title)?
+        } else {
+            upsert_url_metadata(row.id, info)?
+        }
+    }
+    let old_deleted: Option<str> = .None
+    let reclaimed: u64 = 0u64
+    if old_thumb != next_thumb {
+        if old_thumb is .Some(old_key) {
+            let thumb_refs: u64 = try {
+                sql.scalar<u64>("SELECT count(*) FROM entries WHERE thumb_key = ?", [sql.text(old_key)])?
+            } catch {
+                e => fail db_err(e),
+            }
+            if thumb_refs == 0u64 {
+                old_deleted = .Some(old_key.clone())
+                reclaimed = file_size_if_exists(std.path.join(thumbs_root, old_key))?
+            }
+        }
+    }
+    let retention = plan_retention(row.id, bounds, now, blobs_root, thumbs_root, reclaimed)?
+    if old_deleted is .Some(old_key) {
+        retention.delete_thumbs.push(old_key.clone())
+    }
+    let updated: EntryRow = load_row_by_id(row.id)?
+    let entry: Entry = row_to_entry(updated)?
+    WritePlan {
+        entry,
+        evicted: retention.evicted,
+        delete_blobs: retention.delete_blobs,
+        delete_thumbs: retention.delete_thumbs,
+    }
+}
+
+priv fn insert_new_in_tx(draft: EntryDraft, blob_key: str, thumb_key: Option<str>, now: u64, bounds: Bounds, blobs_root: str, thumbs_root: str) -> WritePlan needs { sql.Db, std.sys.Fs } fails { StoreError } {
     let next: u64 = next_recency()?
     let app_id: Option<str> = draft.app_id
     let preview: str = draft.preview
@@ -914,83 +993,33 @@ priv fn insert_new_in_tx(draft: EntryDraft, blob_key: str, thumb_key: Option<str
     }
     let new_id: u64 = inserted.id
     insert_image_url(draft, new_id)?
-    let blob_usage: (u64, u64) = scan_tree(blobs_root)?
-    let thumb_usage: (u64, u64) = scan_tree(thumbs_root)?
-    let total_bytes: u64 = blob_usage.1 + thumb_usage.1
-    let total_entries: u64 = try {
-        sql.scalar<u64>("SELECT count(*) FROM entries", [])?
-    } catch {
-        e => fail db_err(e),
-    }
-    let evicted: Vec<u64> = []
-    let delete_blobs: Vec<str> = []
-    let delete_thumbs: Vec<str> = []
-    if bounds.ttl_seconds > 0u64 && now > bounds.ttl_seconds {
-        let cutoff: u64 = now - bounds.ttl_seconds
-        loop {
-            match next_expired_candidate(new_id, cutoff)? {
-                .Some(candidate) => {
-                    let id: u64 = candidate.id
-                    let outcome = evict_row(candidate, total_bytes, blobs_root, thumbs_root)?
-                    total_bytes = outcome.0
-                    match outcome.1 {
-                        .Some(key) => delete_blobs.push(key),
-                        .None => (),
-                    }
-                    match outcome.2 {
-                        .Some(key) => delete_thumbs.push(key),
-                        .None => (),
-                    }
-                    evicted.push(id)
-                    total_entries -= 1u64
-                },
-                .None => break,
-            }
-        }
-    }
-    while total_entries > bounds.max_entries {
-        match next_evict_candidate(new_id)? {
-            .Some(candidate) => {
-                let id: u64 = candidate.id
-                let outcome = evict_row(candidate, total_bytes, blobs_root, thumbs_root)?
-                total_bytes = outcome.0
-                match outcome.1 {
-                    .Some(key) => delete_blobs.push(key),
-                    .None => (),
-                }
-                match outcome.2 {
-                    .Some(key) => delete_thumbs.push(key),
-                    .None => (),
-                }
-                evicted.push(id)
-                total_entries -= 1u64
-            },
-            .None => fail StoreError.EntryLimitReached { limit: bounds.max_entries },
-        }
-    }
-    while total_bytes > bounds.blob_quota_bytes {
-        match next_evict_candidate(new_id)? {
-            .Some(candidate) => {
-                let id: u64 = candidate.id
-                let outcome = evict_row(candidate, total_bytes, blobs_root, thumbs_root)?
-                total_bytes = outcome.0
-                match outcome.1 {
-                    .Some(key) => delete_blobs.push(key),
-                    .None => (),
-                }
-                match outcome.2 {
-                    .Some(key) => delete_thumbs.push(key),
-                    .None => (),
-                }
-                evicted.push(id)
-                total_entries -= 1u64
-            },
-            .None => fail StoreError.QuotaExceeded { limit: bounds.blob_quota_bytes },
-        }
-    }
+    let retention: RetentionOutcome = plan_retention(new_id, bounds, now, blobs_root, thumbs_root, 0u64)?
     let final_row: EntryRow = load_row_by_id(new_id)?
     let entry: Entry = row_to_entry(final_row)?
-    InsertPlan { entry, evicted, delete_blobs, delete_thumbs }
+    WritePlan {
+        entry,
+        evicted: retention.evicted,
+        delete_blobs: retention.delete_blobs,
+        delete_thumbs: retention.delete_thumbs,
+    }
+}
+
+priv fn stage_thumbnail(thumbs_root: str, thumb_key: Option<str>, thumbnail: Option<Vec<u8>>) -> bool needs { std.sys.Fs } fails { StoreError } {
+    if thumb_key is .Some(key) {
+        if thumbnail is .Some(bytes) {
+            return stage_blob(thumbs_root, key, bytes.view_of())?
+        }
+    }
+    false
+}
+
+priv fn remove_deleted_files(delete_blobs: Vec<str>, delete_thumbs: Vec<str>, blobs_root: str, thumbs_root: str) needs { std.sys.Fs } {
+    for key in delete_blobs {
+        remove_quiet(std.path.join(blobs_root, key))
+    }
+    for key in delete_thumbs {
+        remove_quiet(std.path.join(thumbs_root, key))
+    }
 }
 
 priv fn insert_impl(move draft: EntryDraft, bounds: Bounds, blobs_root: str, thumbs_root: str) -> InsertResult needs { sql.Db, std.sys.Fs, std.sys.Clock } fails { StoreError } {
@@ -1015,9 +1044,8 @@ priv fn insert_impl(move draft: EntryDraft, bounds: Bounds, blobs_root: str, thu
                 remove_quiet(blob_path)
             }
             if created_thumb {
-                match thumb_path {
-                    .Some(path) => remove_quiet(path),
-                    .None => (),
+                if thumb_path is .Some(path) {
+                    remove_quiet(path)
                 }
             }
         }
@@ -1038,39 +1066,26 @@ priv fn insert_impl(move draft: EntryDraft, bounds: Bounds, blobs_root: str, thu
     }
     match existing {
         .Some(row) => {
-            let entry: Entry = provide { sql.InTx(tx_id) } {
-                update_duplicate_in_tx(draft, row, now)?
+            created_thumb = stage_thumbnail(thumbs_root, thumb_key, draft.thumbnail)?
+            let plan: WritePlan = provide { sql.InTx(tx_id) } {
+                merge_duplicate_in_tx(draft, row, now, thumb_key, bounds, blobs_root, thumbs_root)?
             }
             commit_tx(tx_id)?
             committed = true
-            InsertResult { entry, promoted: true, evicted: [] }
+            keep_new_files = true
+            remove_deleted_files(plan.delete_blobs, plan.delete_thumbs, blobs_root, thumbs_root)
+            InsertResult { entry: plan.entry, promoted: true, evicted: plan.evicted }
         },
         .None => {
-            let staged_blob: bool = stage_blob(blobs_root, blob_key, draft.payload.view_of())?
-            created_blob = staged_blob
-            match thumb_key {
-                .Some(key) => {
-                    let bytes: Vec<u8> = match draft.thumbnail {
-                        .Some(value) => value,
-                        .None => Vec.new<u8>(),
-                    }
-                    let staged_thumb: bool = stage_blob(thumbs_root, key, bytes.view_of())?
-                    created_thumb = staged_thumb
-                },
-                .None => (),
-            }
-            let plan: InsertPlan = provide { sql.InTx(tx_id) } {
+            created_blob = stage_blob(blobs_root, blob_key, draft.payload.view_of())?
+            created_thumb = stage_thumbnail(thumbs_root, thumb_key, draft.thumbnail)?
+            let plan: WritePlan = provide { sql.InTx(tx_id) } {
                 insert_new_in_tx(draft, blob_key, thumb_key, now, bounds, blobs_root, thumbs_root)?
             }
             commit_tx(tx_id)?
             committed = true
             keep_new_files = true
-            for key in plan.delete_blobs {
-                remove_quiet(std.path.join(blobs_root, key))
-            }
-            for key in plan.delete_thumbs {
-                remove_quiet(std.path.join(thumbs_root, key))
-            }
+            remove_deleted_files(plan.delete_blobs, plan.delete_thumbs, blobs_root, thumbs_root)
             InsertResult { entry: plan.entry, promoted: false, evicted: plan.evicted }
         },
     }
@@ -1229,18 +1244,15 @@ priv fn delete_row_and_refs(id: u64, row: BlobRefRow) -> (Option<str>, Option<st
     if blob_refs == 0u64 {
         delete_blob = .Some(row.blob_key.clone())
     }
-    match row.thumb_key {
-        .Some(thumb_key) => {
-            let thumb_refs: u64 = try {
-                sql.scalar<u64>("SELECT count(*) FROM entries WHERE thumb_key = ?", [sql.text(thumb_key)])?
-            } catch {
-                e => fail db_err(e),
-            }
-            if thumb_refs == 0u64 {
-                delete_thumb = .Some(thumb_key.clone())
-            }
-        },
-        .None => (),
+    if row.thumb_key is .Some(thumb_key) {
+        let thumb_refs: u64 = try {
+            sql.scalar<u64>("SELECT count(*) FROM entries WHERE thumb_key = ?", [sql.text(thumb_key)])?
+        } catch {
+            e => fail db_err(e),
+        }
+        if thumb_refs == 0u64 {
+            delete_thumb = .Some(thumb_key.clone())
+        }
     }
     (delete_blob, delete_thumb)
 }
@@ -1256,27 +1268,21 @@ priv fn delete_impl(id: u64, blobs_root: str, thumbs_root: str) -> bool needs { 
     let refs: Option<BlobRefRow> = provide { sql.InTx(tx_id) } {
         load_blob_refs(id)?
     }
-    match refs {
-        .None => {
-            return false
-        },
-        .Some(row) => {
-            let removed: (Option<str>, Option<str>) = provide { sql.InTx(tx_id) } {
-                delete_row_and_refs(id, row)?
-            }
-            commit_tx(tx_id)?
-            committed = true
-            match removed.0 {
-                .Some(key) => remove_quiet(std.path.join(blobs_root, key)),
-                .None => (),
-            }
-            match removed.1 {
-                .Some(key) => remove_quiet(std.path.join(thumbs_root, key)),
-                .None => (),
-            }
-            true
-        },
+    let .Some(row) = refs else {
+        return false
     }
+    let removed: (Option<str>, Option<str>) = provide { sql.InTx(tx_id) } {
+        delete_row_and_refs(id, row)?
+    }
+    commit_tx(tx_id)?
+    committed = true
+    if removed.0 is .Some(key) {
+        remove_quiet(std.path.join(blobs_root, key))
+    }
+    if removed.1 is .Some(key) {
+        remove_quiet(std.path.join(thumbs_root, key))
+    }
+    true
 }
 
 priv fn mark_used_in_tx(id: u64, now: u64) -> Entry needs { sql.Db } fails { StoreError } {
@@ -1329,23 +1335,28 @@ priv fn clear_rows_in_tx() -> u64 needs { sql.Db } fails { StoreError } {
     removed
 }
 
-priv fn clear_tree(root: str, recreate: bool) -> u64 needs { std.sys.Fs } fails { StoreError } {
+priv fn try_remove_tree(root: str) needs { std.sys.Fs } {
+    let _ = try {
+        if std.sys.Fs.exists(root)? {
+            std.sys.Fs.remove_tree(root)?
+        }
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn clear_owned_dir(root: str, recreate: bool) needs { std.sys.Fs } fails { StoreError } {
     if !(path_exists(root)?) {
         if recreate {
             ensure_private_dir(root)?
         }
-        return 0u64
+        return
     }
-    let count: u64 = scan_tree(root)?.0
-    try {
-        std.sys.Fs.remove_tree(root)?
-    } catch {
-        e => fail io_err(e),
-    }
+    try_remove_tree(root)
     if recreate {
         ensure_private_dir(root)?
     }
-    count
 }
 
 priv fn clear_impl(state_dir: str, blobs_root: str, thumbs_root: str) -> ClearReport needs { sql.Db, std.sys.Fs } fails { StoreError } {
@@ -1362,10 +1373,13 @@ priv fn clear_impl(state_dir: str, blobs_root: str, thumbs_root: str) -> ClearRe
     commit_tx(tx_id)?
     committed = true
 
-    let blobs_removed: u64 = clear_tree(blobs_root, true)?
-    let thumbnails_removed: u64 = clear_tree(thumbs_root, true)?
     let cache_dir: str = std.path.join(state_dir, CACHE_DIR_NAME)
-    let caches_removed: u64 = clear_tree(cache_dir, false)?
+    let blobs_before: (u64, u64) = scan_tree(blobs_root)?
+    let thumbs_before: (u64, u64) = scan_tree(thumbs_root)?
+    let cache_before: (u64, u64) = scan_tree(cache_dir)?
+    clear_owned_dir(blobs_root, true)?
+    clear_owned_dir(thumbs_root, true)?
+    clear_owned_dir(cache_dir, false)?
     let entries_remaining: u64 = try {
         sql.scalar<u64>("SELECT count(*) FROM entries", [])?
     } catch {
@@ -1373,6 +1387,22 @@ priv fn clear_impl(state_dir: str, blobs_root: str, thumbs_root: str) -> ClearRe
     }
     let blobs_usage: (u64, u64) = scan_tree(blobs_root)?
     let thumbs_usage: (u64, u64) = scan_tree(thumbs_root)?
+    let cache_usage: (u64, u64) = scan_tree(cache_dir)?
+    let blobs_removed: u64 = if blobs_before.0 >= blobs_usage.0 {
+        blobs_before.0 - blobs_usage.0
+    } else {
+        0u64
+    }
+    let thumbnails_removed: u64 = if thumbs_before.0 >= thumbs_usage.0 {
+        thumbs_before.0 - thumbs_usage.0
+    } else {
+        0u64
+    }
+    let caches_removed: u64 = if cache_before.0 >= cache_usage.0 {
+        cache_before.0 - cache_usage.0
+    } else {
+        0u64
+    }
     ClearReport {
         entries_removed,
         blobs_removed,
@@ -1381,7 +1411,9 @@ priv fn clear_impl(state_dir: str, blobs_root: str, thumbs_root: str) -> ClearRe
         entries_remaining,
         blobs_remaining: blobs_usage.0,
         thumbnails_remaining: thumbs_usage.0,
-        bytes_remaining: blobs_usage.1 + thumbs_usage.1,
+        caches_remaining: cache_usage.0,
+        bytes_remaining: blobs_usage.1 + thumbs_usage.1 + cache_usage.1,
+        cache_bytes_remaining: cache_usage.1,
     }
 }
 
