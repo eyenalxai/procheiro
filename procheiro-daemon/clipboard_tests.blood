@@ -28,6 +28,18 @@ priv fn plain_machine() -> procheiro_daemon.clipboard.Machine {
     m
 }
 
+priv fn nul_mime() -> str {
+    let raw: Vec<u8> = Vec.new<u8>()
+    raw.push_str("text/plain")
+    raw.push_byte(0u8)
+    raw.push_str("hidden")
+    try {
+        std.bytes.Bytes.from_vec(move raw).into_str()?
+    } catch {
+        std.Malformed { .. } => "invalid-mime",
+    }
+}
+
 priv fn offer_text(mut m: procheiro_daemon.clipboard.Machine, seat: i32, offer: u64, move mime: str) -> procheiro_daemon.clipboard.Step {
     let _ = step(mut m, procheiro_daemon.clipboard.Input.Offer { seat, offer })
     let _ = step(mut m, procheiro_daemon.clipboard.Input.OfferMime { offer, mime })
@@ -85,7 +97,8 @@ test "capture accepts bounded payload and rejects oversized reads" {
     })
     assert over.outcomes == expected_err
     let late = step(mut m2, procheiro_daemon.clipboard.Input.CaptureEof { job: 1u64 })
-    assert late.actions.is_empty() && late.outcomes.is_empty()
+    assert late.actions.is_empty()
+    assert late.outcomes.is_empty()
 }
 
 test "capture timeout and receive failure release the capture fd" {
@@ -124,11 +137,22 @@ test "capture timeout and receive failure release the capture fd" {
     }
 }
 
-test "sensitive offers are skipped without reading payload and primary is ignored" {
-    let m = text_machine(1024u64)
+test "default config leaves capture rules and blocked MIMEs to the caller" {
+    let config = procheiro_daemon.clipboard.Config.defaults()
+    assert config.capture_rules.is_empty()
+    assert config.blocked_mimes.is_empty()
+    assert !config.capture_primary
+}
+
+test "caller-supplied blocked MIME is skipped without reading payload and primary is ignored" {
+    let rules = text_rules(1024u64)
+    let config = procheiro_daemon.clipboard.Config.with_rules(move rules)
+    config.blocked_mimes.push("application/x-test-blocked")
+    let m = procheiro_daemon.clipboard.Machine.new(move config)
+    let _ = step(mut m, procheiro_daemon.clipboard.Input.SnapshotDrained)
     let _ = step(mut m, procheiro_daemon.clipboard.Input.Offer { seat: 0i32, offer: 30u64 })
     let _ = step(mut m, procheiro_daemon.clipboard.Input.OfferMime { offer: 30u64, mime: "text/plain" })
-    let _ = step(mut m, procheiro_daemon.clipboard.Input.OfferMime { offer: 30u64, mime: procheiro_core.SENSITIVE_MIME })
+    let _ = step(mut m, procheiro_daemon.clipboard.Input.OfferMime { offer: 30u64, mime: "application/x-test-blocked" })
     let skipped = step(mut m, procheiro_daemon.clipboard.Input.Selection {
         seat: 0i32,
         kind: procheiro_daemon.clipboard.SelectionKind.Regular,
@@ -203,7 +227,8 @@ test "selection change invalidates stale offers and their in-flight captures" {
     assert stale.outcomes == expected_outcomes
 
     let ignored = step(mut m, procheiro_daemon.clipboard.Input.CaptureEof { job: 1u64 })
-    assert ignored.actions.is_empty() && ignored.outcomes.is_empty()
+    assert ignored.actions.is_empty()
+    assert ignored.outcomes.is_empty()
 
     let _ = step(mut m, procheiro_daemon.clipboard.Input.CaptureOpened { job: 2u64, fd: 61i32 })
     let _ = step(mut m, procheiro_daemon.clipboard.Input.CaptureChunk { job: 2u64, bytes: b"new" })
@@ -308,7 +333,16 @@ test "restore rejects undrained snapshot and invalid offer lists" {
     let bad: Vec<procheiro_daemon.clipboard.RestoreOffer> = Vec.new<procheiro_daemon.clipboard.RestoreOffer>()
     bad.push(procheiro_daemon.clipboard.RestoreOffer { mime: "", bytes: b"a" })
     let b = step(mut m, procheiro_daemon.clipboard.Input.Restore { seat: 0i32, offers: bad })
+    assert b.actions.is_empty()
     assert b.outcomes[0] == procheiro_daemon.clipboard.Outcome.RestoreFailed {
+        reason: procheiro_daemon.clipboard.RestoreError.InvalidMime,
+    }
+
+    let nu: Vec<procheiro_daemon.clipboard.RestoreOffer> = Vec.new<procheiro_daemon.clipboard.RestoreOffer>()
+    nu.push(procheiro_daemon.clipboard.RestoreOffer { mime: nul_mime(), bytes: b"a" })
+    let n = step(mut m, procheiro_daemon.clipboard.Input.Restore { seat: 0i32, offers: nu })
+    assert n.actions.is_empty()
+    assert n.outcomes[0] == procheiro_daemon.clipboard.Outcome.RestoreFailed {
         reason: procheiro_daemon.clipboard.RestoreError.InvalidMime,
     }
 
@@ -357,6 +391,80 @@ test "restore source failures clean up expectations and the backend source" {
         mime: "text/plain",
     }
     assert sel.outcomes.is_empty()
+}
+
+test "restore offer and create failures destroy partial sources and clear echo" {
+    let m = text_machine(64u64)
+    let offers: Vec<procheiro_daemon.clipboard.RestoreOffer> = Vec.new<procheiro_daemon.clipboard.RestoreOffer>()
+    offers.push(procheiro_daemon.clipboard.RestoreOffer { mime: "text/plain", bytes: b"x" })
+    offers.push(procheiro_daemon.clipboard.RestoreOffer { mime: "text/uri-list", bytes: b"https://example.com" })
+    let restored = step(mut m, procheiro_daemon.clipboard.Input.Restore { seat: 0i32, offers })
+    assert restored.actions.len() == 4u64
+    let failed = step(mut m, procheiro_daemon.clipboard.Input.SourceFailed {
+        source: 1u64,
+        stage: procheiro_daemon.clipboard.SourceStage.Offer,
+    })
+    assert failed.actions.len() == 1u64
+    assert failed.actions[0] == procheiro_daemon.clipboard.Action.DestroySource { source: 1u64 }
+    assert failed.outcomes[0] == procheiro_daemon.clipboard.Outcome.RestoreFailed {
+        reason: procheiro_daemon.clipboard.RestoreError.SourceFailed {
+            stage: procheiro_daemon.clipboard.SourceStage.Offer,
+        },
+    }
+    let sel = offer_text(mut m, 0i32, 51u64, "text/plain")
+    assert sel.actions.len() == 1u64
+    assert sel.actions[0] == procheiro_daemon.clipboard.Action.Receive {
+        job: 1u64,
+        offer: 51u64,
+        mime: "text/plain",
+    }
+    let after_send = step(mut m, procheiro_daemon.clipboard.Input.SourceSend {
+        source: 1u64,
+        mime: "text/plain",
+        fd: 52i32,
+    })
+    assert after_send.actions[0] == procheiro_daemon.clipboard.Action.CloseFd { fd: 52i32 }
+
+    let offers2: Vec<procheiro_daemon.clipboard.RestoreOffer> = Vec.new<procheiro_daemon.clipboard.RestoreOffer>()
+    offers2.push(procheiro_daemon.clipboard.RestoreOffer { mime: "text/plain", bytes: b"y" })
+    let _ = step(mut m, procheiro_daemon.clipboard.Input.Restore { seat: 0i32, offers: offers2 })
+    let create_failed = step(mut m, procheiro_daemon.clipboard.Input.SourceFailed {
+        source: 2u64,
+        stage: procheiro_daemon.clipboard.SourceStage.Create,
+    })
+    assert create_failed.actions.is_empty()
+    assert create_failed.outcomes[0] == procheiro_daemon.clipboard.Outcome.RestoreFailed {
+        reason: procheiro_daemon.clipboard.RestoreError.SourceFailed {
+            stage: procheiro_daemon.clipboard.SourceStage.Create,
+        },
+    }
+}
+
+test "dynamic seat added event makes a removed seat usable" {
+    let m = plain_machine()
+    let _ = step(mut m, procheiro_daemon.clipboard.Input.DeviceRemoved { seat: 0i32 })
+    let removed: Vec<procheiro_daemon.clipboard.RestoreOffer> = Vec.new<procheiro_daemon.clipboard.RestoreOffer>()
+    removed.push(procheiro_daemon.clipboard.RestoreOffer { mime: "text/plain", bytes: b"x" })
+    let rejected = step(mut m, procheiro_daemon.clipboard.Input.Restore { seat: 0i32, offers: removed })
+    assert rejected.outcomes[0] == procheiro_daemon.clipboard.Outcome.RestoreFailed {
+        reason: procheiro_daemon.clipboard.RestoreError.NoDevice,
+    }
+    let added = step(mut m, procheiro_daemon.clipboard.Input.SeatAdded { seat: 0i32 })
+    assert added.actions.is_empty()
+    assert added.outcomes[0] == procheiro_daemon.clipboard.Outcome.SeatAdded { seat: 0i32 }
+    let offers: Vec<procheiro_daemon.clipboard.RestoreOffer> = Vec.new<procheiro_daemon.clipboard.RestoreOffer>()
+    offers.push(procheiro_daemon.clipboard.RestoreOffer { mime: "text/plain", bytes: b"x" })
+    let restored = step(mut m, procheiro_daemon.clipboard.Input.Restore { seat: 0i32, offers })
+    assert restored.actions[0] == procheiro_daemon.clipboard.Action.CreateSource { source: 1u64, seat: 0i32, primary: false }
+    assert restored.outcomes[0] == procheiro_daemon.clipboard.Outcome.RestoreStarted { source: 1u64, seat: 0i32 }
+
+    let added_new = step(mut m, procheiro_daemon.clipboard.Input.SeatAdded { seat: 1i32 })
+    assert added_new.outcomes[0] == procheiro_daemon.clipboard.Outcome.SeatAdded { seat: 1i32 }
+    let second: Vec<procheiro_daemon.clipboard.RestoreOffer> = Vec.new<procheiro_daemon.clipboard.RestoreOffer>()
+    second.push(procheiro_daemon.clipboard.RestoreOffer { mime: "text/plain", bytes: b"second" })
+    let restored2 = step(mut m, procheiro_daemon.clipboard.Input.Restore { seat: 1i32, offers: second })
+    assert restored2.actions[0] == procheiro_daemon.clipboard.Action.CreateSource { source: 2u64, seat: 1i32, primary: false }
+    assert restored2.outcomes[0] == procheiro_daemon.clipboard.Outcome.RestoreStarted { source: 2u64, seat: 1i32 }
 }
 
 test "self-echo is suppressed after the initial snapshot is drained" {
@@ -570,7 +678,8 @@ test "device removal cancels captures, drops sources and offers, and rejects res
     assert removed.outcomes == expected_outcomes
 
     let again = step(mut m, procheiro_daemon.clipboard.Input.DeviceRemoved { seat: 0i32 })
-    assert again.actions.is_empty() && again.outcomes.is_empty()
+    assert again.actions.is_empty()
+    assert again.outcomes.is_empty()
 
     let offers: Vec<procheiro_daemon.clipboard.RestoreOffer> = Vec.new<procheiro_daemon.clipboard.RestoreOffer>()
     offers.push(procheiro_daemon.clipboard.RestoreOffer { mime: "text/plain", bytes: b"x" })
@@ -647,6 +756,23 @@ test "offer MIME count and MIME length are bounded" {
     assert empty.outcomes[0] == procheiro_daemon.clipboard.Outcome.CaptureSkipped {
         seat: 0i32,
         offer: 201u64,
+        reason: procheiro_daemon.clipboard.SkipReason.EmptyOffer,
+    }
+
+    let m3 = text_machine(64u64)
+    let _ = step(mut m3, procheiro_daemon.clipboard.Input.Offer { seat: 0i32, offer: 202u64 })
+    let _ = step(mut m3, procheiro_daemon.clipboard.Input.OfferMime { offer: 202u64, mime: "" })
+    let _ = step(mut m3, procheiro_daemon.clipboard.Input.OfferMime { offer: 202u64, mime: nul_mime() })
+    let invalid = step(mut m3, procheiro_daemon.clipboard.Input.Selection {
+        seat: 0i32,
+        kind: procheiro_daemon.clipboard.SelectionKind.Regular,
+        offer: 202u64,
+    })
+    assert invalid.actions.len() == 1u64
+    assert invalid.actions[0] == procheiro_daemon.clipboard.Action.DestroyOffer { offer: 202u64 }
+    assert invalid.outcomes[0] == procheiro_daemon.clipboard.Outcome.CaptureSkipped {
+        seat: 0i32,
+        offer: 202u64,
         reason: procheiro_daemon.clipboard.SkipReason.EmptyOffer,
     }
 }

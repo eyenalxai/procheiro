@@ -1,0 +1,22 @@
+/// Generated from shim.h by harness/regen_wayland_bindings.sh; do not edit.
+namespace procheiro_daemon.wayland
+
+pub const PREFER_AUTO: i32 = 0i32
+pub const PREFER_EXT: i32 = 1i32
+pub const PREFER_WLR: i32 = 2i32
+pub const PROTO_NONE: i32 = 0i32
+pub const PROTO_EXT: i32 = 1i32
+pub const PROTO_WLR: i32 = 2i32
+pub const EV_NONE: i32 = 0i32
+pub const EV_OFFER: i32 = 1i32
+pub const EV_MIME: i32 = 2i32
+pub const EV_SELECTION: i32 = 3i32
+pub const EV_DEVICE_REMOVED: i32 = 4i32
+pub const EV_SOURCE_SEND: i32 = 5i32
+pub const EV_SOURCE_CANCELLED: i32 = 6i32
+pub const EV_ERROR: i32 = 7i32
+pub const EV_SEAT_ADDED: i32 = 8i32
+pub const KIND_REGULAR: i32 = 0i32
+pub const KIND_PRIMARY: i32 = 1i32
+pub const READY_WAYLAND: i32 = 1i32
+pub const READY_WATCH: i32 = 2i32

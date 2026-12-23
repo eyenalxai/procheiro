@@ -35,6 +35,7 @@ struct device_ctx {
 struct proch_seat {
     uint32_t global_name;
     uint32_t version;
+    int32_t global_active;
     struct wl_seat *seat;
     void *device;
     int32_t device_ext;
@@ -232,6 +233,32 @@ static int flush_bounded(struct wl_display *display) {
     }
 }
 
+static void remove_seat(struct proch_shim *s, int seat_idx) {
+    if (!s || seat_idx < 0 || seat_idx >= s->seat_count) return;
+    struct proch_seat *st = &s->seats[seat_idx];
+    if (!st->global_active && !st->device && !st->seat) return;
+    int was_dead = st->device_dead;
+    if (st->device) {
+        if (st->device_ext) {
+            ext_data_control_device_v1_destroy((struct ext_data_control_device_v1 *)st->device);
+        } else {
+            zwlr_data_control_device_v1_destroy((struct zwlr_data_control_device_v1 *)st->device);
+        }
+        st->device = NULL;
+    }
+    if (st->seat) {
+        wl_proxy_destroy((struct wl_proxy *)st->seat);
+        st->seat = NULL;
+    }
+    st->device_dead = 1;
+    st->global_active = 0;
+    st->global_name = 0;
+    st->name[0] = '\0';
+    if (!was_dead) {
+        push_simple(s, PROCH_WL_EV_DEVICE_REMOVED, seat_idx, 0, 0, 0, -1, 0, NULL);
+    }
+}
+
 /* ---- protocol listeners ---- */
 
 static void on_offer_mime(struct proch_offer *o, const char *mime) {
@@ -310,12 +337,7 @@ static void on_selection(struct device_ctx *ctx, void *offer_proxy, int kind) {
 
 static void on_device_finished(struct device_ctx *ctx) {
     if (!ctx || !ctx->shim) return;
-    struct proch_shim *s = ctx->shim;
-    if (ctx->seat < 0 || ctx->seat >= MAX_SEATS) return;
-    struct proch_seat *st = &s->seats[ctx->seat];
-    if (st->device_dead) return;
-    st->device_dead = 1;
-    push_simple(s, PROCH_WL_EV_DEVICE_REMOVED, ctx->seat, 0, 0, 0, -1, 0, NULL);
+    remove_seat(ctx->shim, ctx->seat);
 }
 
 static void ext_device_data_offer(void *data, struct ext_data_control_device_v1 *dev, struct ext_data_control_offer_v1 *id) {
@@ -441,6 +463,39 @@ static const struct wl_seat_listener seat_listener = {
     .name = seat_name,
 };
 
+static int create_device_for_seat(struct proch_shim *s, struct proch_seat *st) {
+    if (!s || !st || !st->seat || !s->manager) {
+        if (s) set_error(s, "cannot create data device without seat or manager");
+        return -1;
+    }
+    if (st->device) return 0;
+    if (s->chosen == PROCH_WL_PROTO_EXT) {
+        st->device = ext_data_control_manager_v1_get_data_device(
+            (struct ext_data_control_manager_v1 *)s->manager, st->seat);
+        st->device_ext = 1;
+        if (st->device) {
+            ext_data_control_device_v1_add_listener(
+                (struct ext_data_control_device_v1 *)st->device,
+                &ext_device_listener, &st->ctx);
+        }
+    } else {
+        st->device = zwlr_data_control_manager_v1_get_data_device(
+            (struct zwlr_data_control_manager_v1 *)s->manager, st->seat);
+        st->device_ext = 0;
+        if (st->device) {
+            zwlr_data_control_device_v1_add_listener(
+                (struct zwlr_data_control_device_v1 *)st->device,
+                &wlr_device_listener, &st->ctx);
+        }
+    }
+    if (!st->device) {
+        set_error(s, "get_data_device failed for seat %d", st->ctx.seat);
+        return -1;
+    }
+    st->device_dead = 0;
+    return 0;
+}
+
 static void registry_global(void *data, struct wl_registry *registry, uint32_t name,
                             const char *iface, uint32_t version) {
     struct proch_shim *s = data;
@@ -453,12 +508,30 @@ static void registry_global(void *data, struct wl_registry *registry, uint32_t n
         struct proch_seat *st = &s->seats[s->seat_count];
         memset(st, 0, sizeof(*st));
         st->global_name = name;
+        st->global_active = 1;
         st->version = version < 2u ? version : 2u;
         st->ctx.shim = s;
         st->ctx.seat = s->seat_count;
         st->seat = wl_registry_bind(registry, name, &wl_seat_interface, st->version);
-        if (st->seat) wl_seat_add_listener(st->seat, &seat_listener, st);
+        if (!st->seat) {
+            set_error(s, "binding wl_seat failed");
+            s->fatal = 1;
+            return;
+        }
+        wl_seat_add_listener(st->seat, &seat_listener, st);
         s->seat_count++;
+        if (s->manager && s->chosen != PROCH_WL_PROTO_NONE) {
+            if (create_device_for_seat(s, st) == 0) {
+                push_simple(s, PROCH_WL_EV_SEAT_ADDED, st->ctx.seat, 0, 0, 0, -1, 0, NULL);
+            } else {
+                s->fatal = 1;
+                wl_proxy_destroy((struct wl_proxy *)st->seat);
+                st->seat = NULL;
+                st->global_active = 0;
+                st->global_name = 0;
+                st->device_dead = 1;
+            }
+        }
     } else if (strcmp(iface, "ext_data_control_manager_v1") == 0) {
         if (!s->have_ext) {
             s->have_ext = 1;
@@ -479,19 +552,9 @@ static void registry_global_remove(void *data, struct wl_registry *registry, uin
     struct proch_shim *s = data;
     for (int i = 0; i < s->seat_count; i++) {
         struct proch_seat *st = &s->seats[i];
-        if (st->global_name != name) continue;
-        if (st->device) {
-            int was_dead = st->device_dead;
-            if (st->device_ext) {
-                ext_data_control_device_v1_destroy((struct ext_data_control_device_v1 *)st->device);
-            } else {
-                zwlr_data_control_device_v1_destroy((struct zwlr_data_control_device_v1 *)st->device);
-            }
-            st->device = NULL;
-            if (!was_dead) {
-                st->device_dead = 1;
-                push_simple(s, PROCH_WL_EV_DEVICE_REMOVED, i, 0, 0, 0, -1, 0, NULL);
-            }
+        if (st->global_active && st->global_name == name) {
+            remove_seat(s, i);
+            return;
         }
     }
 }
@@ -562,8 +625,7 @@ uint64_t proch_wl_connect(int32_t prefer) {
     }
 
     if (s->chosen == PROCH_WL_PROTO_EXT) {
-        uint32_t v = s->ext_version < 1u ? s->ext_version : 1u;
-        if (v < 1u) {
+        if (s->ext_version < 1u) {
             set_error(s, "ext_data_control_manager_v1 version 0");
             goto fail;
         }
@@ -587,28 +649,15 @@ uint64_t proch_wl_connect(int32_t prefer) {
     for (int i = 0; i < s->seat_count; i++) {
         struct proch_seat *st = &s->seats[i];
         if (!st->seat) continue;
-        if (s->chosen == PROCH_WL_PROTO_EXT) {
-            st->device = ext_data_control_manager_v1_get_data_device(
-                (struct ext_data_control_manager_v1 *)s->manager, st->seat);
-            st->device_ext = 1;
-            if (st->device) {
-                ext_data_control_device_v1_add_listener(
-                    (struct ext_data_control_device_v1 *)st->device,
-                    &ext_device_listener, &st->ctx);
-            }
-        } else {
-            st->device = zwlr_data_control_manager_v1_get_data_device(
-                (struct zwlr_data_control_manager_v1 *)s->manager, st->seat);
-            st->device_ext = 0;
-            if (st->device) {
-                zwlr_data_control_device_v1_add_listener(
-                    (struct zwlr_data_control_device_v1 *)st->device,
-                    &wlr_device_listener, &st->ctx);
-            }
-        }
-        if (!st->device) {
-            set_error(s, "get_data_device failed for seat %d", i);
+        if (create_device_for_seat(s, st) != 0) {
+            s->fatal = 1;
             goto fail;
+        }
+    }
+    for (int i = 0; i < s->seat_count; i++) {
+        struct proch_seat *st = &s->seats[i];
+        if (st->global_active && st->device && !st->device_dead) {
+            push_simple(s, PROCH_WL_EV_SEAT_ADDED, i, 0, 0, 0, -1, 0, NULL);
         }
     }
 
@@ -669,6 +718,10 @@ void proch_wl_destroy(uint64_t handle) {
             }
             st->device = NULL;
         }
+        if (st->seat) {
+            wl_proxy_destroy((struct wl_proxy *)st->seat);
+            st->seat = NULL;
+        }
     }
     if (s->manager) {
         if (s->chosen == PROCH_WL_PROTO_EXT) {
@@ -700,6 +753,7 @@ int32_t proch_wl_seat_count(uint64_t handle) {
 int32_t proch_wl_seat_name(uint64_t handle, int32_t seat, uint8_t *out, size_t cap) {
     struct proch_shim *s = (struct proch_shim *)(uintptr_t)handle;
     if (!s || seat < 0 || seat >= s->seat_count || !out || cap == 0) return -1;
+    if (!s->seats[seat].global_active || !s->seats[seat].seat) return 0;
     size_t n = strlen(s->seats[seat].name);
     if (n > cap) n = cap;
     memcpy(out, s->seats[seat].name, n);
@@ -930,7 +984,7 @@ int32_t proch_wl_source_new(uint64_t handle, int32_t seat, int32_t kind, uint64_
         return -1;
     }
     struct proch_seat *st = &s->seats[seat];
-    if (!st->device || st->device_dead) {
+    if (!st->global_active || !st->device || st->device_dead) {
         set_error(s, "source_new: seat device is gone");
         return -1;
     }
@@ -1023,7 +1077,7 @@ int32_t proch_wl_source_commit(uint64_t handle, uint64_t source_id) {
         return -1;
     }
     struct proch_seat *st = &s->seats[src->seat];
-    if (!st->device || st->device_dead) {
+    if (!st->global_active || !st->device || st->device_dead) {
         set_error(s, "source_commit: seat device is gone");
         return -1;
     }
@@ -1066,14 +1120,10 @@ int32_t proch_wl_source_destroy(uint64_t handle, uint64_t source_id) {
     struct proch_source *src = find_source_id(s, source_id);
     if (!src) return -1;
     if (src->proxy) {
-        if (src->active) {
-            if (src->is_ext) {
-                ext_data_control_source_v1_destroy((struct ext_data_control_source_v1 *)src->proxy);
-            } else {
-                zwlr_data_control_source_v1_destroy((struct zwlr_data_control_source_v1 *)src->proxy);
-            }
+        if (src->is_ext) {
+            ext_data_control_source_v1_destroy((struct ext_data_control_source_v1 *)src->proxy);
         } else {
-            wl_proxy_destroy((struct wl_proxy *)src->proxy);
+            zwlr_data_control_source_v1_destroy((struct zwlr_data_control_source_v1 *)src->proxy);
         }
     }
     src->in_use = 0;

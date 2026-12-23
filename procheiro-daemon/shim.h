@@ -29,6 +29,7 @@ enum {
     PROCH_WL_EV_SOURCE_SEND = 5,
     PROCH_WL_EV_SOURCE_CANCELLED = 6,
     PROCH_WL_EV_ERROR = 7,
+    PROCH_WL_EV_SEAT_ADDED = 8,
 };
 
 enum {

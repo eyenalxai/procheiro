@@ -1,33 +1,7 @@
 /// Thin FFI boundary for the libwayland-client data-control shim.
+/// Shim event, kind, preference, protocol, and readiness constants are generated
+/// from `shim.h` into `wayland_constants.blood`.
 namespace procheiro_daemon.wayland
-
-/// Protocol preference passed to `Shim.connect`.
-pub const PREFER_AUTO: i32 = 0
-pub const PREFER_EXT: i32 = 1
-pub const PREFER_WLR: i32 = 2
-
-/// Chosen data-control manager protocol.
-pub const PROTO_NONE: i32 = 0
-pub const PROTO_EXT: i32 = 1
-pub const PROTO_WLR: i32 = 2
-
-/// Event types returned by `Shim.next`.
-pub const EV_NONE: i32 = 0
-pub const EV_OFFER: i32 = 1
-pub const EV_MIME: i32 = 2
-pub const EV_SELECTION: i32 = 3
-pub const EV_DEVICE_REMOVED: i32 = 4
-pub const EV_SOURCE_SEND: i32 = 5
-pub const EV_SOURCE_CANCELLED: i32 = 6
-pub const EV_ERROR: i32 = 7
-
-/// Selection kinds used by shim events and sources.
-pub const KIND_REGULAR: i32 = 0
-pub const KIND_PRIMARY: i32 = 1
-
-/// Readiness bits returned by `Shim.wait`.
-pub const READY_WAYLAND: i32 = 1
-pub const READY_WATCH: i32 = 2
 
 /// C shim owning Wayland proxies, listeners, the event queue, and fd helpers.
 pub extern service Shim {

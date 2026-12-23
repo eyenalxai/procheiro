@@ -65,12 +65,38 @@ priv fn shim_event_input(handle: u64) -> Option<procheiro_daemon.clipboard.Input
             source: procheiro_daemon.wayland.Shim.ev_source(handle),
         })
     }
-    if ev == procheiro_daemon.wayland.EV_ERROR {
-        let code = procheiro_daemon.wayland.Shim.ev_code(handle)
-        let _ = code
-        return .None
+    if ev == procheiro_daemon.wayland.EV_SEAT_ADDED {
+        return .Some(procheiro_daemon.clipboard.Input.SeatAdded {
+            seat: procheiro_daemon.wayland.Shim.ev_seat(handle),
+        })
     }
     .None
+}
+
+/// Tracks failed restore sources so pending source offers and commit are aborted
+/// after a create or offer failure. Source ids are monotonic and never reused.
+pub struct ActionGate {
+    priv failed_sources: Set<u64>,
+}
+
+pub fn ActionGate.new() -> ActionGate {
+    ActionGate { failed_sources: Set.new<u64>() }
+}
+
+pub fn ActionGate.mark_failed(mut g: ActionGate, source: u64) {
+    let _ = g.failed_sources.insert(source)
+}
+
+pub fn ActionGate.mark_destroyed(mut g: ActionGate, source: u64) {
+    let _ = g.failed_sources.remove(source)
+}
+
+pub fn ActionGate.allows(g: ActionGate, action: procheiro_daemon.clipboard.Action) -> bool {
+    match action {
+        .SourceOffer { source, .. } => !g.failed_sources.contains(source),
+        .CommitSource { source } => !g.failed_sources.contains(source),
+        .DestroyOffer { .. } | .Receive { .. } | .CloseFd { .. } | .CreateSource { .. } | .DestroySource { .. } | .WriteSend { .. } => true,
+    }
 }
 
 priv fn remove_capture_fd(mut s: Session, fd: i32) {
@@ -83,8 +109,71 @@ priv fn remove_capture_fd(mut s: Session, fd: i32) {
     }
 }
 
+priv fn action_create_source(mut s: Session, source: u64, seat: i32, primary: bool, mut gate: ActionGate, mut feedback: Vec<procheiro_daemon.clipboard.Input>) needs { procheiro_daemon.wayland.Shim } {
+    let kind = if primary {
+        procheiro_daemon.wayland.KIND_PRIMARY
+    } else {
+        procheiro_daemon.wayland.KIND_REGULAR
+    }
+    let rc = procheiro_daemon.wayland.Shim.source_new(s.handle, seat, kind, source)
+    if rc < 0i32 {
+        ActionGate.mark_failed(mut gate, source)
+        feedback.push(procheiro_daemon.clipboard.Input.SourceFailed {
+            source,
+            stage: procheiro_daemon.clipboard.SourceStage.Create,
+        })
+    }
+}
+
+priv fn action_source_offer(mut s: Session, source: u64, mime: str, mut gate: ActionGate, mut feedback: Vec<procheiro_daemon.clipboard.Input>) needs { procheiro_daemon.wayland.Shim } {
+    let mime_bytes = std.bytes.of_str(mime)
+    let rc = procheiro_daemon.wayland.Shim.source_offer(s.handle, source, mime_bytes.view_of())
+    if rc < 0i32 {
+        ActionGate.mark_failed(mut gate, source)
+        feedback.push(procheiro_daemon.clipboard.Input.SourceFailed {
+            source,
+            stage: procheiro_daemon.clipboard.SourceStage.Offer,
+        })
+    }
+}
+
+priv fn action_commit_source(mut s: Session, source: u64, mut gate: ActionGate, mut feedback: Vec<procheiro_daemon.clipboard.Input>) needs { procheiro_daemon.wayland.Shim } {
+    let rc = procheiro_daemon.wayland.Shim.source_commit(s.handle, source)
+    if rc < 0i32 {
+        ActionGate.mark_failed(mut gate, source)
+        feedback.push(procheiro_daemon.clipboard.Input.SourceFailed {
+            source,
+            stage: procheiro_daemon.clipboard.SourceStage.Commit,
+        })
+    }
+}
+
+priv fn action_destroy_source(mut s: Session, source: u64, mut gate: ActionGate) needs { procheiro_daemon.wayland.Shim } {
+    ActionGate.mark_destroyed(mut gate, source)
+    let _ = procheiro_daemon.wayland.Shim.source_destroy(s.handle, source)
+}
+
+priv fn action_write_send(mut feedback: Vec<procheiro_daemon.clipboard.Input>, outbound: u64, fd: i32, bytes: [u8]) needs { procheiro_daemon.wayland.Shim } {
+    let rc = procheiro_daemon.wayland.Shim.try_write(fd, bytes)
+    if rc > 0i32 {
+        feedback.push(procheiro_daemon.clipboard.Input.SendWrote {
+            outbound,
+            written: rc.to_u64(),
+        })
+    } else if rc == -2i32 {
+        feedback.push(procheiro_daemon.clipboard.Input.SendBlocked { outbound })
+    } else {
+        feedback.push(procheiro_daemon.clipboard.Input.SendFailed { outbound })
+    }
+}
+
 priv fn execute_actions(mut s: Session, move actions: Vec<procheiro_daemon.clipboard.Action>, mut feedback: Vec<procheiro_daemon.clipboard.Input>) needs { procheiro_daemon.wayland.Shim } {
+    let gate = ActionGate.new()
     for action in move actions {
+        let allowed = ActionGate.allows(gate, action)
+        if !allowed {
+            continue
+        }
         match move action {
             .DestroyOffer { offer } => {
                 let _ = procheiro_daemon.wayland.Shim.offer_destroy(s.handle, offer)
@@ -103,55 +192,11 @@ priv fn execute_actions(mut s: Session, move actions: Vec<procheiro_daemon.clipb
                 procheiro_daemon.wayland.Shim.close_fd(fd)
                 remove_capture_fd(mut s, fd)
             },
-            .CreateSource { source, seat, primary } => {
-                let kind = if primary {
-                    procheiro_daemon.wayland.KIND_PRIMARY
-                } else {
-                    procheiro_daemon.wayland.KIND_REGULAR
-                }
-                let rc = procheiro_daemon.wayland.Shim.source_new(s.handle, seat, kind, source)
-                if rc < 0i32 {
-                    feedback.push(procheiro_daemon.clipboard.Input.SourceFailed {
-                        source,
-                        stage: procheiro_daemon.clipboard.SourceStage.Create,
-                    })
-                }
-            },
-            .SourceOffer { source, mime } => {
-                let mime_bytes = std.bytes.of_str(mime)
-                let rc = procheiro_daemon.wayland.Shim.source_offer(s.handle, source, mime_bytes.view_of())
-                if rc < 0i32 {
-                    feedback.push(procheiro_daemon.clipboard.Input.SourceFailed {
-                        source,
-                        stage: procheiro_daemon.clipboard.SourceStage.Offer,
-                    })
-                }
-            },
-            .CommitSource { source } => {
-                let rc = procheiro_daemon.wayland.Shim.source_commit(s.handle, source)
-                if rc < 0i32 {
-                    feedback.push(procheiro_daemon.clipboard.Input.SourceFailed {
-                        source,
-                        stage: procheiro_daemon.clipboard.SourceStage.Commit,
-                    })
-                }
-            },
-            .DestroySource { source } => {
-                let _ = procheiro_daemon.wayland.Shim.source_destroy(s.handle, source)
-            },
-            .WriteSend { outbound, fd, bytes } => {
-                let rc = procheiro_daemon.wayland.Shim.try_write(fd, bytes.view_of())
-                if rc > 0i32 {
-                    feedback.push(procheiro_daemon.clipboard.Input.SendWrote {
-                        outbound,
-                        written: rc.to_u64(),
-                    })
-                } else if rc == -2i32 {
-                    feedback.push(procheiro_daemon.clipboard.Input.SendBlocked { outbound })
-                } else {
-                    feedback.push(procheiro_daemon.clipboard.Input.SendFailed { outbound })
-                }
-            },
+            .CreateSource { source, seat, primary } => action_create_source(mut s, source, seat, primary, mut gate, mut feedback),
+            .SourceOffer { source, mime } => action_source_offer(mut s, source, mime, mut gate, mut feedback),
+            .CommitSource { source } => action_commit_source(mut s, source, mut gate, mut feedback),
+            .DestroySource { source } => action_destroy_source(mut s, source, mut gate),
+            .WriteSend { outbound, fd, bytes } => action_write_send(mut feedback, outbound, fd, bytes.view_of()),
         }
     }
 }

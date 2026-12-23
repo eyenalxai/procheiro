@@ -26,7 +26,9 @@ pub struct CaptureRule {
     pub max_bytes: u64,
 }
 
-/// State machine configuration.
+/// State machine configuration. Capture rules and optional blocked MIME types are
+/// supplied by the caller (content policy); the state machine itself implements no
+/// MIME allowlist or preference policy.
 @derive(std.Eq, std.Show)
 pub struct Config {
     pub capture_rules: Vec<CaptureRule>,
@@ -35,18 +37,15 @@ pub struct Config {
     pub capture_timeout_ms: u64 = 2000u64,
 }
 
-/// Default config: capture nothing until rules are configured; offers carrying the
-/// sensitive marker MIME are rejected without reading their payload.
+/// Default config: capture nothing and block no MIME types until the caller supplies rules.
 pub fn Config.defaults() -> Config {
-    let blocked: Vec<str> = Vec.new<str>()
-    blocked.push(procheiro_core.SENSITIVE_MIME.clone())
     Config {
         capture_rules: Vec.new<CaptureRule>(),
-        blocked_mimes: blocked,
+        blocked_mimes: Vec.new<str>(),
     }
 }
 
-/// Builds a config with capture rules and default privacy guards.
+/// Builds a config with capture rules and no blocked MIME types.
 pub fn Config.with_rules(move rules: Vec<CaptureRule>) -> Config {
     let cfg = Config.defaults()
     cfg.capture_rules = move rules
@@ -71,6 +70,7 @@ pub enum SourceStage {
 
 /// Inputs consumed by the state machine.
 pub enum Input {
+    SeatAdded { seat: i32 },
     Offer { seat: i32, offer: u64 },
     OfferMime { offer: u64, mime: str },
     Selection { seat: i32, kind: SelectionKind, offer: u64 },
@@ -132,6 +132,7 @@ pub enum RestoreError {
 /// Observable results emitted for the daemon and tests.
 @derive(std.Eq, std.Show)
 pub enum Outcome {
+    SeatAdded { seat: i32 },
     Captured { seat: i32, offer: u64, mime: str, bytes: Vec<u8> },
     CaptureSkipped { seat: i32, offer: u64, reason: SkipReason },
     CaptureCancelled { job: u64, reason: CancelReason },
@@ -269,6 +270,18 @@ priv fn contains_str(xs: [str], needle: str) -> bool {
     false
 }
 
+priv fn mime_valid(mime: str) -> bool {
+    if mime.is_empty() || mime.len() > MAX_MIME_BYTES {
+        return false
+    }
+    for i in 0..mime.len() {
+        if mime.byte(i) == 0u8 {
+            return false
+        }
+    }
+    true
+}
+
 priv fn has_blocked_mime(config: Config, mimes: [str]) -> bool {
     for blocked in config.blocked_mimes {
         if contains_str(mimes, blocked) {
@@ -289,11 +302,18 @@ priv fn choose_capture(config: Config, mimes: [str]) -> Option<Chosen> {
     .None
 }
 
-priv fn destroy_offer(mut m: Machine, mut actions: Vec<Action>, offer: u64) {
-    let _ = m.offers.remove(offer)
+priv fn action_destroy_offer(mut actions: Vec<Action>, offer: u64) {
     if offer != 0u64 {
         actions.push(Action.DestroyOffer { offer })
     }
+}
+
+priv fn destroy_offer(mut m: Machine, mut actions: Vec<Action>, offer: u64) {
+    if offer == 0u64 {
+        return
+    }
+    let _ = m.offers.remove(offer)
+    action_destroy_offer(mut actions, offer)
 }
 
 priv fn decrement_echo(mut m: Machine, seat: i32, primary: bool) {
@@ -329,34 +349,36 @@ priv fn consume_echo_source(mut m: Machine, seat: i32) {
     }
 }
 
-priv fn cancel_slot_capture(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, key: u64, reason: CancelReason) -> u64 {
+priv fn cancel_slot_capture(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, key: u64, reason: CancelReason) -> Option<u64> {
     let job_opt = m.slot_job.remove(key)
-    if job_opt is .Some(job_id) {
-        let removed = m.capture_jobs.remove(job_id)
-        if removed is .Some(job) {
-            let actual_job = job.id
-            let offer = job.offer
-            let fd_opt = job.fd
-            if fd_opt is .Some(fd) {
-                actions.push(Action.CloseFd { fd })
-            }
-            outcomes.push(Outcome.CaptureCancelled { job: actual_job, reason })
-            return offer
-        }
+    let .Some(job_id) = job_opt else {
+        return .None
     }
-    0u64
+    let removed = m.capture_jobs.remove(job_id)
+    let .Some(job) = removed else {
+        return .None
+    }
+    let actual_job = job.id
+    let offer = job.offer
+    let fd_opt = job.fd
+    if fd_opt is .Some(fd) {
+        actions.push(Action.CloseFd { fd })
+    }
+    outcomes.push(Outcome.CaptureCancelled { job: actual_job, reason })
+    .Some(offer)
 }
 
 priv fn invalidate_slot(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, seat: i32, kind: SelectionKind, reason: CancelReason) {
     let key = slot_key(seat, kind)
     let job_offer = cancel_slot_capture(mut m, mut actions, mut outcomes, key, reason)
     let cur_opt = m.current.remove(key)
-    let old_offer: u64 = if cur_opt is .Some(id) { id } else { 0u64 }
-    if old_offer != 0u64 {
+    if cur_opt is .Some(old_offer) {
         destroy_offer(mut m, mut actions, old_offer)
-    }
-    if job_offer != 0u64 && job_offer != old_offer {
-        destroy_offer(mut m, mut actions, job_offer)
+        if job_offer is .Some(from_job) && from_job != old_offer {
+            destroy_offer(mut m, mut actions, from_job)
+        }
+    } else if job_offer is .Some(from_job) {
+        destroy_offer(mut m, mut actions, from_job)
     }
 }
 
@@ -479,7 +501,15 @@ priv fn next_chunk_for(mut m: Machine, mut actions: Vec<Action>, mut outcomes: V
     }
 }
 
-fn handle_offer(mut m: Machine, mut actions: Vec<Action>, seat: i32, offer: u64) {
+priv fn handle_seat_added(mut m: Machine, mut outcomes: Vec<Outcome>, seat: i32) {
+    if seat < 0i32 {
+        return
+    }
+    let _ = m.removed_seats.remove(seat)
+    outcomes.push(Outcome.SeatAdded { seat })
+}
+
+priv fn handle_offer(mut m: Machine, mut actions: Vec<Action>, seat: i32, offer: u64) {
     if offer == 0u64 || seat < 0i32 {
         return
     }
@@ -494,8 +524,8 @@ fn handle_offer(mut m: Machine, mut actions: Vec<Action>, seat: i32, offer: u64)
     m.offers.insert(offer, OfferRecord { seat, mimes: Vec.new<str>() })
 }
 
-fn handle_offer_mime(mut m: Machine, offer: u64, move mime: str) {
-    if mime.is_empty() || mime.len() > MAX_MIME_BYTES {
+priv fn handle_offer_mime(mut m: Machine, offer: u64, move mime: str) {
+    if !mime_valid(mime) {
         return
     }
     let rec_opt = m.offers.remove(offer)
@@ -514,81 +544,40 @@ fn handle_offer_mime(mut m: Machine, offer: u64, move mime: str) {
     m.offers.insert(offer, rec)
 }
 
-fn handle_selection(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, seat: i32, kind: SelectionKind, offer: u64) {
-    if seat < 0i32 {
-        if offer != 0u64 {
-            actions.push(Action.DestroyOffer { offer })
-        }
-        return
+priv fn suppress_echo_selection(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, seat: i32, offer: u64) -> bool {
+    let key = slot_key(seat, SelectionKind.Regular)
+    let echo = m.echo_count.get_cloned(key) ?? 0u64
+    if echo == 0u64 {
+        return false
     }
-    if m.removed_seats.contains(seat) {
-        if offer != 0u64 {
-            let tracked = m.offers.contains(offer)
-            if tracked {
-                destroy_offer(mut m, mut actions, offer)
-            } else {
-                actions.push(Action.DestroyOffer { offer })
-            }
-        }
-        return
-    }
-    if kind == SelectionKind.Regular {
-        let key = slot_key(seat, kind)
-        let echo = m.echo_count.get_cloned(key) ?? 0u64
-        if echo > 0u64 {
-            decrement_echo(mut m, seat, false)
-            consume_echo_source(mut m, seat)
-            if offer != 0u64 {
-                let tracked = m.offers.contains(offer)
-                if tracked {
-                    destroy_offer(mut m, mut actions, offer)
-                } else {
-                    actions.push(Action.DestroyOffer { offer })
-                }
-            }
-            outcomes.push(Outcome.SelfEchoSuppressed { seat, offer })
-            return
-        }
-    }
+    decrement_echo(mut m, seat, false)
+    consume_echo_source(mut m, seat)
+    destroy_offer(mut m, mut actions, offer)
+    outcomes.push(Outcome.SelfEchoSuppressed { seat, offer })
+    true
+}
 
-    invalidate_slot(mut m, mut actions, mut outcomes, seat, kind, CancelReason.StaleSelection)
-
-    if offer == 0u64 {
-        outcomes.push(Outcome.SelectionCleared { seat, kind })
-        return
-    }
-
-    if kind == SelectionKind.Primary && !m.config.capture_primary {
-        let tracked = m.offers.contains(offer)
-        if tracked {
-            destroy_offer(mut m, mut actions, offer)
-        } else {
-            actions.push(Action.DestroyOffer { offer })
-        }
-        outcomes.push(Outcome.PrimaryIgnored { seat, offer })
-        return
-    }
-
+priv fn begin_capture_for_offer(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, seat: i32, kind: SelectionKind, offer: u64) {
     let rec_opt = m.offers.remove(offer)
     let .Some(rec) = rec_opt else {
-        actions.push(Action.DestroyOffer { offer })
+        action_destroy_offer(mut actions, offer)
         outcomes.push(Outcome.CaptureSkipped { seat, offer, reason: SkipReason.OfferUnknown })
         return
     }
 
     if rec.mimes.is_empty() {
-        actions.push(Action.DestroyOffer { offer })
+        action_destroy_offer(mut actions, offer)
         outcomes.push(Outcome.CaptureSkipped { seat, offer, reason: SkipReason.EmptyOffer })
         return
     }
     if has_blocked_mime(m.config, rec.mimes.view_of()) {
-        actions.push(Action.DestroyOffer { offer })
+        action_destroy_offer(mut actions, offer)
         outcomes.push(Outcome.CaptureSkipped { seat, offer, reason: SkipReason.BlockedMime })
         return
     }
     let chosen_opt = choose_capture(m.config, rec.mimes.view_of())
     let .Some(chosen) = chosen_opt else {
-        actions.push(Action.DestroyOffer { offer })
+        action_destroy_offer(mut actions, offer)
         outcomes.push(Outcome.CaptureSkipped { seat, offer, reason: SkipReason.NoMatchingMime })
         return
     }
@@ -616,7 +605,36 @@ fn handle_selection(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<
     actions.push(Action.Receive { job: job_id, offer, mime: action_mime })
 }
 
-fn handle_capture_opened(mut m: Machine, mut actions: Vec<Action>, job_id: u64, fd: i32) {
+priv fn handle_selection(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, seat: i32, kind: SelectionKind, offer: u64) {
+    if seat < 0i32 {
+        destroy_offer(mut m, mut actions, offer)
+        return
+    }
+    if m.removed_seats.contains(seat) {
+        destroy_offer(mut m, mut actions, offer)
+        return
+    }
+    if kind == SelectionKind.Regular && suppress_echo_selection(mut m, mut actions, mut outcomes, seat, offer) {
+        return
+    }
+
+    invalidate_slot(mut m, mut actions, mut outcomes, seat, kind, CancelReason.StaleSelection)
+
+    if offer == 0u64 {
+        outcomes.push(Outcome.SelectionCleared { seat, kind })
+        return
+    }
+
+    if kind == SelectionKind.Primary && !m.config.capture_primary {
+        destroy_offer(mut m, mut actions, offer)
+        outcomes.push(Outcome.PrimaryIgnored { seat, offer })
+        return
+    }
+
+    begin_capture_for_offer(mut m, mut actions, mut outcomes, seat, kind, offer)
+}
+
+priv fn handle_capture_opened(mut m: Machine, mut actions: Vec<Action>, job_id: u64, fd: i32) {
     let removed = m.capture_jobs.remove(job_id)
     if removed is .Some(job) {
         job.fd = .Some(fd)
@@ -626,7 +644,7 @@ fn handle_capture_opened(mut m: Machine, mut actions: Vec<Action>, job_id: u64, 
     }
 }
 
-fn handle_capture_chunk(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, job_id: u64, move bytes: Vec<u8>) {
+priv fn handle_capture_chunk(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, job_id: u64, move bytes: Vec<u8>) {
     let limit = match m.capture_jobs.get_view(job_id) {
         .Some(job) => job.max_bytes,
         .None => return,
@@ -641,22 +659,20 @@ fn handle_capture_chunk(mut m: Machine, mut actions: Vec<Action>, mut outcomes: 
         if got > limit {
             fail_job_record(mut m, mut actions, mut outcomes, job, move CaptureError.CapExceeded { limit, got })
         } else {
-            for i in 0..bytes.len() {
-                job.data.push(bytes[i])
-            }
+            job.data.push_bytes(bytes.view_of())
             m.capture_jobs.insert(job_id, job)
         }
     }
 }
 
-fn handle_capture_eof(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, job_id: u64) {
+priv fn handle_capture_eof(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, job_id: u64) {
     let removed = m.capture_jobs.remove(job_id)
     if removed is .Some(job) {
         complete_job_record(mut m, mut actions, mut outcomes, job)
     }
 }
 
-fn handle_tick(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, now_ms: u64) {
+priv fn handle_tick(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, now_ms: u64) {
     m.now_ms = now_ms
     let ids = m.capture_jobs.keys()
     for job_id in ids {
@@ -673,7 +689,7 @@ fn handle_tick(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outco
     }
 }
 
-fn handle_source_send(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, source: u64, move mime: str, fd: i32) {
+priv fn handle_source_send(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, source: u64, move mime: str, fd: i32) {
     if !m.sources.contains(source) {
         actions.push(Action.CloseFd { fd })
         outcomes.push(Outcome.SendFailed { source, mime, fd })
@@ -724,7 +740,7 @@ fn handle_source_send(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Ve
     next_chunk_for(mut m, mut actions, mut outcomes, outbound, chunk_opt)
 }
 
-fn handle_send_wrote(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, outbound_id: u64, written: u64) {
+priv fn handle_send_wrote(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, outbound_id: u64, written: u64) {
     let removed = m.outbounds.remove(outbound_id)
     let .Some(ob) = removed else {
         return
@@ -758,7 +774,7 @@ fn handle_send_wrote(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec
     next_chunk_for(mut m, mut actions, mut outcomes, next_ob, chunk_opt)
 }
 
-fn handle_send_blocked(mut m: Machine, outbound_id: u64) {
+priv fn handle_send_blocked(mut m: Machine, outbound_id: u64) {
     let removed = m.outbounds.remove(outbound_id)
     if removed is .Some(ob) {
         ob.in_flight = false
@@ -767,7 +783,7 @@ fn handle_send_blocked(mut m: Machine, outbound_id: u64) {
     }
 }
 
-fn handle_send_failed(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, outbound_id: u64) {
+priv fn handle_send_failed(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, outbound_id: u64) {
     let removed = m.outbounds.remove(outbound_id)
     if removed is .Some(ob) {
         actions.push(Action.CloseFd { fd: ob.fd })
@@ -775,7 +791,7 @@ fn handle_send_failed(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Ve
     }
 }
 
-fn handle_pump(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>) {
+priv fn handle_pump(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>) {
     let ids = m.outbounds.keys()
     for outbound_id in ids {
         let removed = m.outbounds.remove(outbound_id)
@@ -790,13 +806,13 @@ fn handle_pump(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outco
     }
 }
 
-fn validate_restore(offers: [RestoreOffer]) -> Option<RestoreError> {
+priv fn validate_restore(offers: [RestoreOffer]) -> Option<RestoreError> {
     if offers.len() == 0u64 {
         return .Some(RestoreError.EmptyOffers)
     }
     for i in 0..offers.len() {
         let mime = offers[i].mime
-        if mime.is_empty() || mime.len() > MAX_MIME_BYTES {
+        if !mime_valid(mime) {
             return .Some(RestoreError.InvalidMime)
         }
         for j in 0..i {
@@ -808,7 +824,7 @@ fn validate_restore(offers: [RestoreOffer]) -> Option<RestoreError> {
     .None
 }
 
-fn handle_restore(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, seat: i32, move offers: Vec<RestoreOffer>) {
+priv fn handle_restore(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, seat: i32, move offers: Vec<RestoreOffer>) {
     if !m.snapshot_drained {
         outcomes.push(Outcome.RestoreFailed { reason: RestoreError.SnapshotNotDrained })
         return
@@ -845,7 +861,7 @@ fn handle_restore(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Ou
     outcomes.push(Outcome.RestoreStarted { source: source_id, seat })
 }
 
-fn handle_source_failed(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, source: u64, stage: SourceStage) {
+priv fn handle_source_failed(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, source: u64, stage: SourceStage) {
     let removed = m.sources.remove(source)
     let .Some(rec) = removed else {
         return
@@ -860,7 +876,7 @@ fn handle_source_failed(mut m: Machine, mut actions: Vec<Action>, mut outcomes: 
     outcomes.push(Outcome.RestoreFailed { reason: RestoreError.SourceFailed { stage } })
 }
 
-fn handle_source_cancelled(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, source: u64) {
+priv fn handle_source_cancelled(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, source: u64) {
     let removed = m.sources.remove(source)
     let .Some(rec) = removed else {
         return
@@ -876,7 +892,7 @@ fn handle_source_cancelled(mut m: Machine, mut actions: Vec<Action>, mut outcome
     outcomes.push(Outcome.SourceCancelled { source })
 }
 
-fn handle_device_removed(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, seat: i32) {
+priv fn handle_device_removed(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>, seat: i32) {
     if seat < 0i32 {
         return
     }
@@ -919,7 +935,7 @@ fn handle_device_removed(mut m: Machine, mut actions: Vec<Action>, mut outcomes:
     outcomes.push(Outcome.DeviceRemoved { seat })
 }
 
-fn handle_shutdown(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>) {
+priv fn handle_shutdown(mut m: Machine, mut actions: Vec<Action>, mut outcomes: Vec<Outcome>) {
     let job_ids = m.capture_jobs.keys()
     for job_id in job_ids {
         let removed = m.capture_jobs.remove(job_id)
@@ -962,6 +978,7 @@ pub fn Machine.handle(mut m: Machine, move input: Input) -> Step {
     let actions: Vec<Action> = Vec.new<Action>()
     let outcomes: Vec<Outcome> = Vec.new<Outcome>()
     match move input {
+        .SeatAdded { seat } => handle_seat_added(mut m, mut outcomes, seat),
         .Offer { seat, offer } => handle_offer(mut m, mut actions, seat, offer),
         .OfferMime { offer, mime } => handle_offer_mime(mut m, offer, move mime),
         .Selection { seat, kind, offer } => handle_selection(mut m, mut actions, mut outcomes, seat, kind, offer),

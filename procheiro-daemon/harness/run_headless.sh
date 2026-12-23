@@ -20,6 +20,7 @@ printf 'output HEADLESS-1 {\n  bg #000000 solid_color\n}\n' > "$TMP/sway.conf"
 printf '\211PNG\r\n\032\n\000\000\000\rIHDR\000\000\000\001\000\000\000\001\010\006\000\000\000\037\025\304\211\000\000\000\nIDATx\234c\000\001\000\000\005\000\001\r\n-\264\000\000\000\000IEND\256B`\202' > "$TMP/tiny.png"
 printf 'hello from procheiro' > "$TMP/text.txt"
 printf 'https://example.com/a?b=1' > "$TMP/url.txt"
+printf 'sidecar' > "$TMP/sidecar.txt"
 printf '0123456789%.0s' 1 2 3 4 5 6 7 8 9 10 > "$TMP/long.txt"
 
 if [ -z "$BIN" ]; then
@@ -52,7 +53,7 @@ export WAYLAND_DISPLAY=wayland-1
 
 fail() {
     echo "FAIL: $1" >&2
-    for f in sway.log w.log r.log paste.err; do
+    for f in sway.log w.log w1.log w2.log r.log paste.err; do
         if [ -s "$TMP/$f" ]; then
             echo "--- $f" >&2
             cat "$TMP/$f" >&2
@@ -103,23 +104,44 @@ run_case "wlr-text" wlr wlr-data-control-unstable-v1 'text/plain;charset=utf-8' 
 run_case "wlr-url-list" wlr wlr-data-control-unstable-v1 'text/uri-list' --text 'https://example.com/a?b=1' "$TMP/url.txt"
 run_case "wlr-image" wlr wlr-data-control-unstable-v1 'image/png' --file "$TMP/tiny.png" "$TMP/tiny.png"
 
-echo "--- sensitive skip"
+echo "--- blocked MIME skip (caller-supplied blocked MIME)"
 rm -f "$TMP/out.bin"
-"$BIN" restore --protocol auto --mime 'text/plain;charset=utf-8' --text 'secret payload' --sensitive --duration-ms 900 >"$TMP/w.log" 2>&1 &
+"$BIN" restore --protocol auto --mime 'text/plain;charset=utf-8' --text 'blocked payload' \
+    --extra-mime 'application/x-procheiro-blocked' --extra-file "$TMP/sidecar.txt" \
+    --duration-ms 900 >"$TMP/w.log" 2>&1 &
 wpid=$!
 sleep 0.3
 set +e
-"$BIN" capture --protocol auto --duration-ms 700 --max-bytes 4096 --out "$TMP/out.bin" >"$TMP/r.log" 2>&1
+"$BIN" capture --protocol auto --duration-ms 700 --max-bytes 4096 \
+    --block 'application/x-procheiro-blocked' --out "$TMP/out.bin" >"$TMP/r.log" 2>&1
 rrc=$?
 set -e
 wrc=0
 wait "$wpid" || wrc=$?
-[ "$rrc" -eq 10 ] || fail "sensitive skip expected skip exit, got $rrc"
-[ ! -e "$TMP/out.bin" ] || fail "sensitive skip wrote payload"
-grep -q "capture skipped reason=SkipReason.BlockedMime" "$TMP/r.log" || fail "sensitive skip reason"
-grep -q "served source=" "$TMP/w.log" && fail "sensitive skip read payload"
-grep -q "self-echo suppressed" "$TMP/w.log" || fail "sensitive skip self-echo"
-[ "$wrc" -eq 0 ] || fail "sensitive skip writer exit $wrc"
+[ "$rrc" -eq 10 ] || fail "blocked MIME skip expected skip exit, got $rrc"
+[ ! -e "$TMP/out.bin" ] || fail "blocked MIME skip wrote payload"
+grep -q "capture skipped reason=SkipReason.BlockedMime" "$TMP/r.log" || fail "blocked MIME skip reason"
+grep -q "served source=" "$TMP/w.log" && fail "blocked MIME skip read payload"
+grep -q "self-echo suppressed" "$TMP/w.log" || fail "blocked MIME skip self-echo"
+[ "$wrc" -eq 0 ] || fail "blocked MIME skip writer exit $wrc"
+
+echo "--- source cancellation"
+"$BIN" restore --protocol auto --mime 'text/plain;charset=utf-8' --text 'first source' \
+    --duration-ms 1600 >"$TMP/w1.log" 2>&1 &
+w1pid=$!
+sleep 0.3
+"$BIN" restore --protocol auto --mime 'text/plain;charset=utf-8' --text 'second source' \
+    --duration-ms 700 >"$TMP/w2.log" 2>&1 &
+w2pid=$!
+w1rc=0
+w2rc=0
+wait "$w2pid" || w2rc=$?
+wait "$w1pid" || w1rc=$?
+[ "$w2rc" -eq 0 ] || fail "cancellation second writer exit $w2rc"
+[ "$w1rc" -eq 0 ] || fail "cancellation first writer exit $w1rc"
+grep -q "source cancelled source=" "$TMP/w1.log" || fail "cancellation event missing"
+grep -q "restore summary self_echo=1 served=0 cancelled=1 failed=0" "$TMP/w1.log" || fail "cancellation summary mismatch"
+grep -q "self-echo suppressed" "$TMP/w2.log" || fail "cancellation second self-echo"
 
 echo "--- capture bound"
 rm -f "$TMP/out.bin"
