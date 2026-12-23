@@ -1,0 +1,379 @@
+/// Real Wayland session adapter: connects the C shim to the pure clipboard state
+/// machine, translates shim events to machine inputs, executes machine actions
+/// against the shim, and pumps nonblocking captures and async send writes.
+namespace procheiro_daemon.session
+
+/// Session connection failure with a bounded diagnostic message.
+@derive(std.Eq, std.Show)
+pub enum ConnectError {
+    Failed { message: str },
+}
+
+/// Live data-control session. The shim owns proxies and event transport; the
+/// machine owns capture, restore, self-echo, and async send state.
+pub struct Session {
+    priv handle: u64,
+    priv machine: procheiro_daemon.clipboard.Machine,
+    priv outcomes: Vec<procheiro_daemon.clipboard.Outcome>,
+    priv capture_fds: Map<u64, i32>,
+    priv closed: bool,
+    priv last_error: str,
+}
+
+priv fn shim_event_input(handle: u64) -> Option<procheiro_daemon.clipboard.Input> needs { procheiro_daemon.wayland.Shim } {
+    let ev = procheiro_daemon.wayland.Shim.next(handle)
+    if ev == procheiro_daemon.wayland.EV_NONE {
+        return .None
+    }
+    if ev == procheiro_daemon.wayland.EV_OFFER {
+        return .Some(procheiro_daemon.clipboard.Input.Offer {
+            seat: procheiro_daemon.wayland.Shim.ev_seat(handle),
+            offer: procheiro_daemon.wayland.Shim.ev_offer(handle),
+        })
+    }
+    if ev == procheiro_daemon.wayland.EV_MIME {
+        return .Some(procheiro_daemon.clipboard.Input.OfferMime {
+            offer: procheiro_daemon.wayland.Shim.ev_offer(handle),
+            mime: procheiro_daemon.wayland.event_mime(handle),
+        })
+    }
+    if ev == procheiro_daemon.wayland.EV_SELECTION {
+        let kind = if procheiro_daemon.wayland.Shim.ev_selection_kind(handle) == procheiro_daemon.wayland.KIND_PRIMARY {
+            procheiro_daemon.clipboard.SelectionKind.Primary
+        } else {
+            procheiro_daemon.clipboard.SelectionKind.Regular
+        }
+        return .Some(procheiro_daemon.clipboard.Input.Selection {
+            seat: procheiro_daemon.wayland.Shim.ev_seat(handle),
+            kind,
+            offer: procheiro_daemon.wayland.Shim.ev_offer(handle),
+        })
+    }
+    if ev == procheiro_daemon.wayland.EV_DEVICE_REMOVED {
+        return .Some(procheiro_daemon.clipboard.Input.DeviceRemoved {
+            seat: procheiro_daemon.wayland.Shim.ev_seat(handle),
+        })
+    }
+    if ev == procheiro_daemon.wayland.EV_SOURCE_SEND {
+        let source = procheiro_daemon.wayland.Shim.ev_source(handle)
+        let mime = procheiro_daemon.wayland.event_mime(handle)
+        let fd = procheiro_daemon.wayland.Shim.ev_fd(handle)
+        return .Some(procheiro_daemon.clipboard.Input.SourceSend { source, mime, fd })
+    }
+    if ev == procheiro_daemon.wayland.EV_SOURCE_CANCELLED {
+        return .Some(procheiro_daemon.clipboard.Input.SourceCancelled {
+            source: procheiro_daemon.wayland.Shim.ev_source(handle),
+        })
+    }
+    if ev == procheiro_daemon.wayland.EV_ERROR {
+        let code = procheiro_daemon.wayland.Shim.ev_code(handle)
+        let _ = code
+        return .None
+    }
+    .None
+}
+
+priv fn remove_capture_fd(mut s: Session, fd: i32) {
+    let jobs = s.capture_fds.keys()
+    for job in jobs {
+        let mapped = s.capture_fds.get_cloned(job) ?? -1i32
+        if mapped == fd {
+            let _ = s.capture_fds.remove(job)
+        }
+    }
+}
+
+priv fn execute_actions(mut s: Session, move actions: Vec<procheiro_daemon.clipboard.Action>, mut feedback: Vec<procheiro_daemon.clipboard.Input>) needs { procheiro_daemon.wayland.Shim } {
+    for action in move actions {
+        match move action {
+            .DestroyOffer { offer } => {
+                let _ = procheiro_daemon.wayland.Shim.offer_destroy(s.handle, offer)
+            },
+            .Receive { job, offer, mime } => {
+                let mime_bytes = std.bytes.of_str(mime)
+                let fd = procheiro_daemon.wayland.Shim.receive(s.handle, offer, mime_bytes.view_of())
+                if fd >= 0i32 {
+                    s.capture_fds.insert(job, fd)
+                    feedback.push(procheiro_daemon.clipboard.Input.CaptureOpened { job, fd })
+                } else {
+                    feedback.push(procheiro_daemon.clipboard.Input.CaptureFailed { job })
+                }
+            },
+            .CloseFd { fd } => {
+                procheiro_daemon.wayland.Shim.close_fd(fd)
+                remove_capture_fd(mut s, fd)
+            },
+            .CreateSource { source, seat, primary } => {
+                let kind = if primary {
+                    procheiro_daemon.wayland.KIND_PRIMARY
+                } else {
+                    procheiro_daemon.wayland.KIND_REGULAR
+                }
+                let rc = procheiro_daemon.wayland.Shim.source_new(s.handle, seat, kind, source)
+                if rc < 0i32 {
+                    feedback.push(procheiro_daemon.clipboard.Input.SourceFailed {
+                        source,
+                        stage: procheiro_daemon.clipboard.SourceStage.Create,
+                    })
+                }
+            },
+            .SourceOffer { source, mime } => {
+                let mime_bytes = std.bytes.of_str(mime)
+                let rc = procheiro_daemon.wayland.Shim.source_offer(s.handle, source, mime_bytes.view_of())
+                if rc < 0i32 {
+                    feedback.push(procheiro_daemon.clipboard.Input.SourceFailed {
+                        source,
+                        stage: procheiro_daemon.clipboard.SourceStage.Offer,
+                    })
+                }
+            },
+            .CommitSource { source } => {
+                let rc = procheiro_daemon.wayland.Shim.source_commit(s.handle, source)
+                if rc < 0i32 {
+                    feedback.push(procheiro_daemon.clipboard.Input.SourceFailed {
+                        source,
+                        stage: procheiro_daemon.clipboard.SourceStage.Commit,
+                    })
+                }
+            },
+            .DestroySource { source } => {
+                let _ = procheiro_daemon.wayland.Shim.source_destroy(s.handle, source)
+            },
+            .WriteSend { outbound, fd, bytes } => {
+                let rc = procheiro_daemon.wayland.Shim.try_write(fd, bytes.view_of())
+                if rc > 0i32 {
+                    feedback.push(procheiro_daemon.clipboard.Input.SendWrote {
+                        outbound,
+                        written: rc.to_u64(),
+                    })
+                } else if rc == -2i32 {
+                    feedback.push(procheiro_daemon.clipboard.Input.SendBlocked { outbound })
+                } else {
+                    feedback.push(procheiro_daemon.clipboard.Input.SendFailed { outbound })
+                }
+            },
+        }
+    }
+}
+
+/// Runs machine inputs in FIFO order; action feedback is processed before later inputs.
+priv fn run_inputs(mut s: Session, move inputs: Vec<procheiro_daemon.clipboard.Input>) needs { procheiro_daemon.wayland.Shim } {
+    let pending = inputs
+    pending.reverse()
+    let running = true
+    while running {
+        let next_input = pending.try_pop()
+        if next_input is .Some(input) {
+            let st = procheiro_daemon.clipboard.Machine.handle(mut s.machine, move input)
+            let actions = st.actions
+            let outcomes = st.outcomes
+            s.outcomes.append_move(move outcomes)
+            let feedback: Vec<procheiro_daemon.clipboard.Input> = Vec.new<procheiro_daemon.clipboard.Input>()
+            execute_actions(mut s, move actions, mut feedback)
+            feedback.reverse()
+            pending.append_move(move feedback)
+        } else {
+            running = false
+        }
+    }
+}
+
+priv fn drain_shim_queue(mut s: Session) needs { procheiro_daemon.wayland.Shim } {
+    let inputs: Vec<procheiro_daemon.clipboard.Input> = Vec.new<procheiro_daemon.clipboard.Input>()
+    let draining = true
+    while draining {
+        if procheiro_daemon.wayland.Shim.pending(s.handle) > 0i32 {
+            let converted = shim_event_input(s.handle)
+            if converted is .Some(input) {
+                inputs.push(input)
+            }
+        } else {
+            draining = false
+        }
+    }
+    if inputs.len() > 0u64 {
+        run_inputs(mut s, move inputs)
+    }
+}
+
+priv fn first_capture_fd(s: Session) -> i32 {
+    let jobs = s.capture_fds.keys()
+    for job in jobs {
+        let mapped = s.capture_fds.get_cloned(job) ?? -1i32
+        if mapped >= 0i32 {
+            return mapped
+        }
+    }
+    -1i32
+}
+
+priv fn read_captures(mut s: Session) needs { procheiro_daemon.wayland.Shim } {
+    let jobs = s.capture_fds.keys()
+    for job in jobs {
+        let mapped = s.capture_fds.get_cloned(job)
+        if mapped is .Some(fd) {
+            let buf: [u8; 16384] = [0u8; 16384]
+            let n = procheiro_daemon.wayland.Shim.try_read(fd, mut buf)
+            if n > 0i32 {
+                let len: u64 = if n.to_u64() > 16384u64 { 16384u64 } else { n.to_u64() }
+                let chunk: Vec<u8> = Vec.with_capacity(len)
+                for i in 0..len {
+                    chunk.push(buf[i])
+                }
+                let queue: Vec<procheiro_daemon.clipboard.Input> = Vec.new<procheiro_daemon.clipboard.Input>()
+                queue.push(procheiro_daemon.clipboard.Input.CaptureChunk { job, bytes: chunk })
+                run_inputs(mut s, move queue)
+            } else if n == 0i32 {
+                let queue: Vec<procheiro_daemon.clipboard.Input> = Vec.new<procheiro_daemon.clipboard.Input>()
+                queue.push(procheiro_daemon.clipboard.Input.CaptureEof { job })
+                run_inputs(mut s, move queue)
+            } else if n == -1i32 {
+                let queue: Vec<procheiro_daemon.clipboard.Input> = Vec.new<procheiro_daemon.clipboard.Input>()
+                queue.push(procheiro_daemon.clipboard.Input.CaptureFailed { job })
+                run_inputs(mut s, move queue)
+            }
+        }
+    }
+}
+
+/// Connects the shim, binds the data-control device(s), drains the initial
+/// selection snapshot into the machine, and marks snapshot draining complete so
+/// restores only arm self-echo expectations afterwards.
+pub fn Session.connect(prefer: i32, move config: procheiro_daemon.clipboard.Config) -> Session needs { procheiro_daemon.wayland.Shim } fails { ConnectError } {
+    let handle = procheiro_daemon.wayland.Shim.connect(prefer)
+    if handle == 0u64 {
+        let message = procheiro_core.bound_message(procheiro_daemon.wayland.error_message(0u64), 512u64)
+        fail ConnectError.Failed { message }
+    }
+    let machine = procheiro_daemon.clipboard.Machine.new(move config)
+    let session = Session {
+        handle,
+        machine,
+        outcomes: Vec.new<procheiro_daemon.clipboard.Outcome>(),
+        capture_fds: Map.new<u64, i32>(),
+        closed: false,
+        last_error: "",
+    }
+    let clock: Vec<procheiro_daemon.clipboard.Input> = Vec.new<procheiro_daemon.clipboard.Input>()
+    clock.push(procheiro_daemon.clipboard.Input.Tick {
+        now_ms: procheiro_daemon.wayland.Shim.now_ms(),
+    })
+    run_inputs(mut session, move clock)
+    drain_shim_queue(mut session)
+    let drained: Vec<procheiro_daemon.clipboard.Input> = Vec.new<procheiro_daemon.clipboard.Input>()
+    drained.push(procheiro_daemon.clipboard.Input.SnapshotDrained)
+    run_inputs(mut session, move drained)
+    session
+}
+
+/// Selected protocol constant (`wayland.PROTO_EXT` or `PROTO_WLR`).
+pub fn Session.protocol(s: Session) -> i32 needs { procheiro_daemon.wayland.Shim } {
+    procheiro_daemon.wayland.Shim.protocol(s.handle)
+}
+
+/// Bound wlr manager version, or `0` on the ext path.
+pub fn Session.wlr_version(s: Session) -> i32 needs { procheiro_daemon.wayland.Shim } {
+    procheiro_daemon.wayland.Shim.wlr_version(s.handle)
+}
+
+/// Number of bound seats.
+pub fn Session.seat_count(s: Session) -> i32 needs { procheiro_daemon.wayland.Shim } {
+    procheiro_daemon.wayland.Shim.seat_count(s.handle)
+}
+
+/// Seat name label for diagnostics.
+pub fn Session.seat_label(s: Session, seat: i32) -> str needs { procheiro_daemon.wayland.Shim } {
+    procheiro_daemon.wayland.seat_label(s.handle, seat)
+}
+
+/// Last backend error text, empty if no error has occurred.
+pub fn Session.last_error(s: Session) -> str {
+    s.last_error.clone()
+}
+
+/// True after `close` ran.
+pub fn Session.is_closed(s: Session) -> bool {
+    s.closed
+}
+
+/// Drains pending shim events first, then requests a fresh-source restore.
+pub fn Session.restore(mut s: Session, seat: i32, move offers: Vec<procheiro_daemon.clipboard.RestoreOffer>) needs { procheiro_daemon.wayland.Shim } {
+    if s.closed {
+        return
+    }
+    drain_shim_queue(mut s)
+    let queue: Vec<procheiro_daemon.clipboard.Input> = Vec.new<procheiro_daemon.clipboard.Input>()
+    queue.push(procheiro_daemon.clipboard.Input.Restore { seat, offers })
+    run_inputs(mut s, move queue)
+}
+
+/// Pumps one event loop turn: timeouts, captures, async send retries, Wayland
+/// events, and nonblocking capture reads. Returns false when the backend fails.
+pub fn Session.poll(mut s: Session, timeout_ms: i32) -> bool needs { procheiro_daemon.wayland.Shim } {
+    if s.closed {
+        return false
+    }
+    let wait_budget: i32 = if timeout_ms < 0i32 { 0i32 } else { timeout_ms }
+
+    let tick_inputs: Vec<procheiro_daemon.clipboard.Input> = Vec.new<procheiro_daemon.clipboard.Input>()
+    tick_inputs.push(procheiro_daemon.clipboard.Input.Tick {
+        now_ms: procheiro_daemon.wayland.Shim.now_ms(),
+    })
+    run_inputs(mut s, move tick_inputs)
+
+    if procheiro_daemon.clipboard.Machine.has_pending_sends(s.machine) {
+        let pump_inputs: Vec<procheiro_daemon.clipboard.Input> = Vec.new<procheiro_daemon.clipboard.Input>()
+        pump_inputs.push(procheiro_daemon.clipboard.Input.Pump)
+        run_inputs(mut s, move pump_inputs)
+    }
+    read_captures(mut s)
+
+    let base_wait: i32 = if procheiro_daemon.clipboard.Machine.has_pending_sends(s.machine) && wait_budget > 10i32 {
+        10i32
+    } else {
+        wait_budget
+    }
+    let capture_fds = s.capture_fds.len()
+    let wait_for: i32 = if capture_fds > 0u64 && base_wait > 50i32 { 50i32 } else { base_wait }
+    let watch_fd = first_capture_fd(s)
+    let ready = procheiro_daemon.wayland.Shim.wait(s.handle, wait_for, watch_fd)
+    if ready < 0i32 {
+        s.last_error = procheiro_daemon.wayland.error_message(s.handle)
+        return false
+    }
+    if (ready & procheiro_daemon.wayland.READY_WAYLAND) != 0i32 {
+        drain_shim_queue(mut s)
+    }
+    read_captures(mut s)
+    if procheiro_daemon.clipboard.Machine.has_pending_sends(s.machine) {
+        let pump_inputs: Vec<procheiro_daemon.clipboard.Input> = Vec.new<procheiro_daemon.clipboard.Input>()
+        pump_inputs.push(procheiro_daemon.clipboard.Input.Pump)
+        run_inputs(mut s, move pump_inputs)
+    }
+    true
+}
+
+/// Returns and clears outcomes produced since the last call.
+pub fn Session.take_outcomes(mut s: Session) -> Vec<procheiro_daemon.clipboard.Outcome> {
+    std.mem.replace(mut s.outcomes, Vec.new<procheiro_daemon.clipboard.Outcome>())
+}
+
+/// Runs machine shutdown cleanup and destroys the shim connection.
+pub fn Session.close(mut s: Session) needs { procheiro_daemon.wayland.Shim } {
+    if s.closed {
+        return
+    }
+    let queue: Vec<procheiro_daemon.clipboard.Input> = Vec.new<procheiro_daemon.clipboard.Input>()
+    queue.push(procheiro_daemon.clipboard.Input.Shutdown)
+    run_inputs(mut s, move queue)
+    let jobs = s.capture_fds.keys()
+    for job in jobs {
+        let mapped = s.capture_fds.remove(job)
+        if mapped is .Some(fd) {
+            procheiro_daemon.wayland.Shim.close_fd(fd)
+        }
+    }
+    procheiro_daemon.wayland.Shim.destroy(s.handle)
+    s.handle = 0u64
+    s.closed = true
+}
