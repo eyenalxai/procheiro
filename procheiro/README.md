@@ -112,3 +112,31 @@ and checks each picker exits and removes its layer. The fake server speaks the s
 newline-JSON protocol and parses the same typed filter tokens; it never touches the
 host clipboard or writes host configuration. Live smoke prerequisites are an active
 Hyprland/Wayland session with `hyprctl`, `wtype`, and `python3`.
+
+`verify.sh`, `scripts/acceptance.sh`, and the live smoke scripts intentionally
+open the picker layer on the live Hyprland output and take keyboard focus; use
+the windowless previews below for visual inspection.
+
+## Windowless UI previews
+
+Use these paths for visual inspection without opening a window on the live
+Hyprland session:
+
+```sh
+# Deterministic picker states rendered offscreen -> bin/ui-gallery/*.png
+./procheiro/harness/render_ui_gallery.sh
+
+# Real picker with fake fixtures in isolated headless Sway -> bin/picker-preview.png
+./procheiro/harness/headless_picker_preview.sh -o bin/picker-preview.png --type git
+```
+
+`render_ui_gallery.sh` delegates to `build.sh --gallery`, which runs the opt-in
+`picker/gallery_tests.blood` test in the isolated workspace recipe from
+`build.sh`; it needs `blood`, `BLOOD_SRC`, and `BLOOD_CC`, uses no display or
+daemon, and leaves normal `blood test procheiro` unchanged when
+`PROCHEIRO_GALLERY_OUT` is unset. `headless_picker_preview.sh`
+uses an isolated headless Sway compositor with `WLR_RENDERER=gles2`, the fake
+daemon over a private runtime socket, and `grim`; it requires `sway`, `grim`,
+`wtype`, `python3`, and either `PROCHEIRO_BIN` or the build prerequisites.
+Neither script opens a window or modifies the live clipboard, daemon,
+configuration, or user state.

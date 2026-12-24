@@ -497,6 +497,10 @@ On success it prints one line starting with `acceptance ok:`.
 
 ### Existing live smoke harnesses
 
+These scripts and `scripts/acceptance.sh` intentionally open the picker layer on
+the live Hyprland output and take keyboard focus; use the windowless previews
+below for visual inspection.
+
 ```sh
 ./procheiro/harness/live_daemon_smoke.sh
 ./procheiro/harness/live_picker_daemon_smoke.sh
@@ -533,11 +537,51 @@ On success it prints one line starting with `acceptance ok:`.
   `PROCHEIRO_BUILD_TMP` and uses the same fake-server, non-clipboard smoke.
 
 Temporary directories default to `/tmp/opencode`: `PROCHEIRO_LIVE_TMP` controls
-the run directory for `procheiro/harness/live_smoke.sh` and the
-`live_smoke_common.sh`-based scripts, and `PROCHEIRO_BUILD_TMP` controls build
-workspaces in `procheiro/build.sh`, `procheiro/verify.sh`,
-`procheiro/harness/live_smoke.sh`, `procheiro/harness/live_picker_daemon_smoke.sh`,
-and `scripts/acceptance.sh`.
+run directories for `procheiro/harness/live_smoke.sh`,
+`procheiro/harness/headless_picker_preview.sh`, and the
+`live_smoke_common.sh`-based scripts, while `PROCHEIRO_BUILD_TMP` controls build
+workspaces in `procheiro/build.sh`, `procheiro/build.sh --gallery`,
+`procheiro/verify.sh`, `procheiro/harness/live_smoke.sh`,
+`procheiro/harness/live_picker_daemon_smoke.sh`,
+`procheiro/harness/headless_picker_preview.sh`, and `scripts/acceptance.sh`.
+
+### Windowless UI previews
+
+These commands render picker PNGs without opening a window on Hyprland and
+without modifying the live clipboard, daemon, or user state:
+
+```sh
+# 16 deterministic 720x480 picker states -> bin/ui-gallery/*.png
+./procheiro/harness/render_ui_gallery.sh
+
+# Real picker + fake daemon in isolated headless Sway -> bin/picker-preview.png
+./procheiro/harness/headless_picker_preview.sh -o bin/picker-preview.png --type git
+```
+
+`render_ui_gallery.sh` delegates to `procheiro/build.sh --gallery`, which
+assembles the isolated workspace, enables the opt-in gallery test with
+`PROCHEIRO_GALLERY_OUT`, runs `blood test procheiro -k gallery --show-output`
+with cached verdicts disabled, and lists the PNGs in `bin/ui-gallery`. The test
+builds constructed `PickerState` screens through `ui.Window.open(..., .Headless)`,
+`present_offscreen`, and `Window.screenshot` using `Palette.fallback()` (and
+`Palette.fallback_for(.Light)` for the light-theme state), with no daemon, store,
+or host theme input. It requires Linux, wgpu-native v29/Vulkan, and the usual
+`BLOOD_SRC` and `BLOOD_CC` build prerequisites; no `WAYLAND_DISPLAY` or Hyprland
+session is needed. Normal `blood test procheiro` runs return immediately when
+`PROCHEIRO_GALLERY_OUT` is unset.
+
+`headless_picker_preview.sh` starts a private 0700 runtime/state/config/home/cache
+tree, runs Sway with `WLR_BACKENDS=headless WLR_RENDERER=gles2
+WLR_LIBINPUT_NO_DEVICES=1`, serves the fake daemon
+fixtures over the private socket, launches the real picker, optionally types
+text (`--type TEXT`) or sends one key (`--key KEY`) with `wtype`, and captures
+the centered 720x480 region with `grim` (the single `HEADLESS-1` output sits at the
+layout origin). It requires `sway`, `grim`, `wtype`,
+`python3`, and either `PROCHEIRO_BIN` or build prerequisites; available Omarchy
+theme token files (`colors.toml`, `shell.toml`) are copied read-only into the
+private state directory so previews keep the current palette. The output
+defaults to `bin/picker-preview.png` and can be overridden with `-o OUT`.
+Temporary work directories are removed on exit.
 
 ### Verification commands and troubleshooting
 

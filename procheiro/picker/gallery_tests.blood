@@ -1,0 +1,258 @@
+/// Opt-in headless picker gallery: renders constructed PickerState screens through
+/// the real wgpu-native host with no Wayland/X11 surface or visible window.
+/// Run `procheiro/harness/render_ui_gallery.sh` or set `PROCHEIRO_GALLERY_OUT`
+/// and invoke `blood test procheiro -k gallery --show-output` in the isolated
+/// workspace created by `procheiro/build.sh`.
+namespace procheiro
+
+priv const MAX_SCREENSHOT_PATH_BYTES: u64 = 3900u64
+
+priv fn gallery_require_prereqs() needs { ui.WindowHost, std.r#test.Asserts } {
+    if !std.os.linux() {
+        std.r#test.fail_msg("Headless UI gallery requires Linux with wgpu-native v29 Vulkan")
+    }
+    if ui.host_capabilities().is_empty() {
+        std.r#test.fail_msg("Headless UI gallery prerequisites missing: wgpu-native v29 Vulkan host is not linked; build with the wgpu compiler wrapper")
+    }
+}
+
+priv fn gallery_entry(
+    id: u64,
+    kind: procheiro_core.EntryKind,
+    mime: str,
+    preview: str,
+    pinned: bool,
+    app_id: Option<str>,
+) -> procheiro_core.Entry {
+    procheiro_core.Entry {
+        id
+        kind
+        mime: mime.clone()
+        preview: preview.clone()
+        fingerprint: "fp-${id}"
+        byte_size: preview.len()
+        created_at: 10u64
+        last_seen_at: 20u64
+        last_used_at: 0u64
+        seen_count: 1u64
+        use_count: 0u64
+        pinned
+        app_id: app_id.clone()
+    }
+}
+
+priv fn gallery_entries() -> Vec<procheiro_core.Entry> {
+    let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(6u64)
+    entries.push(gallery_entry(1u64, .Text, "text/plain;charset=utf-8", "git status --short", false, .Some("foot")))
+    entries.push(gallery_entry(2u64, .Url, "text/uri-list", "https://example.com/docs/picker", false, .Some("helium")))
+    entries.push(gallery_entry(3u64, .Image, "image/png", "screenshot-2026-12-24.png", true, .Some("grim")))
+    entries.push(gallery_entry(4u64, .Text, "text/plain;charset=utf-8", "git rebase -i origin/main", false, .Some("foot")))
+    entries.push(gallery_entry(5u64, .Text, "text/plain;charset=utf-8", "pinned note with a much longer preview line that should truncate cleanly", true, .None))
+    entries.push(gallery_entry(6u64, .File, "text/uri-list", "notes.md", false, .Some("nautilus")))
+    entries
+}
+
+priv fn gallery_long_entries() -> Vec<procheiro_core.Entry> {
+    let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(24u64)
+    for i in 1..25u64 {
+        entries.push(gallery_entry(i, .Text, "text/plain;charset=utf-8", "command ${i} --flag value", false, .Some("foot")))
+    }
+    entries
+}
+
+priv fn gallery_image_entries() -> Vec<procheiro_core.Entry> {
+    let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(2u64)
+    entries.push(gallery_entry(10u64, .Image, "image/png", "screenshot-2026-12-24.png", true, .Some("grim")))
+    entries.push(gallery_entry(11u64, .Text, "text/plain;charset=utf-8", "git status --short", false, .Some("foot")))
+    entries
+}
+
+priv fn gallery_state_with(palette: Palette, entries: Vec<procheiro_core.Entry>) -> PickerState {
+    let s = PickerState.new(palette)
+    let results = procheiro_core.SearchResults { entries: entries.clone(), regex_error: .None }
+    s.apply_search(move results, .First)
+    s.pending_search = .None
+    s
+}
+
+priv fn gallery_state(entries: Vec<procheiro_core.Entry>) -> PickerState {
+    gallery_state_with(Palette.fallback(), entries)
+}
+
+priv fn gallery_filtered_state(kind: FilterKind) -> PickerState {
+    let s = PickerState.new(Palette.fallback())
+    s.filter = kind
+    let results = procheiro_core.SearchResults { entries: gallery_entries(), regex_error: .None }
+    s.apply_search(move results, .First)
+    s.pending_search = .None
+    s
+}
+
+priv fn gallery_text_preview(mut s: PickerState, text: str) {
+    let _ = s.mark_preview_fetching()
+    let entry = s.entries[0u64].clone()
+    s.apply_preview(procheiro_core.PreviewInfo {
+        entry
+        text: .Some(text.clone())
+        thumbnail_base64: .None
+        thumbnail_mime: .None
+    })
+}
+
+priv fn gallery_image_preview(mut s: PickerState, with_thumbnail: bool) {
+    let _ = s.mark_preview_fetching()
+    let entry = s.entries[0u64].clone()
+    let thumbnail: Option<str> = if with_thumbnail { .Some("AA==") } else { .None }
+    let mime: Option<str> = if with_thumbnail { .Some("image/png") } else { .None }
+    s.apply_preview(procheiro_core.PreviewInfo {
+        entry
+        text: .None
+        thumbnail_base64: thumbnail
+        thumbnail_mime: mime
+    })
+}
+
+priv fn gallery_image_pixels() -> Vec<u8> {
+    let pixels = Vec.filled<u8>(160u64 * 100u64 * 4u64, 240u8)
+    for y in 0..100u64 {
+        for x in 0..160u64 {
+            let i = (y * 160u64 + x) * 4u64
+            pixels[i] = (x * 255u64 / 160u64).to_u8()
+            pixels[i + 1u64] = (y * 255u64 / 100u64).to_u8()
+            pixels[i + 2u64] = 120u8
+            pixels[i + 3u64] = 255u8
+        }
+    }
+    pixels
+}
+
+priv fn gallery_capture(
+    mut sc: ui.Scene<Msg>,
+    mut sh: ui.Window,
+    kind: ui.engine.FrameKind,
+    out_dir: str,
+    name: str,
+) needs { ui.WindowHost, std.r#test.Asserts, std.sys.Stdio } {
+    if sh.present_offscreen(mut sc, kind, false) == 0u64 {
+        std.r#test.fail_msg("gallery: ${name}: headless frame failed to present")
+    }
+    let path = std.path.join(out_dir, "${name}.png")
+    if !sh.screenshot(path) {
+        std.r#test.fail_msg("gallery: ${name}: screenshot failed writing ${path}")
+    }
+    std.sys.Stdio.eprintln("gallery: ${path}")
+}
+
+priv fn gallery_shot(
+    mut sh: ui.Window,
+    s: PickerState,
+    out_dir: str,
+    name: str,
+) needs { ui.WindowHost, std.r#test.Asserts, std.sys.Stdio } {
+    let sc = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    sc.prefer(.Instant)
+    let kind = sc.step_host_with(s, mut sh, draw_picker)
+    gallery_capture(mut sc, mut sh, kind, out_dir, name)
+}
+
+@tag("gallery")
+@timeout(secs: 120)
+test "gallery: renders picker states headlessly to PNGs" {
+    provide {
+        ui.WindowHost, std.sys.FsSys, std.sys.SystemFs,
+        std.sys.SystemEnv, std.sys.SystemStdio,
+    } {
+        let out_dir = std.sys.Env.var("PROCHEIRO_GALLERY_OUT") ?? ""
+        if out_dir.len() == 0u64 {
+            return
+        }
+        gallery_require_prereqs()
+        if out_dir.len() >= MAX_SCREENSHOT_PATH_BYTES {
+            std.r#test.fail_msg("gallery: PROCHEIRO_GALLERY_OUT path is too long for Window.screenshot")
+        }
+        std.sys.Fs.make_dir_all(out_dir)?
+
+        let sh = ui.Window.open(WINDOW_WIDTH, WINDOW_HEIGHT, "procheiro-gallery", Palette.fallback().ui_theme(), .Headless { scale: .Scale1x })
+        defer sh.close()
+        if !sh.is_open() {
+            std.r#test.fail_msg("gallery prerequisites missing: headless window failed to open (wgpu-native v29 and Vulkan driver required)")
+        }
+        let size = sh.pixel_size()
+        if size.w != 720u32 || size.h != 480u32 {
+            std.r#test.fail_msg("gallery: pixel target ${size.w}x${size.h} expected 720x480")
+        }
+
+        gallery_shot(mut sh, PickerState.new(Palette.fallback()), out_dir, "01-empty")
+
+        let populated = gallery_state(gallery_entries())
+        gallery_text_preview(mut populated, "git status --short\n M procheiro/picker/run.blood\n?? scratch.txt")
+        gallery_shot(mut sh, populated, out_dir, "02-populated-text-preview")
+
+        let git_entries: Vec<procheiro_core.Entry> = Vec.with_capacity(2u64)
+        git_entries.push(gallery_entry(1u64, .Text, "text/plain;charset=utf-8", "git status --short", false, .Some("foot")))
+        git_entries.push(gallery_entry(4u64, .Text, "text/plain;charset=utf-8", "git rebase -i origin/main", false, .Some("foot")))
+        let queried = gallery_state(git_entries)
+        queried.query = "git"
+        queried.query_edits = 3u64
+        gallery_shot(mut sh, queried, out_dir, "03-query-typed")
+
+        gallery_shot(mut sh, gallery_filtered_state(.Pinned), out_dir, "04-filter-pinned")
+        gallery_shot(mut sh, gallery_filtered_state(.Image), out_dir, "05-filter-images")
+
+        let regex = PickerState.new(Palette.fallback())
+        regex.search_mode = .Regex
+        regex.query = "[unclosed"
+        let regex_results = procheiro_core.SearchResults { entries: Vec.new<procheiro_core.Entry>(), regex_error: .Some("unclosed character class") }
+        regex.apply_search(move regex_results, .First)
+        regex.pending_search = .None
+        gallery_shot(mut sh, regex, out_dir, "06-regex-error")
+
+        let failed = gallery_state(gallery_entries())
+        let _ = failed.mark_preview_fetching()
+        failed.preview_request_failed("Preview unavailable")
+        gallery_shot(mut sh, failed, out_dir, "07-preview-failed")
+
+        let hidden = gallery_state(gallery_entries())
+        hidden.preview_visibility = .Hidden
+        gallery_shot(mut sh, hidden, out_dir, "08-preview-hidden")
+
+        let missing = PickerState.new(Palette.fallback())
+        missing.daemon = .Unavailable { message: "Daemon connection lost" }
+        gallery_shot(mut sh, missing, out_dir, "09-daemon-unavailable")
+
+        let image_loading = gallery_state(gallery_image_entries())
+        gallery_shot(mut sh, image_loading, out_dir, "10-image-loading")
+
+        let image_decoding = gallery_state(gallery_image_entries())
+        gallery_image_preview(mut image_decoding, true)
+        let _ = image_decoding.mark_decode_started(1u64)
+        gallery_shot(mut sh, image_decoding, out_dir, "11-image-decoding")
+
+        let image_failed = gallery_state(gallery_image_entries())
+        gallery_image_preview(mut image_failed, false)
+        gallery_shot(mut sh, image_failed, out_dir, "12-image-failed")
+
+        let image_pixels = gallery_image_pixels()
+        let image_id = sh.upload_image(image_pixels.view_of(), 160u64, 100u64)
+        if image_id.is_none() {
+            std.r#test.fail_msg("gallery: image upload failed")
+        }
+        let image_ready = gallery_state(gallery_image_entries())
+        gallery_image_preview(mut image_ready, true)
+        let _ = image_ready.mark_decode_started(1u64)
+        image_ready.complete_image_upload(image_id, 160.0, 100.0)
+        gallery_shot(mut sh, image_ready, out_dir, "13-image-preview")
+        sh.release_image(image_id)
+
+        let long_list = gallery_state(gallery_long_entries())
+        gallery_shot(mut sh, long_list, out_dir, "14-long-list")
+
+        let light = gallery_state_with(Palette.fallback_for(.Light), gallery_entries())
+        gallery_text_preview(mut light, "git status --short\nlight palette preview")
+        gallery_shot(mut sh, light, out_dir, "15-light-theme")
+
+        let copied = gallery_state(gallery_entries())
+        copied.status = .Some("Copied")
+        gallery_shot(mut sh, copied, out_dir, "16-status-copied")
+    }
+}
