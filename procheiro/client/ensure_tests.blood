@@ -14,7 +14,7 @@ priv fn ensure_status_reply(id: u64) -> procheiro_core.Response {
         pinned: 0u64
         bytes: 0u64
         protocol_version: procheiro_core.PROTOCOL_VERSION
-        daemon_version: "0.1.0"
+        daemon_version: "0.2.0"
     }))
 }
 

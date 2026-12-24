@@ -92,7 +92,7 @@ priv fn status_with(id: u64, version: str, protocol: u32) -> procheiro_core.Resp
 }
 
 priv fn status_reply(id: u64) -> procheiro_core.Response {
-    status_with(id, "0.1.0", procheiro_core.PROTOCOL_VERSION)
+    status_with(id, "0.2.0", procheiro_core.PROTOCOL_VERSION)
 }
 
 priv fn doctor_check(name: str, passed: bool, detail: str) -> procheiro_core.DoctorCheck {
@@ -404,7 +404,7 @@ test "status human output and request mapping" {
         assert result.requests[0].command == procheiro_core.Command.Status
         assert result.stdout.contains("paused: false")
         assert result.stdout.contains("entries: 2")
-        assert result.stdout.contains("daemon_version: 0.1.0")
+        assert result.stdout.contains("daemon_version: 0.2.0")
         assert result.stderr.is_empty()
     }
 }
@@ -416,7 +416,7 @@ test "status json output accepts global --json" {
         assert result.probed_code == procheiro.EXIT_OK
         let decoded = std.json.decode<procheiro_core.StatusInfo>(result.stdout.trim())?
         assert decoded.entries == 2u64
-        assert decoded.daemon_version == "0.1.0"
+        assert decoded.daemon_version == "0.2.0"
         assert result.stderr.is_empty()
     }
 }
@@ -691,7 +691,7 @@ test "doctor json reports all passing checks and preserves daemon check names" {
         assert check_named(report, "state_dir_permissions")?.passed
         assert check_named(report, "database")?.passed
         assert check_named(report, "wayland")?.passed
-        assert check_named(report, "build_info")?.detail.contains("procheiro 0.1.0")
+        assert check_named(report, "build_info")?.detail.contains("procheiro 0.2.0")
         assert !has_check(report, "wayland_protocol")
     }
 }
@@ -826,7 +826,7 @@ test "doctor reports a daemon doctor failure as failed database and Wayland chec
 
 test "doctor reports protocol and app version mismatches clearly" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
-        let protocol_mismatch = status_with(1u64, "0.1.0", 2u32)
+        let protocol_mismatch = status_with(1u64, "0.2.0", 2u32)
         let responses: Vec<procheiro_core.Response> = [
             protocol_mismatch,
             doctor_reply(2u64, good_doctor_checks()),
@@ -846,7 +846,7 @@ test "doctor reports protocol and app version mismatches clearly" {
         assert app_result.probed_code == procheiro.EXIT_DOCTOR_FAILED
         assert app_result.stdout.contains("FAIL daemon_version:")
         assert app_result.stdout.contains("9.9.9")
-        assert app_result.stdout.contains("0.1.0")
+        assert app_result.stdout.contains("0.2.0")
     }
 }
 
@@ -1207,7 +1207,7 @@ test "help and version exit 0 without touching the daemon" {
 
         let version = run_case(["--version"], Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
         assert version.probed_code == procheiro.EXIT_OK
-        assert version.stdout == "procheiro 0.1.0\n"
+        assert version.stdout == "procheiro 0.2.0\n"
     }
 }
 

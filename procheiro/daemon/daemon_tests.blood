@@ -827,7 +827,7 @@ test "daemon integration covers capture, search, preview, copy, pin, delete, pau
             assert status_info.pinned == 0u64
             assert status_info.bytes > 0u64
             assert !status_info.paused
-            assert status_info.daemon_version == "0.1.0"
+            assert status_info.daemon_version == "0.2.0"
             assert status_info.protocol_version == procheiro_core.PROTOCOL_VERSION
 
             let search = call_command(2u64, procheiro_core.Command.Search { query: "needle", limit: 10u64 })
@@ -999,7 +999,7 @@ test "daemon fake store integration covers capture, restore, pause, clear, and c
             let status = call_command(1u64, procheiro_core.Command.Status)
             let status_info = expect_status(status)?
             assert status_info.entries == 1u64
-            assert status_info.daemon_version == "0.1.0"
+            assert status_info.daemon_version == "0.2.0"
             assert status_info.protocol_version == procheiro_core.PROTOCOL_VERSION
 
             let search = call_command(2u64, procheiro_core.Command.Search { query: "needle", limit: 10u64 })

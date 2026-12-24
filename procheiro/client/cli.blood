@@ -2,7 +2,7 @@
 namespace procheiro
 
 /// Client and daemon package version.
-pub const CLIENT_VERSION: str = "0.1.0"
+pub const CLIENT_VERSION: str = "0.2.0"
 /// Expected daemon app version for compatibility.
 pub const EXPECTED_DAEMON_VERSION: str = CLIENT_VERSION
 pub const EXIT_OK: u8 = 0u8

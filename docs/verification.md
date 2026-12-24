@@ -186,7 +186,7 @@ Observed:
 
 - Start: temporary runtime directory `$tmp/runtime/procheiro` mode `700`, socket
   mode `600`, state directory mode `700`; transient systemd runtime directory
-  mode `700`; `procheiro status --json` reported daemon `0.1.0` protocol `1`;
+  mode `700`; `procheiro status --json` reported daemon `0.2.0` protocol `1`;
   `procheiro doctor` reported `PASS wayland: ext-data-control-v1 available`,
   `PASS build_info`, and `doctor: all checks passed`.
 - Restart: `systemctl --user restart` produced a new main PID; after

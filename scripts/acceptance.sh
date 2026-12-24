@@ -137,7 +137,7 @@ python3 - "$WORK/status.initial.json" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1]))
 assert data["entries"] == 0, "fresh state directory is not empty"
-assert data["daemon_version"] == "0.1.0", "unexpected daemon version"
+assert data["daemon_version"] == "0.2.0", "unexpected daemon version"
 assert data["protocol_version"] == 1, "unexpected protocol version"
 PY
 
@@ -338,7 +338,7 @@ python3 - "$WORK/status.after-copy.json" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1]))
 assert data["entries"] >= 2, "history was not intact after picker copy"
-assert data["daemon_version"] == "0.1.0", "unexpected daemon version"
+assert data["daemon_version"] == "0.2.0", "unexpected daemon version"
 assert data["protocol_version"] == 1, "unexpected protocol version"
 PY
 

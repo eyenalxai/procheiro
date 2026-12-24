@@ -124,7 +124,7 @@ test "results round-trip for every command" {
         entries: 3u64,
         pinned: 1u64,
         bytes: 1024u64,
-        daemon_version: "0.1.0",
+        daemon_version: "0.2.0",
     }))?
 
     assert_result_roundtrip(procheiro_core.ResultBody.Search(procheiro_core.SearchResults {

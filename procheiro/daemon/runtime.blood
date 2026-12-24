@@ -4,7 +4,7 @@
 namespace procheiro
 
 /// Daemon package/app version reported by status and doctor.
-priv const DAEMON_VERSION: str = "0.1.0"
+priv const DAEMON_VERSION: str = "0.2.0"
 /// Maximum preview text returned by the preview command.
 priv const RUNTIME_PREVIEW_TEXT_LIMIT: u64 = 16_384u64
 /// Maximum search result count accepted over IPC.

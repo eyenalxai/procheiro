@@ -42,7 +42,7 @@ if ! cli status >"$WORK/status.human" 2>"$WORK/status.human.err"; then
     echo "first-use human status failed" >&2
     exit 1
 fi
-grep -q 'daemon_version: 0.1.0' "$WORK/status.human" || { cat "$WORK/status.human" >&2; echo "first-use status output missing daemon version" >&2; exit 1; }
+grep -q 'daemon_version: 0.2.0' "$WORK/status.human" || { cat "$WORK/status.human" >&2; echo "first-use status output missing daemon version" >&2; exit 1; }
 if [ "$(wc -l <"$WORK/status.human.err" | tr -d ' ')" != "1" ] ||
    ! grep -qx 'Starting background server...' "$WORK/status.human.err"; then
     cat "$WORK/status.human.err" >&2
@@ -77,7 +77,7 @@ python3 - "$WORK/status.initial.json" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1]))
 assert data["entries"] == 0, "fresh state directory is not empty"
-assert data["daemon_version"] == "0.1.0", "unexpected daemon version"
+assert data["daemon_version"] == "0.2.0", "unexpected daemon version"
 assert data["protocol_version"] == 1, "unexpected protocol version"
 PY
 [ "$(live_find_server_pid "$RUN" "$STATE")" = "$SERVER_PID" ] || { echo "reuse started a different server" >&2; exit 1; }
@@ -176,7 +176,7 @@ python3 - "$WORK/status.after-copy.json" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1]))
 assert data["entries"] >= 1, "history was not intact after copy"
-assert data["daemon_version"] == "0.1.0", "unexpected daemon version"
+assert data["daemon_version"] == "0.2.0", "unexpected daemon version"
 assert data["protocol_version"] == 1, "unexpected protocol version"
 PY
 
@@ -258,7 +258,7 @@ python3 - "$WORK/c1.json" "$WORK/c2.json" <<'PY'
 import json, sys
 for path in sys.argv[1:]:
     data = json.load(open(path))
-    assert data["daemon_version"] == "0.1.0", "concurrent client got wrong daemon"
+    assert data["daemon_version"] == "0.2.0", "concurrent client got wrong daemon"
     assert data["protocol_version"] == 1, "concurrent client got wrong protocol"
 PY
 EXTRA_SERVER_PID=$(live_find_server_pid "$CRUN" "$CSTATE")
