@@ -1,11 +1,11 @@
 #!/bin/sh
 # Regenerate Wayland protocol bindings and Blood shim constants.
 # shim.h is the single source of truth for shim event/kind/protocol constants;
-# wayland_constants.blood is generated from it.
+# wayland_constants.blood is generated from it in procheiro/daemon/.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-cd "$ROOT"
+cd "$ROOT/daemon"
 
 command -v wayland-scanner >/dev/null 2>&1 || {
     echo "wayland-scanner is required to regenerate Wayland bindings" >&2

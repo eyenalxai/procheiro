@@ -1,18 +1,20 @@
 #!/bin/sh
-# Live Hyprland layer-shell smoke for the Procheiro picker.
+# Live Hyprland layer-shell smoke for the Procheiro picker mode.
 #
-# Builds the picker in a temporary workspace from a local Blood checkout when
-# PICKER_BIN is not supplied (external fetched packages cannot link C sources with
-# inline assembly or headers outside their package root under the installed Blood
-# 0.0.19), opens a fake daemon socket in a temporary runtime directory, verifies
-# the layer appears, types into the focused search field with wtype, verifies the
-# search query and Changed event, presses Enter to copy, then runs a second picker
-# to select the image entry and verify background decode/upload, and finally checks
+# Builds the single procheiro binary in a temporary isolated workspace from a local
+# Blood checkout when PROCHEIRO_BIN is not supplied (external fetched packages
+# cannot link C sources with inline assembly or headers outside their package root
+# under the installed Blood 0.0.19), opens a fake server socket in a temporary
+# runtime directory, launches `procheiro` with no arguments, verifies the layer
+# appears, types into the focused search field with wtype, verifies the search
+# query and Changed event, presses Enter to copy, then runs a second picker to
+# select the image entry and verify background decode/upload, and finally checks
 # that each picker exits and removes its layer. Never touches the real clipboard or
 # writes host configuration; all sockets, logs, and runtime files stay in WORK.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+BUILD_SH="$ROOT/../build.sh"
 BLOOD_SRC="${BLOOD_SRC:-/home/ulezot/Projects/other/blood}"
 BLOOD_CC="${BLOOD_CC:-$HOME/.local/bin/wgpu-cc}"
 
@@ -26,12 +28,12 @@ mkdir -p "$WORK_BASE"
 WORK=$(mktemp -d "$WORK_BASE/proch19-live.XXXXXX")
 RUN="$WORK/run"
 PICKER_PID=0
-DAEMON_PID=0
+FAKE_PID=0
 cleanup() {
     [ "$PICKER_PID" != 0 ] && kill "$PICKER_PID" 2>/dev/null || true
-    [ "$DAEMON_PID" != 0 ] && kill "$DAEMON_PID" 2>/dev/null || true
+    [ "$FAKE_PID" != 0 ] && kill "$FAKE_PID" 2>/dev/null || true
     [ "$PICKER_PID" != 0 ] && wait "$PICKER_PID" 2>/dev/null || true
-    [ "$DAEMON_PID" != 0 ] && wait "$DAEMON_PID" 2>/dev/null || true
+    [ "$FAKE_PID" != 0 ] && wait "$FAKE_PID" 2>/dev/null || true
     [ -n "$WORK" ] && rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -39,35 +41,34 @@ trap cleanup EXIT
 mkdir -p "$RUN/procheiro"
 chmod 700 "$RUN" "$RUN/procheiro"
 
-if [ -n "${PICKER_BIN:-}" ]; then
-    [ -x "$PICKER_BIN" ] || { echo "PICKER_BIN is not executable: $PICKER_BIN" >&2; exit 2; }
-    PICKER="$PICKER_BIN"
+if [ -n "${PROCHEIRO_BIN:-}" ]; then
+    [ -x "$PROCHEIRO_BIN" ] || { echo "PROCHEIRO_BIN is not executable: $PROCHEIRO_BIN" >&2; exit 2; }
 else
-    PICKER="$WORK/picker"
+    PROCHEIRO_BIN="$WORK/procheiro"
     BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="$BLOOD_CC" PROCHEIRO_BUILD_TMP="${PROCHEIRO_BUILD_TMP:-$WORK}" \
-        "$ROOT/build.sh" -o "$PICKER" >/dev/null
+        "$BUILD_SH" -o "$PROCHEIRO_BIN" >/dev/null
 fi
 
 case "$WAYLAND_DISPLAY" in
     /*) WAYLAND_ABS="$WAYLAND_DISPLAY" ;;
-    *) WAYLAND_ABS="${XDG_RUNTIME_DIR:-/run/user/1000}/$WAYLAND_DISPLAY" ;;
+    *) WAYLAND_ABS="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/$WAYLAND_DISPLAY" ;;
 esac
 
-LOG="$WORK/daemon.log"
-python3 "$ROOT/live_fake_daemon.py" "$RUN/procheiro/procheiro.sock" "$LOG" >"$WORK/daemon.out" 2>&1 &
-DAEMON_PID=$!
+LOG="$WORK/fake.log"
+python3 "$ROOT/live_fake_daemon.py" "$RUN/procheiro/procheiro.sock" "$LOG" >"$WORK/fake.out" 2>&1 &
+FAKE_PID=$!
 i=0
 while [ "$i" -lt 50 ]; do
     [ -S "$RUN/procheiro/procheiro.sock" ] && break
     sleep 0.1
     i=$((i + 1))
 done
-[ -S "$RUN/procheiro/procheiro.sock" ] || { echo "fake daemon socket missing" >&2; exit 1; }
+[ -S "$RUN/procheiro/procheiro.sock" ] || { echo "fake server socket missing" >&2; exit 1; }
 
 start_picker() {
     label="$1"
     XDG_RUNTIME_DIR="$RUN" WAYLAND_DISPLAY="$WAYLAND_ABS" PROCHEIRO_PICKER_TRACE=1 \
-        "$PICKER" >"$WORK/$label.out" 2>"$WORK/$label.err" &
+        "$PROCHEIRO_BIN" >"$WORK/$label.out" 2>"$WORK/$label.err" &
     PICKER_PID=$!
 }
 

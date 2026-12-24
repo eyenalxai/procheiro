@@ -1,12 +1,12 @@
-/// Procheiro picker entry point: layer-shell `FloatingPanel` with exclusive keyboard,
+/// Procheiro picker mode: layer-shell `FloatingPanel` with exclusive keyboard,
 /// no open/close motion, shared-transport search/preview/actions/events, and a
 /// background image decode worker whose results are uploaded on the main thread.
 namespace procheiro_picker
 
 priv const DAEMON_LOST: str = "Daemon connection lost"
-priv const DAEMON_START_HINT: str = "Daemon unavailable — start procheiro-daemon"
+priv const DAEMON_START_HINT: str = "Daemon unavailable — start procheiro serve"
 priv const RUNTIME_UNAVAILABLE: str = "Runtime directory unavailable"
-priv const LAYER_OPEN_FAILED: str = "procheiro-picker: failed to open layer surface"
+priv const LAYER_OPEN_FAILED: str = "procheiro: failed to open layer surface"
 
 priv fn trace_enabled() -> bool needs { std.sys.Env } {
     match std.sys.Env.var("PROCHEIRO_PICKER_TRACE") {
@@ -376,7 +376,7 @@ priv fn run_live(
     code
 }
 
-priv fn run_picker() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.tasks.Tasks, ui.WindowHost, ui.WaylandHost } {
+pub fn run_picker() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.tasks.Tasks, ui.WindowHost, ui.WaylandHost } {
     let palette = Palette.load_current()
     let sh = ui.Window.open_layer(WINDOW_WIDTH, WINDOW_HEIGHT, "Procheiro", palette.ui_theme(), ui.SurfaceMode.FloatingPanel {}, ui.WaylandOptions {
         layer: .Some(ui.WaylandLayer.Overlay)
@@ -405,11 +405,5 @@ priv fn run_picker() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.s
             let client = Client.disconnected()
             run_live(mut sh, mut state, move client)
         }
-    }
-}
-
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net } {
-    provide { std.tasks.PoolTasks, ui.WindowHost, ui.WaylandHost } {
-        run_picker()
     }
 }

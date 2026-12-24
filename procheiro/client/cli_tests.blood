@@ -5,6 +5,15 @@ priv const SECRET_TITLE: str = "SECRET_TITLE_MARKER"
 priv const SECRET_URL: str = "SECRET_URL_MARKER"
 priv const SECRET_QUERY: str = "SUPER_SECRET_QUERY_MARKER"
 
+priv fn run_cli(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    let parsed: procheiro_client.Cli = try {
+        procheiro_client.parse_args(args)?
+    } catch {
+        usage => return procheiro_client.report_usage(usage, procheiro_client.requested_output(args)),
+    }
+    procheiro_client.run_parsed(move parsed)
+}
+
 @derive(Copy)
 priv struct CaseOptions {
     state_mode: u32 = 0o700u32,
@@ -195,7 +204,7 @@ priv fn run_case_replies(
             let raw_listener: i32 = std.os.into_raw(move listener)
             let (code, seen) = scope {
                 let server = fork { serve_replies(raw_listener, replies.view_of())? }
-                let run_code: u8 = procheiro_client.run_args(args)
+                let run_code: u8 = run_cli(args)
                 let joined = std.tasks.Task.join(move server)
                 let seen_requests: Vec<procheiro_core.Request> = match joined {
                     .Ok(value) => value,
@@ -206,7 +215,7 @@ priv fn run_case_replies(
             probed_code = code
             requests = seen
         } else {
-            probed_code = procheiro_client.run_args(args)
+            probed_code = run_cli(args)
         }
         stdout_text = std.sys.Stdio.Capture.stdout_text()?
         stderr_text = std.sys.Stdio.Capture.stderr_text()?
@@ -566,7 +575,7 @@ test "doctor json reports all passing checks and preserves daemon check names" {
         assert check_named(report, "state_dir_permissions")?.passed
         assert check_named(report, "database")?.passed
         assert check_named(report, "wayland")?.passed
-        assert check_named(report, "build_info")?.detail.contains("procheiro-client 0.1.0")
+        assert check_named(report, "build_info")?.detail.contains("procheiro 0.1.0")
         assert !has_check(report, "wayland_protocol")
     }
 }
@@ -1002,19 +1011,19 @@ test "mismatched daemon response id exits 3 as a protocol failure" {
 test "broken stdout pipe is normal while other output errors are internal" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         provide { std.sys.Env.Empty, std.sys.Stdio.BrokenPipe } {
-            let broken = procheiro_client.run_args(["doctor"])
+            let broken = run_cli(["doctor"])
             assert broken == procheiro_client.EXIT_DOCTOR_FAILED
-            let version = procheiro_client.run_args(["--version"])
+            let version = run_cli(["--version"])
             assert version == procheiro_client.EXIT_OK
-            let help = procheiro_client.run_args(["--help"])
+            let help = run_cli(["--help"])
             assert help == procheiro_client.EXIT_OK
         }
         provide { std.sys.Env.Empty, std.sys.Stdio.Full } {
-            let full = procheiro_client.run_args(["doctor"])
+            let full = run_cli(["doctor"])
             assert full == procheiro_client.EXIT_INTERNAL
-            let full_version = procheiro_client.run_args(["--version"])
+            let full_version = run_cli(["--version"])
             assert full_version == procheiro_client.EXIT_INTERNAL
-            let full_help = procheiro_client.run_args(["--help"])
+            let full_help = run_cli(["--help"])
             assert full_help == procheiro_client.EXIT_INTERNAL
         }
     }
@@ -1024,18 +1033,24 @@ test "help and version exit 0 without touching the daemon" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         let help = run_case(["--help"], Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
         assert help.probed_code == procheiro_client.EXIT_OK
-        assert help.stdout.contains("Usage: procheiro-client")
+        assert help.stdout.contains("Usage: procheiro")
         assert help.stdout.contains("search")
+        assert help.stdout.contains("serve")
         assert help.stdout.contains("Exit codes:")
         assert help.stdout.contains("Output never includes clipboard payloads")
         assert help.stderr.is_empty()
 
         let sub = run_case(["copy", "--help"], Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
         assert sub.probed_code == procheiro_client.EXIT_OK
-        assert sub.stdout.contains("Usage: procheiro-client copy <ID>")
+        assert sub.stdout.contains("Usage: procheiro copy <ID>")
+
+        let serve_help = run_case(["serve", "--help"], Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
+        assert serve_help.probed_code == procheiro_client.EXIT_OK
+        assert serve_help.stdout.contains("Usage: procheiro serve")
+        assert serve_help.stderr.is_empty()
 
         let version = run_case(["--version"], Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
         assert version.probed_code == procheiro_client.EXIT_OK
-        assert version.stdout == "procheiro-client 0.1.0\n"
+        assert version.stdout == "procheiro 0.1.0\n"
     }
 }

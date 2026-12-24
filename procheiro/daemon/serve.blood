@@ -1,4 +1,4 @@
-/// Procheiro daemon binary: binds the owner-only IPC socket, wires the Wayland
+/// Procheiro server mode: binds the owner-only IPC socket, wires the Wayland
 /// data-control backend, content policy, history store, search index, and IPC
 /// router, then serves requests and change events until stopped.
 namespace procheiro_daemon
@@ -371,50 +371,46 @@ priv fn prepare_daemon() -> Option<Prepared> needs {
     }
 }
 
-pub fn main() -> u8 {
-    provide {
-        std.sys.SystemFs,
-        std.sys.SystemEnv,
-        std.sys.SystemStdio,
-        std.sys.SystemProcess,
-        std.sys.Clock.Live,
-        std.sys.Net.Live,
-        std.sys.Unix.Live,
-        std.sys.Poll.Live,
-        std.sys.Signals.Live,
-        std.mem.Arena,
-        procheiro_core.FilePermissions.Live,
-        procheiro_daemon.wayland.Shim,
-    } {
-        std.sys.Process.ignore_sigpipe()
-        let prepared = prepare_daemon()
-        match prepared {
-            .None => 1u8,
-            .Some(value) => {
-                let paths = value.paths
-                let live = value.live
-                let result: Result<u8, ()> = try {
-                    .Ok(provide {
-                        sql.sqlite.Open(paths.db_path, .{}),
-                        procheiro_core.SqliteStore(paths, procheiro_core.Config.defaults()),
-                        procheiro_daemon.backend.ClipboardBackend.Wayland(move live),
-                        procheiro_daemon.app_id.SourceAppId.Hyprland,
-                        procheiro_daemon.runtime.Policy.Core,
-                        procheiro_daemon.runtime.Control.Daemon(procheiro_core.Config.defaults()),
-                    } {
-                        run_with_services(paths)
-                    })
-                } catch {
-                    _ => .Err(()),
-                }
-                match result {
-                    .Ok(code) => code,
-                    .Err(_) => {
-                        stderr_line("daemon: startup failed")
-                        1u8
-                    },
-                }
-            },
-        }
+pub fn serve_entry() -> u8 needs {
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Fs,
+    std.sys.Unix,
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Signals,
+    std.sys.Clock,
+    std.mem.Arena,
+    procheiro_core.FilePermissions,
+    procheiro_daemon.wayland.Shim,
+} {
+    let prepared = prepare_daemon()
+    match prepared {
+        .None => 1u8,
+        .Some(value) => {
+            let paths = value.paths
+            let live = value.live
+            let result: Result<u8, ()> = try {
+                .Ok(provide {
+                    sql.sqlite.Open(paths.db_path, .{}),
+                    procheiro_core.SqliteStore(paths, procheiro_core.Config.defaults()),
+                    procheiro_daemon.backend.ClipboardBackend.Wayland(move live),
+                    procheiro_daemon.app_id.SourceAppId.Hyprland,
+                    procheiro_daemon.runtime.Policy.Core,
+                    procheiro_daemon.runtime.Control.Daemon(procheiro_core.Config.defaults()),
+                } {
+                    run_with_services(paths)
+                })
+            } catch {
+                _ => .Err(()),
+            }
+            match result {
+                .Ok(code) => code,
+                .Err(_) => {
+                    stderr_line("daemon: startup failed")
+                    1u8
+                },
+            }
+        },
     }
 }

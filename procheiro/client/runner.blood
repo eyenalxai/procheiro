@@ -154,10 +154,11 @@ pub fn execute_command(move command: Subcommand) -> Outcome needs { std.sys.Env,
         .Pause => execute_wire(procheiro_core.Command.Pause, Expect.Pause)?,
         .Resume => execute_wire(procheiro_core.Command.Resume, Expect.Resume)?,
         .Clear => execute_wire(procheiro_core.Command.Clear, Expect.Clear)?,
+        .Serve => fail RunError.Internal { message: "serve must run as the foreground entry" },
     }
 }
 
-priv fn report_usage(move usage: cli.Usage, mode: OutputMode) -> u8 needs { std.sys.Stdio } {
+pub fn report_usage(move usage: cli.Usage, mode: OutputMode) -> u8 needs { std.sys.Stdio } {
     if usage.code == 0 {
         return match write_stdout_or_report(usage.message, mode) {
             .Normal => EXIT_OK,
@@ -175,7 +176,7 @@ priv fn report_usage(move usage: cli.Usage, mode: OutputMode) -> u8 needs { std.
         let encoded: str = std.json.encode(body)
         return cli.report(cli.refuse(move encoded))
     }
-    let message: str = "usage: ${category}; run 'procheiro-client --help' for usage"
+    let message: str = "usage: ${category}; run 'procheiro --help' for usage"
     cli.report(cli.refuse(move message))
 }
 
@@ -225,8 +226,8 @@ priv fn emit_run_error(mode: OutputMode, move error: RunError) -> u8 needs { std
         std.sys.Stdio.eprintln(std.json.encode(body))
     } else {
         let human: str = match details.prefix {
-            .Some(prefix) => procheiro_core.bound_message("procheiro-client: ${prefix}${message}"),
-            .None => procheiro_core.bound_message("procheiro-client: ${message}"),
+            .Some(prefix) => procheiro_core.bound_message("procheiro: ${prefix}${message}"),
+            .None => procheiro_core.bound_message("procheiro: ${message}"),
         }
         std.sys.Stdio.eprintln(human)
     }
@@ -256,15 +257,10 @@ priv fn write_stdout_or_report(text: str, mode: OutputMode) -> WriteOutcome need
     }
 }
 
-pub fn run_args(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net } {
-    let parsed: Cli = try {
-        parse_args(args)?
-    } catch {
-        usage => return report_usage(usage, requested_output(args)),
-    }
+pub fn run_parsed(move parsed: Cli) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net } {
     let mode: OutputMode = parsed.options.output
     let outcome: Outcome = try {
-        execute_command(parsed.command)?
+        execute_command(move parsed.command)?
     } catch {
         error => return emit_run_error(mode, move error),
     }

@@ -1,6 +1,10 @@
 #!/bin/sh
-# Shared setup and assertions for the live Hyprland daemon smoke scripts.
+# Shared setup and assertions for the live Hyprland Procheiro smoke scripts.
 # Source this file after defining ROOT; it uses POSIX sh only.
+
+BLOOD_SRC="${BLOOD_SRC:-/home/ulezot/Projects/other/blood}"
+BLOOD_CC="${BLOOD_CC:-$HOME/.local/bin/wgpu-cc}"
+PROCHEIRO_BIN="${PROCHEIRO_BIN:-}"
 
 live_require_prerequisites() {
     if [ -z "${WAYLAND_DISPLAY:-}" ] || [ -z "${XDG_RUNTIME_DIR:-}" ]; then
@@ -17,6 +21,32 @@ live_require_prerequisites() {
             exit 2
         fi
     done
+}
+
+live_require_build_prerequisites() {
+    label="${1:-live smoke}"
+    if [ -z "${PROCHEIRO_BIN:-}" ]; then
+        command -v blood >/dev/null 2>&1 || {
+            echo "$label prerequisite missing: blood unavailable" >&2
+            exit 2
+        }
+        [ -x "$BLOOD_CC" ] || {
+            echo "$label prerequisite missing: BLOOD_CC wrapper $BLOOD_CC" >&2
+            exit 2
+        }
+        [ -d "$BLOOD_SRC/pkg/ui" ] || {
+            echo "$label prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/ui" >&2
+            exit 2
+        }
+        [ -d "$BLOOD_SRC/pkg/abi" ] || {
+            echo "$label prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/abi" >&2
+            exit 2
+        }
+        [ -d "$BLOOD_SRC/pkg/toml" ] || {
+            echo "$label prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/toml" >&2
+            exit 2
+        }
+    fi
 }
 
 # POSIX-safe random payload suffix; scripts that source this file require python3.
@@ -52,27 +82,20 @@ live_init_work() {
 }
 
 live_build_binaries() {
-    if [ -z "$DAEMON_BIN" ]; then
-        DAEMON_BIN="$WORK/procheiro-daemon"
-        (cd "$ROOT" && blood --db "$WORK/blood-db" build procheiro_daemon.main -o "$DAEMON_BIN" >/dev/null)
+    if [ -z "$PROCHEIRO_BIN" ]; then
+        PROCHEIRO_BIN="$WORK/procheiro"
+        BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="$BLOOD_CC" PROCHEIRO_BUILD_TMP="${PROCHEIRO_BUILD_TMP:-$WORK}" \
+            "$ROOT/procheiro/build.sh" -o "$PROCHEIRO_BIN" >/dev/null
     fi
-    if [ -z "$CLIENT_BIN" ]; then
-        CLIENT_BIN="$WORK/procheiro-client"
-        (cd "$ROOT" && blood --db "$WORK/blood-db" build procheiro_client.main -o "$CLIENT_BIN" >/dev/null)
-    fi
-    if [ ! -x "$DAEMON_BIN" ]; then
-        echo "daemon binary is not executable: $DAEMON_BIN" >&2
-        exit 2
-    fi
-    if [ ! -x "$CLIENT_BIN" ]; then
-        echo "client binary is not executable: $CLIENT_BIN" >&2
+    if [ ! -x "$PROCHEIRO_BIN" ]; then
+        echo "procheiro binary is not executable: $PROCHEIRO_BIN" >&2
         exit 2
     fi
 }
 
 cli() {
     env XDG_RUNTIME_DIR="$RUN" XDG_STATE_HOME="$STATE" XDG_CONFIG_HOME="$CONFIG" HOME="$HOME_TMP" \
-        "$CLIENT_BIN" "$@"
+        "$PROCHEIRO_BIN" "$@"
 }
 
 live_terminate() {
@@ -104,48 +127,48 @@ live_clear_selection() {
     done
 }
 
-live_start_daemon() {
-    # Start from an empty selection so the daemon's initial snapshot cannot seed state.
+live_start_server() {
+    # Start from an empty selection so the server's initial snapshot cannot seed state.
     TOUCHED=1
     live_clear_selection
     env XDG_RUNTIME_DIR="$RUN" XDG_STATE_HOME="$STATE" XDG_CONFIG_HOME="$CONFIG" HOME="$HOME_TMP" \
         XDG_CACHE_HOME="$WORK/cache" WAYLAND_DISPLAY="$WAYLAND_ABS" \
-        "$DAEMON_BIN" >"$WORK/daemon.out" 2>"$WORK/daemon.err" &
-    DAEMON_PID=$!
+        "$PROCHEIRO_BIN" serve >"$WORK/server.out" 2>"$WORK/server.err" &
+    SERVER_PID=$!
     i=0
     while [ ! -S "$RUN/procheiro/procheiro.sock" ] && [ "$i" -lt 100 ]; do
-        if ! kill -0 "$DAEMON_PID" 2>/dev/null; then
-            cat "$WORK/daemon.err" >&2
-            echo "daemon exited before socket bind" >&2
+        if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+            cat "$WORK/server.err" >&2
+            echo "server exited before socket bind" >&2
             exit 1
         fi
         sleep 0.05
         i=$((i + 1))
     done
     if [ ! -S "$RUN/procheiro/procheiro.sock" ]; then
-        cat "$WORK/daemon.err" >&2
-        echo "daemon socket missing" >&2
+        cat "$WORK/server.err" >&2
+        echo "server socket missing" >&2
         exit 1
     fi
     if [ "$(stat -c '%a' "$RUN/procheiro/procheiro.sock" 2>/dev/null || true)" != "600" ]; then
-        echo "daemon socket is not 0600" >&2
+        echo "server socket is not 0600" >&2
         exit 1
     fi
 }
 
-live_stop_daemon() {
-    kill -TERM "$DAEMON_PID"
+live_stop_server() {
+    kill -TERM "$SERVER_PID"
     i=0
-    while kill -0 "$DAEMON_PID" 2>/dev/null && [ "$i" -lt 100 ]; do
+    while kill -0 "$SERVER_PID" 2>/dev/null && [ "$i" -lt 100 ]; do
         sleep 0.05
         i=$((i + 1))
     done
     wait_rc=0
-    wait "$DAEMON_PID" || wait_rc=$?
-    DAEMON_PID=0
+    wait "$SERVER_PID" || wait_rc=$?
+    SERVER_PID=0
     if [ "$wait_rc" -ne 0 ]; then
-        cat "$WORK/daemon.err" >&2
-        echo "daemon exit status $wait_rc" >&2
+        cat "$WORK/server.err" >&2
+        echo "server exit status $wait_rc" >&2
         exit 1
     fi
     if [ -e "$RUN/procheiro/procheiro.sock" ]; then
@@ -166,7 +189,7 @@ live_assert_host_config_unchanged() {
         diff -u "$WORK/config.before" "$WORK/config.after" >&2 || true
         exit 1
     fi
-    if [ -s "$WORK/daemon.err" ]; then
-        cat "$WORK/daemon.err" >&2
+    if [ -s "$WORK/server.err" ]; then
+        cat "$WORK/server.err" >&2
     fi
 }

@@ -4,7 +4,8 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-BIN="${HARNESS_BIN:-}"
+. "$ROOT/procheiro/harness/live_smoke_common.sh"
+BIN="${HARNESS_BIN:-${PROCHEIRO_BIN:-}}"
 TMP="${TMPDIR:-/tmp}/proch16-live.$$"
 
 if [ -z "${WAYLAND_DISPLAY:-}" ] || [ -z "${XDG_RUNTIME_DIR:-}" ]; then
@@ -16,7 +17,6 @@ if ! command -v hyprctl >/dev/null 2>&1 || ! hyprctl version >/dev/null 2>&1; th
     exit 0
 fi
 command -v wl-paste >/dev/null 2>&1 || { echo "wl-paste is required for the live smoke" >&2; exit 1; }
-command -v blood >/dev/null 2>&1 || { echo "blood is required for the live smoke" >&2; exit 1; }
 
 rm -rf "$TMP"
 mkdir -p "$TMP"
@@ -26,8 +26,11 @@ cleanup() {
 trap cleanup EXIT
 
 if [ -z "$BIN" ]; then
-    BIN="$TMP/harness"
-    (cd "$ROOT" && blood --db "$TMP/blood-db" build procheiro_daemon.harness.main -o "$BIN")
+    live_require_build_prerequisites "live smoke"
+    BIN="$TMP/procheiro"
+    BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="${BLOOD_CC:-$HOME/.local/bin/wgpu-cc}" \
+    PROCHEIRO_BUILD_TMP="${PROCHEIRO_BUILD_TMP:-$TMP}" \
+        "$ROOT/procheiro/build.sh" -o "$BIN" >/dev/null
 fi
 
 wl-paste --list-types >"$TMP/before.types" 2>/dev/null || true
@@ -57,7 +60,7 @@ if [ "$before_size" -eq 0 ]; then
 fi
 
 set +e
-"$BIN" capture --protocol auto --duration-ms 1500 --max-bytes 4194304 --out "$TMP/captured.bin" >"$TMP/capture.log" 2>&1
+PROCHEIRO_HARNESS_MODE=1 "$BIN" capture --protocol auto --duration-ms 1500 --max-bytes 4194304 --out "$TMP/captured.bin" >"$TMP/capture.log" 2>&1
 crc=$?
 set -e
 if [ "$crc" -ne 0 ]; then

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Live Hyprland E2E smoke: the Procheiro picker against the real running daemon.
+# Live Hyprland E2E smoke: the Procheiro picker (launched as `procheiro` with no
+# arguments) against the real running server (`procheiro serve`).
 #
 # Seeds a unique text entry and a tiny PNG image through wl-copy, then drives the
 # picker with wtype over four sessions:
@@ -12,40 +13,26 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-. "$ROOT/procheiro-daemon/harness/live_smoke_common.sh"
-BLOOD_SRC="${BLOOD_SRC:-/home/ulezot/Projects/other/blood}"
-BLOOD_CC="${BLOOD_CC:-$HOME/.local/bin/wgpu-cc}"
-DAEMON_BIN="${DAEMON_BIN:-}"
-CLIENT_BIN="${CLIENT_BIN:-}"
-PICKER_BIN="${PICKER_BIN:-}"
+. "$ROOT/procheiro/harness/live_smoke_common.sh"
+PROCHEIRO_BIN="${PROCHEIRO_BIN:-}"
 
-live_require_prerequisites hyprctl wtype wl-copy wl-paste python3 blood
-if [ -n "$PICKER_BIN" ]; then
-    [ -x "$PICKER_BIN" ] || { echo "picker binary is not executable: $PICKER_BIN" >&2; exit 2; }
-fi
+live_require_prerequisites hyprctl wtype wl-copy wl-paste python3
+live_require_build_prerequisites
 
 live_init_work proch21-picker-live
-DAEMON_PID=0
+SERVER_PID=0
 PICKER_PID=0
 TOUCHED=0
 
 cleanup() {
     live_terminate "$PICKER_PID"
-    live_terminate "$DAEMON_PID"
+    live_terminate "$SERVER_PID"
     live_cleanup
 }
 trap cleanup EXIT
 
 live_build_binaries
-if [ -n "$PICKER_BIN" ]; then
-    PICKER="$PICKER_BIN"
-else
-    PICKER="$WORK/picker"
-    BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="$BLOOD_CC" PROCHEIRO_BUILD_TMP="${PROCHEIRO_BUILD_TMP:-$WORK}" \
-        "$ROOT/procheiro-picker/build.sh" -o "$PICKER" >/dev/null
-fi
-[ -x "$PICKER" ] || { echo "picker binary is not executable: $PICKER" >&2; exit 2; }
-live_start_daemon
+live_start_server
 
 TEXT_PAYLOAD="p21picker$(live_nonce)"
 printf '%s' "$TEXT_PAYLOAD" >"$WORK/text.txt"
@@ -77,7 +64,7 @@ PY
     sleep 0.05
     i=$((i + 1))
 done
-[ "${count:-0}" -ge 2 ] || { cat "$WORK/daemon.err" >&2; echo "daemon did not capture text and image" >&2; exit 1; }
+[ "${count:-0}" -ge 2 ] || { cat "$WORK/server.err" >&2; echo "server did not capture text and image" >&2; exit 1; }
 
 wait_layer() {
     label="$1"
@@ -121,7 +108,7 @@ assert_layer_gone() {
 start_picker() {
     label="$1"
     XDG_RUNTIME_DIR="$RUN" XDG_STATE_HOME="$STATE" WAYLAND_DISPLAY="$WAYLAND_ABS" \
-        PROCHEIRO_PICKER_TRACE=1 "$PICKER" >"$WORK/$label.out" 2>"$WORK/$label.err" &
+        PROCHEIRO_PICKER_TRACE=1 "$PROCHEIRO_BIN" >"$WORK/$label.out" 2>"$WORK/$label.err" &
     PICKER_PID=$!
 }
 
@@ -174,7 +161,7 @@ while [ "$i" -lt 60 ]; do
     sleep 0.05
     i=$((i + 1))
 done
-[ "$COPIED" = 1 ] || { cat "$WORK/daemon.err" >&2; echo "picker copy did not restore the searched payload" >&2; exit 1; }
+[ "$COPIED" = 1 ] || { cat "$WORK/server.err" >&2; echo "picker copy did not restore the searched payload" >&2; exit 1; }
 cli status --json >"$WORK/status.search.json"
 python3 - "$WORK/status.search.json" <<'PY'
 import json, sys
@@ -225,8 +212,8 @@ wtype -k Escape
 wait_picker_exit delete
 assert_layer_gone
 
-# Stop daemon cleanly.
-live_stop_daemon
+# Stop the server cleanly.
+live_stop_server
 live_assert_host_config_unchanged "picker E2E"
 
-echo "live picker daemon smoke ok: image preview ready, search+copy, Ctrl+P pin, Delete delete, four clean closes, daemon shutdown, host config unchanged"
+echo "live picker server smoke ok: image preview ready, search+copy, Ctrl+P pin, Delete delete, four clean closes, server shutdown, host config unchanged"

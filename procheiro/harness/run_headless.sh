@@ -5,13 +5,13 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-BIN="${HARNESS_BIN:-}"
+. "$ROOT/procheiro/harness/live_smoke_common.sh"
+BIN="${HARNESS_BIN:-${PROCHEIRO_BIN:-}}"
 TMP="${TMPDIR:-/tmp}/proch16-headless.$$"
 RUNTIME="$TMP/runtime"
 
 command -v sway >/dev/null 2>&1 || { echo "sway is required for the headless harness" >&2; exit 1; }
 command -v wl-paste >/dev/null 2>&1 || { echo "wl-paste is required for the headless harness" >&2; exit 1; }
-command -v blood >/dev/null 2>&1 || { echo "blood is required for the headless harness" >&2; exit 1; }
 
 rm -rf "$TMP"
 mkdir -p "$RUNTIME"
@@ -24,9 +24,15 @@ printf 'sidecar' > "$TMP/sidecar.txt"
 printf '0123456789%.0s' 1 2 3 4 5 6 7 8 9 10 > "$TMP/long.txt"
 
 if [ -z "$BIN" ]; then
-  BIN="$TMP/harness"
-  (cd "$ROOT" && blood --db "$TMP/blood-db" build procheiro_daemon.harness.main -o "$BIN")
+  live_require_build_prerequisites "headless harness"
+  BIN="$TMP/procheiro"
+  BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="${BLOOD_CC:-$HOME/.local/bin/wgpu-cc}" \
+  PROCHEIRO_BUILD_TMP="${PROCHEIRO_BUILD_TMP:-$TMP}" \
+    "$ROOT/procheiro/build.sh" -o "$BIN" >/dev/null
 fi
+run_harness() {
+    PROCHEIRO_HARNESS_MODE=1 "$BIN" "$@"
+}
 
 env XDG_RUNTIME_DIR="$RUNTIME" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
     sway -c "$TMP/sway.conf" >"$TMP/sway.log" 2>&1 &
@@ -73,11 +79,11 @@ run_case() {
 
     echo "--- $name protocol=$proto mime=$mime"
     rm -f "$TMP/out.bin" "$TMP/pasted.bin" "$TMP/w.log" "$TMP/r.log"
-    "$BIN" restore --protocol "$proto" --mime "$mime" "$flag" "$value" --duration-ms 1600 >"$TMP/w.log" 2>&1 &
+    run_harness restore --protocol "$proto" --mime "$mime" "$flag" "$value" --duration-ms 1600 >"$TMP/w.log" 2>&1 &
     wpid=$!
     sleep 0.3
     set +e
-    "$BIN" capture --protocol "$proto" --duration-ms 1200 --max-bytes 1048576 --out "$TMP/out.bin" >"$TMP/r.log" 2>&1
+    run_harness capture --protocol "$proto" --duration-ms 1200 --max-bytes 1048576 --out "$TMP/out.bin" >"$TMP/r.log" 2>&1
     rrc=$?
     wl-paste --no-newline --type "$mime" >"$TMP/pasted.bin" 2>"$TMP/paste.err"
     prc=$?
@@ -106,13 +112,13 @@ run_case "wlr-image" wlr wlr-data-control-unstable-v1 'image/png' --file "$TMP/t
 
 echo "--- blocked MIME skip (caller-supplied blocked MIME)"
 rm -f "$TMP/out.bin"
-"$BIN" restore --protocol auto --mime 'text/plain;charset=utf-8' --text 'blocked payload' \
+run_harness restore --protocol auto --mime 'text/plain;charset=utf-8' --text 'blocked payload' \
     --extra-mime 'application/x-procheiro-blocked' --extra-file "$TMP/sidecar.txt" \
     --duration-ms 900 >"$TMP/w.log" 2>&1 &
 wpid=$!
 sleep 0.3
 set +e
-"$BIN" capture --protocol auto --duration-ms 700 --max-bytes 4096 \
+run_harness capture --protocol auto --duration-ms 700 --max-bytes 4096 \
     --block 'application/x-procheiro-blocked' --out "$TMP/out.bin" >"$TMP/r.log" 2>&1
 rrc=$?
 set -e
@@ -126,11 +132,11 @@ grep -q "self-echo suppressed" "$TMP/w.log" || fail "blocked MIME skip self-echo
 [ "$wrc" -eq 0 ] || fail "blocked MIME skip writer exit $wrc"
 
 echo "--- source cancellation"
-"$BIN" restore --protocol auto --mime 'text/plain;charset=utf-8' --text 'first source' \
+run_harness restore --protocol auto --mime 'text/plain;charset=utf-8' --text 'first source' \
     --duration-ms 1600 >"$TMP/w1.log" 2>&1 &
 w1pid=$!
 sleep 0.3
-"$BIN" restore --protocol auto --mime 'text/plain;charset=utf-8' --text 'second source' \
+run_harness restore --protocol auto --mime 'text/plain;charset=utf-8' --text 'second source' \
     --duration-ms 700 >"$TMP/w2.log" 2>&1 &
 w2pid=$!
 w1rc=0
@@ -145,11 +151,11 @@ grep -q "self-echo suppressed" "$TMP/w2.log" || fail "cancellation second self-e
 
 echo "--- capture bound"
 rm -f "$TMP/out.bin"
-"$BIN" restore --protocol auto --mime 'text/plain;charset=utf-8' --file "$TMP/long.txt" --duration-ms 1000 >"$TMP/w.log" 2>&1 &
+run_harness restore --protocol auto --mime 'text/plain;charset=utf-8' --file "$TMP/long.txt" --duration-ms 1000 >"$TMP/w.log" 2>&1 &
 wpid=$!
 sleep 0.3
 set +e
-"$BIN" capture --protocol auto --duration-ms 800 --max-bytes 32 --out "$TMP/out.bin" >"$TMP/r.log" 2>&1
+run_harness capture --protocol auto --duration-ms 800 --max-bytes 32 --out "$TMP/out.bin" >"$TMP/r.log" 2>&1
 rrc=$?
 set -e
 wrc=0

@@ -1,5 +1,5 @@
 /// Harness CLI used by headless compositor tests and the read-only live smoke.
-/// It is not the daemon main (ticket 21 wires `procheiro_daemon.main`).
+/// It is not the product entry (the single binary enters through `procheiro.main`).
 namespace procheiro_daemon.harness
 
 priv fn say(s: str) needs { std.sys.Stdio } {
@@ -442,14 +442,7 @@ priv fn run(args: [std.bytes.Bytes]) -> u8 needs { procheiro_daemon.wayland.Shim
     }
 }
 
-pub fn main() -> u8 needs { procheiro_daemon.wayland.Shim, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
-    provide {
-        procheiro_daemon.wayland.Shim,
-        std.sys.SystemStdio,
-        std.sys.SystemEnv,
-        std.sys.SystemFs,
-    } {
-        let args: Vec<std.bytes.Bytes> = std.os.args_bytes()
-        run(args.view_of())
-    }
+pub fn run_harness() -> u8 needs { procheiro_daemon.wayland.Shim, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let args: Vec<std.bytes.Bytes> = std.os.args_bytes()
+    run(args.view_of())
 }

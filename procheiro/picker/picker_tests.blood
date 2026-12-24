@@ -391,7 +391,7 @@ test "stale decode results are ignored after a selection change" {
 
 test "missing daemon renders cleanly and escape closes" {
     let state = procheiro_picker.PickerState.new(procheiro_picker.Palette.fallback())
-    state.mark_daemon_unavailable("Daemon unavailable — start procheiro-daemon")
+    state.mark_daemon_unavailable("Daemon unavailable — start procheiro serve")
     assert state.daemon is .Unavailable { .. }
     assert state.pending_search is .None
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)

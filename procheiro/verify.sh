@@ -1,11 +1,11 @@
 #!/bin/sh
-# Verifies the Procheiro picker in an isolated workspace.
+# Verifies the single Procheiro binary in an isolated workspace.
 #
 # The installed Blood 0.0.19 cannot compile the external fetched `ui` C sources
 # (inline assembly flags and header path confinement), so build.sh copies the
 # local Blood source packages into a temporary workspace, builds with BLOOD_CC
-# (default $HOME/.local/bin/wgpu-cc), and this script runs picker check, tests,
-# lint, build, and the live Hyprland layer-shell smoke.
+# (default $HOME/.local/bin/wgpu-cc), and this script runs procheiro check, tests,
+# lint, build, and the live Hyprland layer-shell smoke against a fake daemon.
 #
 # Prerequisites:
 #   - Blood 0.0.19 on PATH
@@ -23,14 +23,14 @@ BLOOD_CC="${BLOOD_CC:-$HOME/.local/bin/wgpu-cc}"
 
 WORK_BASE="${PROCHEIRO_BUILD_TMP:-/tmp/opencode}"
 mkdir -p "$WORK_BASE"
-WORK=$(mktemp -d "$WORK_BASE/procheiro-picker-verify.XXXXXX")
+WORK=$(mktemp -d "$WORK_BASE/procheiro-verify.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 
 BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="$BLOOD_CC" PROCHEIRO_BUILD_TMP="$WORK" \
-    "$ROOT/build.sh" --verify -o "$WORK/picker"
+    "$ROOT/build.sh" --verify -o "$WORK/procheiro"
 
-echo "== live smoke: picker=$WORK/picker"
-BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="$BLOOD_CC" PICKER_BIN="$WORK/picker" \
-    PROCHEIRO_LIVE_TMP="$WORK" "$ROOT/live_smoke.sh"
+echo "== live smoke: procheiro=$WORK/procheiro"
+BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="$BLOOD_CC" PROCHEIRO_BIN="$WORK/procheiro" \
+    PROCHEIRO_LIVE_TMP="$WORK" "$ROOT/harness/live_smoke.sh"
 
 echo "verify ok: check, test, lint, build, live smoke"

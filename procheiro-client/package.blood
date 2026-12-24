@@ -1,8 +1,0 @@
-/// Procheiro client entry point. CLI commands and doctor land in a later work item.
-Package {
-    name: "procheiro-client"
-    version: "0.1.0"
-    src: "."
-    entry: "procheiro_client.main"
-    deps: [Dep { name: "procheiro-core", source: .Path { path: "../procheiro-core" }, caps: [.Clock, .Fs, .Stdio] }]
-}

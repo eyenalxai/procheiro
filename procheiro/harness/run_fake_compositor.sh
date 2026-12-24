@@ -5,14 +5,14 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+. "$ROOT/procheiro/harness/live_smoke_common.sh"
 TMP="${TMPDIR:-/tmp}/proch16-fake.$$"
 RUNTIME="$TMP/runtime"
-BIN="${HARNESS_BIN:-}"
+BIN="${HARNESS_BIN:-${PROCHEIRO_BIN:-}}"
 CC="${BLOOD_CC:-clang}"
 SRV_PID=""
 
 command -v wayland-scanner >/dev/null 2>&1 || { echo "wayland-scanner is required" >&2; exit 1; }
-command -v blood >/dev/null 2>&1 || { echo "blood is required" >&2; exit 1; }
 pkg-config --exists wayland-server 2>/dev/null || { echo "wayland-server headers/libraries are required" >&2; exit 1; }
 
 rm -rf "$TMP"
@@ -44,21 +44,27 @@ cleanup() {
 trap cleanup EXIT
 
 if [ -z "$BIN" ]; then
-    BIN="$TMP/harness"
-    (cd "$ROOT" && blood --db "$TMP/blood-db" build procheiro_daemon.harness.main -o "$BIN")
+    live_require_build_prerequisites "compositor harness"
+    BIN="$TMP/procheiro"
+    BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="${BLOOD_CC:-$HOME/.local/bin/wgpu-cc}" \
+    PROCHEIRO_BUILD_TMP="${PROCHEIRO_BUILD_TMP:-$TMP}" \
+        "$ROOT/procheiro/build.sh" -o "$BIN" >/dev/null
 fi
+run_harness() {
+    PROCHEIRO_HARNESS_MODE=1 "$BIN" "$@"
+}
 
 wayland-scanner server-header \
-    "$ROOT/procheiro-daemon/protocols/ext-data-control-v1.xml" \
+    "$ROOT/procheiro/daemon/protocols/ext-data-control-v1.xml" \
     "$TMP/include/ext-data-control-v1-server-protocol.h"
 wayland-scanner server-header \
-    "$ROOT/procheiro-daemon/protocols/wlr-data-control-unstable-v1.xml" \
+    "$ROOT/procheiro/daemon/protocols/wlr-data-control-unstable-v1.xml" \
     "$TMP/include/wlr-data-control-unstable-v1-server-protocol.h"
-$CC -std=c23 -Wall -Wextra -I"$TMP/include" -I"$ROOT/procheiro-daemon" \
+$CC -std=c23 -Wall -Wextra -I"$TMP/include" -I"$ROOT/procheiro/daemon" \
     -o "$TMP/fake_compositor" \
-    "$ROOT/procheiro-daemon/harness/fake_compositor.c" \
-    "$ROOT/procheiro-daemon/ext-data-control-v1-protocol.c" \
-    "$ROOT/procheiro-daemon/wlr-data-control-unstable-v1-protocol.c" \
+    "$ROOT/procheiro/harness/fake_compositor.c" \
+    "$ROOT/procheiro/daemon/ext-data-control-v1-protocol.c" \
+    "$ROOT/procheiro/daemon/wlr-data-control-unstable-v1-protocol.c" \
     -lwayland-server
 
 export XDG_RUNTIME_DIR="$RUNTIME"
@@ -101,7 +107,7 @@ for proto in ext wlr; do
     echo "--- dynamic seat ($proto)"
     start_server dynamic
     set +e
-    "$BIN" capture --protocol "$proto" --duration-ms 1500 --max-bytes 4096 --out "$TMP/out.bin" >"$TMP/client.log" 2>&1
+    run_harness capture --protocol "$proto" --duration-ms 1500 --max-bytes 4096 --out "$TMP/out.bin" >"$TMP/client.log" 2>&1
     rc=$?
     set -e
     stop_server
@@ -115,7 +121,7 @@ for proto in ext wlr; do
     echo "--- source cancellation destructor ($proto)"
     start_server source-cancel
     set +e
-    "$BIN" restore --protocol "$proto" --mime 'text/plain;charset=utf-8' --text payload --duration-ms 800 >"$TMP/client.log" 2>&1
+    run_harness restore --protocol "$proto" --mime 'text/plain;charset=utf-8' --text payload --duration-ms 800 >"$TMP/client.log" 2>&1
     rc=$?
     set -e
     stop_server
@@ -127,7 +133,7 @@ for proto in ext wlr; do
     echo "--- device finished cleanup ($proto)"
     start_server device-finished
     set +e
-    "$BIN" restore --protocol "$proto" --mime 'text/plain;charset=utf-8' --text payload --duration-ms 900 >"$TMP/client.log" 2>&1
+    run_harness restore --protocol "$proto" --mime 'text/plain;charset=utf-8' --text payload --duration-ms 900 >"$TMP/client.log" 2>&1
     rc=$?
     set -e
     stop_server
@@ -139,7 +145,7 @@ for proto in ext wlr; do
     echo "--- global seat removal cleanup ($proto)"
     start_server global-remove
     set +e
-    "$BIN" restore --protocol "$proto" --mime 'text/plain;charset=utf-8' --text payload --duration-ms 900 >"$TMP/client.log" 2>&1
+    run_harness restore --protocol "$proto" --mime 'text/plain;charset=utf-8' --text payload --duration-ms 900 >"$TMP/client.log" 2>&1
     rc=$?
     set -e
     stop_server
@@ -151,7 +157,7 @@ for proto in ext wlr; do
     echo "--- MIME 256-byte capture ($proto)"
     start_server mime-256
     set +e
-    "$BIN" capture --protocol "$proto" --duration-ms 1000 --max-bytes 4096 --capture-mime "$MIME_256" --out "$TMP/out.bin" >"$TMP/client.log" 2>&1
+    run_harness capture --protocol "$proto" --duration-ms 1000 --max-bytes 4096 --capture-mime "$MIME_256" --out "$TMP/out.bin" >"$TMP/client.log" 2>&1
     rc=$?
     set -e
     stop_server
@@ -164,7 +170,7 @@ for proto in ext wlr; do
     rm -f "$TMP/out.bin"
     start_server mime-257
     set +e
-    "$BIN" capture --protocol "$proto" --duration-ms 1000 --max-bytes 4096 --capture-mime "$MIME_257" --out "$TMP/out.bin" >"$TMP/client.log" 2>&1
+    run_harness capture --protocol "$proto" --duration-ms 1000 --max-bytes 4096 --capture-mime "$MIME_257" --out "$TMP/out.bin" >"$TMP/client.log" 2>&1
     rc=$?
     set -e
     stop_server

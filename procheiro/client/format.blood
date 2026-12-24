@@ -206,7 +206,7 @@ priv fn render_human(move outcome: Outcome) -> Rendered {
                 }
             }
             let stderr: Option<str> = match view.regex_error {
-                .Some(text) => .Some("procheiro-client: search error: ${procheiro_core.bound_message(text)}"),
+                .Some(text) => .Some("procheiro: search error: ${procheiro_core.bound_message(text)}"),
                 .None => .None,
             }
             let code: u8 = if view.regex_error is .Some(_) { EXIT_USAGE } else { EXIT_OK }

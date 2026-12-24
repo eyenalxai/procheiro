@@ -1,32 +1,32 @@
 #!/bin/sh
-# Live Hyprland smoke for the Procheiro daemon.
+# Live Hyprland smoke for the Procheiro server and CLI.
 #
-# Starts the daemon against temporary state and runtime directories, copies a unique
-# test payload with wl-copy, finds it through the client CLI, restores it (verifying
-# the clipboard contents and intact history), clears history/live selection, and
-# stops the daemon cleanly. Host configuration is snapshotted before/after and must
-# stay unchanged; the daemon runs with temporary HOME/XDG_CONFIG_HOME too.
-# The test payload is left cleared from the clipboard on exit.
+# Starts `procheiro serve` against temporary state and runtime directories, copies a
+# unique test payload with wl-copy, finds it through the `procheiro` CLI, restores it
+# (verifying the clipboard contents and intact history), clears history/live
+# selection, and stops the server cleanly. Host configuration is snapshotted
+# before/after and must stay unchanged; the server runs with temporary
+# HOME/XDG_CONFIG_HOME too. The test payload is left cleared from the clipboard on exit.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-. "$ROOT/procheiro-daemon/harness/live_smoke_common.sh"
-DAEMON_BIN="${DAEMON_BIN:-}"
-CLIENT_BIN="${CLIENT_BIN:-}"
+. "$ROOT/procheiro/harness/live_smoke_common.sh"
+PROCHEIRO_BIN="${PROCHEIRO_BIN:-}"
 
-live_require_prerequisites wl-copy wl-paste python3 blood
+live_require_prerequisites wl-copy wl-paste python3
+live_require_build_prerequisites
 live_init_work proch21-live
-DAEMON_PID=0
+SERVER_PID=0
 TOUCHED=0
 
 cleanup() {
-    live_terminate "$DAEMON_PID"
+    live_terminate "$SERVER_PID"
     live_cleanup
 }
 trap cleanup EXIT
 
 live_build_binaries
-live_start_daemon
+live_start_server
 
 cli status --json >"$WORK/status.initial.json"
 cli doctor >"$WORK/doctor.txt"
@@ -59,7 +59,7 @@ PY
     sleep 0.05
     i=$((i + 1))
 done
-[ -n "$FOUND_ID" ] || { cat "$WORK/daemon.err" >&2; echo "payload not captured/searchable through CLI" >&2; exit 1; }
+[ -n "$FOUND_ID" ] || { cat "$WORK/server.err" >&2; echo "payload not captured/searchable through CLI" >&2; exit 1; }
 
 cli list --json >"$WORK/list.json"
 python3 - "$WORK/list.json" "$FOUND_ID" <<'PY'
@@ -91,7 +91,7 @@ while [ "$i" -lt 100 ]; do
     sleep 0.05
     i=$((i + 1))
 done
-[ "$RESTORED" = 1 ] || { cat "$WORK/daemon.err" >&2; echo "restored clipboard payload mismatch" >&2; exit 1; }
+[ "$RESTORED" = 1 ] || { cat "$WORK/server.err" >&2; echo "restored clipboard payload mismatch" >&2; exit 1; }
 
 # History remains intact after restore.
 cli status --json >"$WORK/status.after-copy.json"
@@ -103,7 +103,7 @@ assert data["daemon_version"] == "0.1.0", "unexpected daemon version"
 assert data["protocol_version"] == 1, "unexpected protocol version"
 PY
 
-# Clear history and the daemon-owned live selection.
+# Clear history and the server-owned live selection.
 cli clear --json >"$WORK/clear.json"
 python3 - "$WORK/clear.json" <<'PY'
 import json, sys
@@ -126,7 +126,7 @@ while [ "$i" -lt 40 ]; do
     sleep 0.05
     i=$((i + 1))
 done
-[ "$CLEARED" = 1 ] || { cat "$WORK/types.after-clear.txt" >&2; cat "$WORK/daemon.err" >&2; echo "live selection still present after clear" >&2; exit 1; }
+[ "$CLEARED" = 1 ] || { cat "$WORK/types.after-clear.txt" >&2; cat "$WORK/server.err" >&2; echo "live selection still present after clear" >&2; exit 1; }
 
 # Sensitive offers (x-kde-passwordManagerHint) must not be persisted.
 SECRET_PAYLOAD="p21secret$(live_nonce)"
@@ -146,7 +146,7 @@ assert data["entries"] == 0, "sensitive offer changed stored entries"
 PY
 
 # Graceful SIGTERM shutdown: empty status, exit 0, socket/lock removed.
-live_stop_daemon
-live_assert_host_config_unchanged "daemon smoke"
+live_stop_server
+live_assert_host_config_unchanged "server smoke"
 
-echo "live daemon smoke ok: captured id=$FOUND_ID, CLI search/list, restored payload ($(wc -c <"$WORK/payload.txt" | tr -d ' ') bytes), clear removed live selection, sensitive skipped, graceful shutdown, host config unchanged"
+echo "live server smoke ok: captured id=$FOUND_ID, CLI search/list, restored payload ($(wc -c <"$WORK/payload.txt" | tr -d ' ') bytes), clear removed live selection, sensitive skipped, graceful shutdown, host config unchanged"

@@ -15,7 +15,7 @@ pub const EXIT_DOCTOR_FAILED: u8 = 5u8
 pub const DEFAULT_SEARCH_LIMIT: u64 = 50u64
 pub const MAX_SEARCH_LIMIT: u64 = 1000u64
 /// Program name used in usage and version text.
-pub const PROGRAM_NAME: str = "procheiro-client"
+pub const PROGRAM_NAME: str = "procheiro"
 
 /// Output format selected by `--json` or `--human`.
 @derive(cli.Command, Copy, std.Eq, std.Show)
@@ -73,6 +73,8 @@ pub enum Subcommand {
     Clear,
     @cli.Command(help: "Run diagnostics and report every check")
     Doctor,
+    @cli.Command(help: "Run the clipboard server in the foreground")
+    Serve,
 }
 
 /// Clipboard history CLI for Procheiro.
@@ -86,12 +88,12 @@ pub struct Cli {
 pub fn after_help() -> str {
     let out: str = ""
     out.push("Exit codes:\n")
-    out.push("  0 success\n")
-    out.push("  1 internal error\n")
-    out.push("  2 usage or query error\n")
-    out.push("  3 daemon unavailable or communication failure\n")
-    out.push("  4 daemon request rejected\n")
-    out.push("  5 doctor reported failed checks\n\n")
+    out.push("  ${EXIT_OK} success\n")
+    out.push("  ${EXIT_INTERNAL} internal error\n")
+    out.push("  ${EXIT_USAGE} usage or query error\n")
+    out.push("  ${EXIT_DAEMON_UNAVAILABLE} daemon unavailable or communication failure\n")
+    out.push("  ${EXIT_DAEMON_ERROR} daemon request rejected\n")
+    out.push("  ${EXIT_DOCTOR_FAILED} doctor reported failed checks\n\n")
     out.push("Output never includes clipboard payloads, previews, credentials, or window titles.\n")
     out.push("Deletion and clear are logical removal, not guaranteed physical erasure.")
     out
