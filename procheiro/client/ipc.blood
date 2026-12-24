@@ -45,11 +45,14 @@ priv fn frame_error_text(error: procheiro_core.FrameError) -> str {
     }
 }
 
+/// Error codes shared by the client transport and startup failure reporting.
+pub const ERROR_DAEMON_UNAVAILABLE: str = "daemon_unavailable"
+
 /// Maps a transport failure to a stable CLI error code and bounded message.
 pub fn describe_transport_error(error: procheiro_core.TransportError) -> (str, str) {
     match error {
         .Closed => ("transport", "daemon closed the connection"),
-        .Connect { message } => ("daemon_unavailable", "daemon socket unreachable: ${procheiro_core.bound_message(message)}"),
+        .Connect { message } => (ERROR_DAEMON_UNAVAILABLE, "daemon socket unreachable: ${procheiro_core.bound_message(message)}"),
         .Io { message } => ("transport", "daemon communication failed: ${procheiro_core.bound_message(message)}"),
         .Frame { error: frame_error } => ("protocol", "daemon protocol error: ${procheiro_core.bound_message(frame_error_text(frame_error))}"),
         .Protocol { message } => ("protocol", "daemon protocol error: ${procheiro_core.bound_message(message)}"),

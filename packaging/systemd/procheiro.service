@@ -1,4 +1,8 @@
-# Procheiro clipboard history server (systemd user unit).
+# Procheiro clipboard history server (optional systemd user unit).
+#
+# Client commands and the picker auto-start the background server on first use;
+# enable this unit when you also want clipboard capture to begin at graphical
+# login before the first client invocation.
 #
 # Install the single binary at ~/.local/bin/procheiro, then copy this unit to
 # ~/.config/systemd/user/procheiro.service and run:

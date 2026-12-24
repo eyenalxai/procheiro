@@ -4,7 +4,6 @@
 namespace procheiro
 
 priv const DAEMON_LOST: str = "Daemon connection lost"
-priv const DAEMON_START_HINT: str = "Daemon unavailable — start procheiro serve"
 priv const RUNTIME_UNAVAILABLE: str = "Runtime directory unavailable"
 priv const LAYER_OPEN_FAILED: str = "procheiro: failed to open layer surface"
 
@@ -295,7 +294,17 @@ priv fn subscribe_events(mut client: Client) needs { std.sys.Net } {
     }
 }
 
-priv fn connect_daemon() -> Result<Client, str> needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+priv fn picker_connect_error_text(error: PickerConnectError) -> str {
+    match error {
+        .Transport { error: transport_error } => {
+            let (_, message) = describe_transport_error(transport_error)
+            message
+        },
+        .Startup { reason } => reason.clone(),
+    }
+}
+
+priv fn connect_daemon() -> Result<Client, str> needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Unix, std.sys.Net } {
     let paths_result: Result<procheiro_core.Paths, procheiro_core.PathError> = try {
         .Ok(procheiro_core.Paths.resolve()?)
     } catch {
@@ -308,12 +317,9 @@ priv fn connect_daemon() -> Result<Client, str> needs { std.sys.Env, std.sys.Uni
             return .Err(RUNTIME_UNAVAILABLE)
         }
     }
-    match Client.open(paths.socket_path) {
+    match Client.open_or_start_server(paths.socket_path, EnsureOptions {}) {
         .Ok(client) => .Ok(move client),
-        .Err(error) => {
-            let _ = error
-            .Err(DAEMON_START_HINT)
-        }
+        .Err(error) => .Err(picker_connect_error_text(error)),
     }
 }
 
@@ -376,7 +382,7 @@ priv fn run_live(
     code
 }
 
-pub fn run_picker() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.tasks.Tasks, ui.WindowHost, ui.WaylandHost } {
+pub fn run_picker() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.WaylandHost } {
     let palette = Palette.load_current()
     let sh = ui.Window.open_layer(WINDOW_WIDTH, WINDOW_HEIGHT, "Procheiro", palette.ui_theme(), ui.SurfaceMode.FloatingPanel {}, ui.WaylandOptions {
         layer: .Some(ui.WaylandLayer.Overlay)
@@ -401,6 +407,7 @@ pub fn run_picker() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sy
             run_live(mut sh, mut state, move client)
         }
         .Err(message) => {
+            trace("picker: daemon unavailable reason=${procheiro_core.bound_message(message)}")
             state.mark_daemon_unavailable(message)
             let client = Client.disconnected()
             run_live(mut sh, mut state, move client)

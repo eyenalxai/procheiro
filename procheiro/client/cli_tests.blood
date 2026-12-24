@@ -5,11 +5,22 @@ priv const SECRET_TITLE: str = "SECRET_TITLE_MARKER"
 priv const SECRET_URL: str = "SECRET_URL_MARKER"
 priv const SECRET_QUERY: str = "SUPER_SECRET_QUERY_MARKER"
 
-priv fn run_cli(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net } {
-    match procheiro.dispatch(args) {
+priv fn run_cli(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    run_cli_with(args, EnsureOptions {}, .None)
+}
+
+priv fn run_cli_with(args: [str], ensure: EnsureOptions, program: Option<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    match dispatch_with_program(args, ensure, program) {
         .Exit { code } => code,
         .Serve => procheiro.EXIT_INTERNAL,
     }
+}
+
+priv fn cli_write_script(path: str, body: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(path, "#!/bin/sh\n${body}")?
+    let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, 0o700u32)?
 }
 
 @derive(Copy)
@@ -167,11 +178,51 @@ priv fn responses_to_replies(responses: [procheiro_core.Response]) -> Vec<Reply>
     replies
 }
 
+priv fn serve_delayed_replies(
+    marker: str,
+    socket_path: str,
+    replies: [Reply],
+) -> Vec<procheiro_core.Request> needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock } fails { ServeError } {
+    let seen: bool = false
+    for _ in 0..600u64 {
+        let exists: bool = try {
+            std.sys.Fs.exists(marker)?
+        } catch {
+            error => fail serve_failure(std.text.show(error)),
+        }
+        if exists {
+            seen = true
+            break
+        }
+        std.time.sleep(std.time.millis(5))
+    }
+    if !seen {
+        fail serve_failure("startup script did not run")
+    }
+    let listener: std.os.Fd = try {
+        std.sys.Unix.listen(socket_path, 8)?
+    } catch {
+        error => fail serve_failure(std.sys.IoKind.message(error.kind)),
+    }
+    let raw_listener: i32 = std.os.into_raw(move listener)
+    serve_replies(raw_listener, replies)?
+}
+
 priv fn run_case_replies(
     args: [str],
     replies: Vec<Reply>,
     options: CaseOptions,
-) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
+) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
+    run_case_replies_with(args, replies, options, EnsureOptions {}, .None)?
+}
+
+priv fn run_case_replies_with(
+    args: [str],
+    replies: Vec<Reply>,
+    options: CaseOptions,
+    ensure: EnsureOptions,
+    program: Option<str>,
+) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
     let td = std.r#test.TempDir.with_prefix("prochcli")?
     defer std.r#test.TempDir.close_quiet(move td)
     let root: str = std.r#test.TempDir.path(td)
@@ -202,7 +253,7 @@ priv fn run_case_replies(
             let raw_listener: i32 = std.os.into_raw(move listener)
             let (code, seen) = scope {
                 let server = fork { serve_replies(raw_listener, replies.view_of())? }
-                let run_code: u8 = run_cli(args)
+                let run_code: u8 = run_cli_with(args, ensure, program)
                 let joined = std.tasks.Task.join(move server)
                 let seen_requests: Vec<procheiro_core.Request> = match joined {
                     .Ok(value) => value,
@@ -213,7 +264,7 @@ priv fn run_case_replies(
             probed_code = code
             requests = seen
         } else {
-            probed_code = run_cli(args)
+            probed_code = run_cli_with(args, ensure, program)
         }
         stdout_text = std.sys.Stdio.Capture.stdout_text()?
         stderr_text = std.sys.Stdio.Capture.stderr_text()?
@@ -230,8 +281,75 @@ priv fn run_case(
     args: [str],
     responses: Vec<procheiro_core.Response>,
     options: CaseOptions,
-) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
+) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
     run_case_replies(args, responses_to_replies(responses.view_of()), options)?
+}
+
+priv fn run_case_with_ensure(
+    args: [str],
+    responses: Vec<procheiro_core.Response>,
+    options: CaseOptions,
+    ensure: EnsureOptions,
+    program: Option<str>,
+) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
+    run_case_replies_with(args, responses_to_replies(responses.view_of()), options, ensure, program)?
+}
+
+priv fn run_auto_case(
+    args: [str],
+    replies: Vec<Reply>,
+    options: CaseOptions,
+) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
+    let td = std.r#test.TempDir.with_prefix("prochauto")?
+    defer std.r#test.TempDir.close_quiet(move td)
+    let root: str = std.r#test.TempDir.path(td)
+    let state_base: str = std.path.join(root, "state")
+    let runtime_base: str = std.path.join(root, "runtime")
+    std.sys.Fs.create_dir_mode(state_base, 0o700u32)?
+    std.sys.Fs.create_dir_mode(runtime_base, 0o700u32)?
+    if options.create_state {
+        std.sys.Fs.create_dir_mode(std.path.join(state_base, "procheiro"), options.state_mode)?
+    }
+    std.sys.Fs.create_dir_mode(std.path.join(runtime_base, "procheiro"), 0o700u32)?
+    let marker: str = std.path.join(root, "spawned")
+    let script: str = std.path.join(root, "fake-procheiro")
+    cli_write_script(script, "touch \"${marker}\"\nexec sleep 0.5\n")?
+    let pairs: Vec<(str, str)> = [
+        ("XDG_STATE_HOME", state_base.clone()),
+        ("XDG_RUNTIME_DIR", runtime_base.clone()),
+    ]
+    let env: std.sys.EnvMap = std.sys.EnvMap.from(pairs)?
+    let socket_path: str = std.path.join(runtime_base, "procheiro/procheiro.sock")
+    let probed_code: u8 = 0u8
+    let stdout_text: str = ""
+    let stderr_text: str = ""
+    let requests: Vec<procheiro_core.Request> = Vec.new<procheiro_core.Request>()
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture } {
+        let (code, seen) = scope {
+            let server = fork { serve_delayed_replies(marker.clone(), socket_path.clone(), replies.view_of())? }
+            let run_code: u8 = run_cli_with(
+                args,
+                EnsureOptions { poll: std.time.millis(5), deadline: std.time.millis(2000) },
+                .Some(script.clone()),
+            )
+            let joined = std.tasks.Task.join(move server)
+            let seen_requests: Vec<procheiro_core.Request> = match joined {
+                .Ok(value) => value,
+                .Err(error) => fail error,
+            }
+            (run_code, seen_requests)
+        }
+        probed_code = code
+        requests = seen
+        stdout_text = std.sys.Stdio.Capture.stdout_text()?
+        stderr_text = std.sys.Stdio.Capture.stderr_text()?
+    }
+    CaseResult {
+        probed_code,
+        stdout: stdout_text,
+        stderr: stderr_text,
+        requests,
+    }
 }
 
 priv fn assert_safe(text: str) {
@@ -625,19 +743,28 @@ test "doctor human reports failed checks with clear reasons" {
     }
 }
 
-test "doctor json reports failures and missing state directory when offline" {
+test "doctor json reports startup failure reason and missing state directory when server cannot start" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
-        let result = run_case(
+        let td = std.r#test.TempDir.with_prefix("prochdocfail")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let script: str = std.path.join(std.r#test.TempDir.path(td), "fail-procheiro")
+        cli_write_script(script, "printf 'daemon: doctor-startup-failure-MARKER\\n' >&2\nexit 1\n")?
+        let ensure = EnsureOptions { poll: std.time.millis(5), deadline: std.time.millis(2000) }
+        let result = run_case_with_ensure(
             ["--json", "doctor"],
             Vec.new<procheiro_core.Response>(),
             CaseOptions { serve: false, create_state: false },
+            ensure,
+            .Some(script.clone()),
         )?
         assert result.probed_code == procheiro.EXIT_DOCTOR_FAILED
         let report = std.json.decode<procheiro_core.DoctorReport>(result.stdout.trim())?
         assert report.checks.len() == 6u64
         let socket = check_named(report, "socket")?
         assert !socket.passed
-        assert socket.detail.contains("unreachable")
+        assert socket.detail.contains("background server failed to start:")
+        assert socket.detail.contains("doctor-startup-failure-MARKER")
+        assert socket.detail.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES
         let version = check_named(report, "daemon_version")?
         assert !version.passed
         let state = check_named(report, "state_dir_permissions")?
@@ -645,10 +772,10 @@ test "doctor json reports failures and missing state directory when offline" {
         assert state.detail.contains("not accessible")
         let database = check_named(report, "database")?
         assert !database.passed
-        assert database.detail.contains("daemon unreachable")
+        assert database.detail.contains("doctor-startup-failure-MARKER")
         let wayland = check_named(report, "wayland_protocol")?
         assert !wayland.passed
-        assert wayland.detail.contains("daemon unreachable")
+        assert wayland.detail.contains("doctor-startup-failure-MARKER")
         assert check_named(report, "build_info")?.passed
         assert result.stderr.is_empty()
     }
@@ -755,7 +882,7 @@ priv fn assert_usage_human(
     args: [str],
     category: str,
     forbidden: str,
-) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
+) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
     let result = run_case(args, Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
     assert result.probed_code == procheiro.EXIT_USAGE
     assert result.stdout.is_empty()
@@ -769,7 +896,7 @@ priv fn assert_usage_json(
     args: [str],
     category: str,
     forbidden: str,
-) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
+) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
     let result = run_case(args, Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
     assert result.probed_code == procheiro.EXIT_USAGE
     assert result.stdout.is_empty()
@@ -870,27 +997,41 @@ test "invalid limit error never echoes the query or value" {
     }
 }
 
-test "missing daemon exits 3 cleanly and never echoes the query" {
+test "startup failure exits 3 with a bounded reason and never echoes the query" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
-        let human = run_case(
+        let td = std.r#test.TempDir.with_prefix("prochstartfail")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let script: str = std.path.join(std.r#test.TempDir.path(td), "fail-procheiro")
+        cli_write_script(script, "i=0\nwhile [ $$i -lt 50 ]; do printf 'xxxxxxxxxxxxxxxxxxxx' >&2; i=$$((i+1)); done\nprintf '\\ndaemon: startup-failure-MARKER\\n' >&2\nexit 7\n")?
+        let ensure = EnsureOptions { poll: std.time.millis(5), deadline: std.time.millis(2000) }
+        let human = run_case_with_ensure(
             ["search", SECRET_QUERY],
             Vec.new<procheiro_core.Response>(),
             CaseOptions { serve: false },
+            ensure,
+            .Some(script.clone()),
         )?
         assert human.probed_code == procheiro.EXIT_DAEMON_UNAVAILABLE
         assert human.stdout.is_empty()
-        assert human.stderr.contains("daemon socket unreachable")
+        assert human.stderr.contains("Starting background server...")
+        assert human.stderr.contains("background server failed to start:")
+        assert human.stderr.contains("startup-failure-MARKER")
         assert !human.stderr.contains(SECRET_QUERY)
-        assert human.stderr.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES + 64u64
+        assert human.stderr.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES + 128u64
 
-        let json = run_case(
+        let json = run_case_with_ensure(
             ["--json", "status"],
             Vec.new<procheiro_core.Response>(),
             CaseOptions { serve: false },
+            ensure,
+            .Some(script.clone()),
         )?
         assert json.probed_code == procheiro.EXIT_DAEMON_UNAVAILABLE
+        assert !json.stderr.contains("Starting background server...")
         let body = std.json.decode<procheiro.ErrorBody>(json.stderr.trim())?
         assert body.code == "daemon_unavailable"
+        assert body.message.contains("background server failed to start:")
+        assert body.message.contains("startup-failure-MARKER")
         assert body.message.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES
     }
 }
@@ -1027,10 +1168,20 @@ test "broken stdout pipe is normal while other output errors are internal" {
     }
 }
 
-test "serve dispatch selects foreground server mode without running it" {
+test "serve dispatch selects foreground server mode and never starts another server" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
-        let action = procheiro.dispatch(["serve"])
+        let td = std.r#test.TempDir.with_prefix("prochserve")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let marker: str = std.path.join(std.r#test.TempDir.path(td), "spawned")
+        let script: str = std.path.join(std.r#test.TempDir.path(td), "fake-procheiro")
+        cli_write_script(script, "touch \"${marker}\"\nexit 1\n")?
+        let action = dispatch_with_program(
+            ["serve"],
+            EnsureOptions { poll: std.time.millis(5), deadline: std.time.millis(200) },
+            .Some(script.clone()),
+        )
         assert action is .Serve
+        assert !std.sys.Fs.exists(marker)?
     }
 }
 
@@ -1057,5 +1208,132 @@ test "help and version exit 0 without touching the daemon" {
         let version = run_case(["--version"], Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
         assert version.probed_code == procheiro.EXIT_OK
         assert version.stdout == "procheiro 0.1.0\n"
+    }
+}
+
+test "running server is reused without spawning or notice" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let td = std.r#test.TempDir.with_prefix("prochreuse")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let marker: str = std.path.join(std.r#test.TempDir.path(td), "spawned")
+        let script: str = std.path.join(std.r#test.TempDir.path(td), "fake-procheiro")
+        cli_write_script(script, "touch \"${marker}\"\nexit 1\n")?
+        let result = run_case_with_ensure(
+            ["status"],
+            [status_reply(1u64)],
+            CaseOptions {},
+            EnsureOptions { poll: std.time.millis(5), deadline: std.time.millis(200) },
+            .Some(script.clone()),
+        )?
+        assert result.probed_code == procheiro.EXIT_OK
+        assert result.stdout.contains("entries: 2")
+        assert result.stderr.is_empty()
+        assert result.requests.len() == 1u64
+        assert !std.sys.Fs.exists(marker)?
+    }
+}
+
+test "human CLI prints one notice when spawning and JSON stays silent" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let human_responses: Vec<procheiro_core.Response> = [status_reply(0u64), status_reply(1u64)]
+        let human = run_auto_case(
+            ["status"],
+            responses_to_replies(human_responses.view_of()),
+            CaseOptions {},
+        )?
+        assert human.probed_code == procheiro.EXIT_OK
+        assert human.stdout.contains("entries: 2")
+        assert human.stderr == "Starting background server...\n"
+        assert human.requests.len() == 2u64
+        assert human.requests[0].id == 0u64
+        assert human.requests[0].command == procheiro_core.Command.Status
+        assert human.requests[1].id == 1u64
+        assert human.requests[1].command == procheiro_core.Command.Status
+
+        let json_responses: Vec<procheiro_core.Response> = [status_reply(0u64), status_reply(1u64)]
+        let json = run_auto_case(
+            ["--json", "status"],
+            responses_to_replies(json_responses.view_of()),
+            CaseOptions {},
+        )?
+        assert json.probed_code == procheiro.EXIT_OK
+        assert json.stderr.is_empty()
+        let decoded = std.json.decode<procheiro_core.StatusInfo>(json.stdout.trim())?
+        assert decoded.entries == 2u64
+        assert json.requests.len() == 2u64
+    }
+}
+
+test "doctor auto-starts the server on fresh state and reports all checks" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let human_responses: Vec<procheiro_core.Response> = [
+            status_reply(0u64),
+            status_reply(1u64),
+            doctor_reply(2u64, good_doctor_checks()),
+        ]
+        let human = run_auto_case(
+            ["doctor"],
+            responses_to_replies(human_responses.view_of()),
+            CaseOptions {},
+        )?
+        assert human.probed_code == procheiro.EXIT_OK
+        assert human.stderr == "Starting background server...\n"
+        assert human.stdout.contains("PASS socket:")
+        assert human.stdout.contains("PASS daemon_version:")
+        assert human.stdout.contains("PASS state_dir_permissions:")
+        assert human.stdout.contains("PASS database: database open")
+        assert human.stdout.contains("PASS wayland: ext-data-control-v1 available")
+        assert human.stdout.contains("PASS build_info:")
+        assert human.stdout.contains("doctor: all checks passed")
+        assert human.requests.len() == 3u64
+        assert human.requests[0].id == 0u64
+        assert human.requests[0].command == procheiro_core.Command.Status
+        assert human.requests[1].id == 1u64
+        assert human.requests[1].command == procheiro_core.Command.Status
+        assert human.requests[2].id == 2u64
+        assert human.requests[2].command == procheiro_core.Command.Doctor
+
+        let json_responses: Vec<procheiro_core.Response> = [
+            status_reply(0u64),
+            status_reply(1u64),
+            doctor_reply(2u64, good_doctor_checks()),
+        ]
+        let json = run_auto_case(
+            ["--json", "doctor"],
+            responses_to_replies(json_responses.view_of()),
+            CaseOptions {},
+        )?
+        assert json.probed_code == procheiro.EXIT_OK
+        assert json.stderr.is_empty()
+        let report = std.json.decode<procheiro_core.DoctorReport>(json.stdout.trim())?
+        assert report.checks.len() == 6u64
+        assert check_named(report, "socket")?.passed
+        assert check_named(report, "database")?.passed
+    }
+}
+
+test "protocol and daemon-rejected failures never trigger auto-start" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let td = std.r#test.TempDir.with_prefix("prochnostart")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let marker: str = std.path.join(std.r#test.TempDir.path(td), "spawned")
+        let script: str = std.path.join(std.r#test.TempDir.path(td), "fake-procheiro")
+        cli_write_script(script, "touch \"${marker}\"\nexit 1\n")?
+        let ensure = EnsureOptions { poll: std.time.millis(5), deadline: std.time.millis(200) }
+        let rejected = procheiro_core.Response.err(1u64, procheiro_core.ErrorObject.new(
+            procheiro_core.ErrorCode.NotFound,
+            "entry 99 not found",
+        ))
+        let daemon = run_case_with_ensure(["copy", "99"], [rejected], CaseOptions {}, ensure, .Some(script.clone()))?
+        assert daemon.probed_code == procheiro.EXIT_DAEMON_ERROR
+        assert daemon.stderr.contains("not_found")
+        assert !std.sys.Fs.exists(marker)?
+
+        let replies: Vec<Reply> = [Reply.Raw("not json\n")]
+        let malformed = run_case_replies_with(["status", "--json"], replies, CaseOptions {}, ensure, .Some(script.clone()))?
+        assert malformed.probed_code == procheiro.EXIT_DAEMON_UNAVAILABLE
+        let body = std.json.decode<procheiro.ErrorBody>(malformed.stderr.trim())?
+        assert body.code == "protocol"
+        assert !std.sys.Fs.exists(marker)?
     }
 }

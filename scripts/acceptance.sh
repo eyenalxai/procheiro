@@ -2,15 +2,17 @@
 # End-to-end acceptance for Procheiro on a live Hyprland session.
 #
 # Builds the single procheiro binary in the isolated temporary workspace via
-# procheiro/build.sh (unless PROCHEIRO_BIN is supplied), starts the server
-# explicitly with `procheiro serve` against temporary owner-only
-# state/runtime/config directories, runs the CLI doctor, captures unique test
-# entries through the live Wayland clipboard, opens the picker layer by launching
-# `procheiro` with no arguments on Hyprland, verifies keyboard focus and search
-# by typing the unique payload and pressing Enter, checks the restored clipboard
-# contents and intact history, clears data and the server-owned live selection,
-# and stops the server cleanly. Host configuration is snapshotted before/after and
-# must stay unchanged; the test payload is cleared from the clipboard on exit.
+# procheiro/build.sh (unless PROCHEIRO_BIN is supplied), then exercises first-use
+# auto-start with no pre-started server: `procheiro doctor` starts the background
+# server with one `Starting background server...` stderr notice against temporary
+# owner-only state/runtime/config directories and reports all checks, while JSON
+# status reuse stays silent. Captures unique test entries through the live Wayland
+# clipboard, opens the picker layer by launching `procheiro` with no arguments on
+# Hyprland, verifies keyboard focus and search by typing the unique payload and
+# pressing Enter, checks the restored clipboard contents and intact history, clears
+# data and the server-owned live selection, and stops the auto-started server
+# cleanly. Host configuration is snapshotted before/after and must stay unchanged;
+# the test payload is cleared from the clipboard on exit.
 #
 # Environment overrides:
 #   PROCHEIRO_BIN  prebuilt single binary (skip the build step)
@@ -33,6 +35,7 @@ live_require_build_prerequisites acceptance
 
 live_init_work proch22-acceptance
 SERVER_PID=0
+SERVER_CHILD=0
 PICKER_PID=0
 TOUCHED=0
 
@@ -44,7 +47,31 @@ cleanup() {
 trap cleanup EXIT
 
 live_build_binaries
-live_start_server
+
+# First use with no pre-started server: doctor auto-starts the background server and
+# prints exactly one stderr notice while its report goes to stdout.
+TOUCHED=1
+live_clear_selection
+if ! cli doctor >"$WORK/doctor.txt" 2>"$WORK/doctor.err"; then
+    cat "$WORK/doctor.txt" >&2
+    cat "$WORK/doctor.err" >&2
+    echo "first-use doctor failed" >&2
+    exit 1
+fi
+if [ "$(wc -l <"$WORK/doctor.err" | tr -d ' ')" != "1" ] ||
+   ! grep -qx 'Starting background server...' "$WORK/doctor.err"; then
+    cat "$WORK/doctor.err" >&2
+    echo "first-use doctor did not print exactly one startup notice" >&2
+    exit 1
+fi
+i=0
+while [ ! -S "$RUN/procheiro/procheiro.sock" ] && [ "$i" -lt 100 ]; do
+    sleep 0.05
+    i=$((i + 1))
+done
+[ -S "$RUN/procheiro/procheiro.sock" ] || { echo "doctor auto-start did not create the server socket" >&2; exit 1; }
+SERVER_PID=$(live_find_server_pid "$RUN" "$STATE")
+[ -n "$SERVER_PID" ] || { echo "auto-started server process not found" >&2; exit 1; }
 
 check_mode() {
     path="$1"
@@ -100,7 +127,12 @@ PY
 }
 assert_no_inet_sockets "$SERVER_PID" "server"
 
-cli status --json >"$WORK/status.initial.json"
+cli status --json >"$WORK/status.initial.json" 2>"$WORK/status.initial.err"
+if [ -s "$WORK/status.initial.err" ]; then
+    cat "$WORK/status.initial.err" >&2
+    echo "JSON status on an auto-started server printed a human notice" >&2
+    exit 1
+fi
 python3 - "$WORK/status.initial.json" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1]))
@@ -109,11 +141,6 @@ assert data["daemon_version"] == "0.1.0", "unexpected daemon version"
 assert data["protocol_version"] == 1, "unexpected protocol version"
 PY
 
-if ! cli doctor >"$WORK/doctor.txt"; then
-    cat "$WORK/doctor.txt" >&2
-    echo "doctor failed" >&2
-    exit 1
-fi
 for needle in \
     'PASS socket:' \
     'PASS daemon_version:' \
@@ -165,7 +192,7 @@ PY
 TOUCHED=1
 wl-copy --type 'text/plain;charset=utf-8' <"$WORK/target.txt"
 TARGET_ID=$(wait_for_search "$TARGET" "$WORK/search-target.json") || {
-    cat "$WORK/server.err" >&2
+    live_show_server_err
     echo "target payload was not captured and searchable through the CLI" >&2
     exit 1
 }
@@ -190,17 +217,17 @@ PY
     i=$((i + 1))
 done
 if [ "${count:-0}" -lt 2 ]; then
-    cat "$WORK/server.err" >&2
+    live_show_server_err
     echo "server did not capture both test entries" >&2
     exit 1
 fi
 wait_for_search "$DECOY" "$WORK/search-decoy.json" >/dev/null || {
-    cat "$WORK/server.err" >&2
+    live_show_server_err
     echo "decoy payload was not searchable through the CLI" >&2
     exit 1
 }
 TARGET_ID_AGAIN=$(wait_for_search "$TARGET" "$WORK/search-target-again.json") || {
-    cat "$WORK/server.err" >&2
+    live_show_server_err
     echo "target payload was not searchable after decoy capture" >&2
     exit 1
 }
@@ -301,7 +328,7 @@ while [ "$i" -lt 80 ]; do
     i=$((i + 1))
 done
 if [ "$copied" != 1 ]; then
-    cat "$WORK/server.err" >&2
+    live_show_server_err
     echo "picker copy did not restore the searched target entry" >&2
     exit 1
 fi
@@ -339,7 +366,7 @@ while [ "$i" -lt 40 ]; do
 done
 if [ "$cleared" != 1 ]; then
     cat "$WORK/types.after-clear.txt" >&2
-    cat "$WORK/server.err" >&2
+    live_show_server_err
     echo "live selection still present after clear" >&2
     exit 1
 fi
@@ -347,4 +374,4 @@ fi
 live_stop_server
 live_assert_host_config_unchanged "acceptance"
 
-echo "acceptance ok: procheiro built, server started with serve, doctor passed, owner-only temp state/runtime, picker launched with no args focused search and copied entry id=$TARGET_ID, history intact, clear removed data and selection, graceful shutdown, host config unchanged"
+echo "acceptance ok: procheiro built, doctor auto-started server with one notice, owner-only temp state/runtime, no INET sockets, picker launched with no args focused search and copied entry id=$TARGET_ID, history intact, clear removed data and selection, graceful shutdown, host config unchanged"

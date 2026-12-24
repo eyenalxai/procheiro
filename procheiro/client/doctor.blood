@@ -207,10 +207,22 @@ priv fn probe_doctor(
     }
 }
 
+priv fn unreachable_checks(
+    socket_check: procheiro_core.DoctorCheck,
+    version_check: procheiro_core.DoctorCheck,
+    reason: str,
+) -> (procheiro_core.DoctorCheck, procheiro_core.DoctorCheck, Vec<procheiro_core.DoctorCheck>, Option<str>) {
+    let checks: Vec<procheiro_core.DoctorCheck> = Vec.new<procheiro_core.DoctorCheck>()
+    (socket_check.clone(), version_check.clone(), checks, .Some(reason.clone()))
+}
+
 priv fn probe_daemon(
     paths_opt: Option<procheiro_core.Paths>,
     path_problem: Option<str>,
-) -> (procheiro_core.DoctorCheck, procheiro_core.DoctorCheck, Vec<procheiro_core.DoctorCheck>, Option<str>) needs { std.sys.Unix, std.sys.Net } {
+    ensure: EnsureOptions,
+    program: Option<str>,
+    notice: bool,
+) -> (procheiro_core.DoctorCheck, procheiro_core.DoctorCheck, Vec<procheiro_core.DoctorCheck>, Option<str>) needs { std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     match paths_opt {
         .None => {
             let problem: str = reason_or(path_problem, "path resolution failed")
@@ -224,8 +236,22 @@ priv fn probe_daemon(
         .Some(paths) => {
             let (socket_check, version_check, connected) = probe_connection(paths.socket_path)
             if !connected {
-                let checks: Vec<procheiro_core.DoctorCheck> = Vec.new<procheiro_core.DoctorCheck>()
-                return (socket_check, version_check, checks, .Some("daemon unreachable"))
+                match ensure_server_with(paths.socket_path, ensure, program, notice) {
+                    .Failed { reason } => {
+                        return unreachable_checks(
+                            make_check("socket", false, reason),
+                            make_check("daemon_version", false, "daemon unreachable"),
+                            reason,
+                        )
+                    },
+                    .Ready => (),
+                }
+                let (retry_socket, retry_version, retry_connected) = probe_connection(paths.socket_path)
+                if !retry_connected {
+                    return unreachable_checks(retry_socket, retry_version, "daemon unreachable")
+                }
+                let (checks, failure) = probe_doctor(paths.socket_path)
+                return (retry_socket, retry_version, checks, failure)
             }
             let (checks, failure) = probe_doctor(paths.socket_path)
             (socket_check, version_check, checks, failure)
@@ -235,7 +261,7 @@ priv fn probe_daemon(
 
 /// Runs every diagnostic check. Never fails: each failed probe becomes a failed check with a
 /// bounded reason. Client checks are followed by every daemon check and missing required checks.
-pub fn run_doctor() -> procheiro_core.DoctorReport needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
+pub fn run_doctor(ensure: EnsureOptions, program: Option<str>, notice: bool) -> procheiro_core.DoctorReport needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let path_problem: Option<str> = .None
     let paths_opt: Option<procheiro_core.Paths> = try {
         .Some(procheiro_core.Paths.resolve()?)
@@ -246,7 +272,7 @@ pub fn run_doctor() -> procheiro_core.DoctorReport needs { std.sys.Env, std.sys.
         },
     }
 
-    let (socket_check, version_check, daemon_checks, daemon_failure) = probe_daemon(paths_opt, path_problem)
+    let (socket_check, version_check, daemon_checks, daemon_failure) = probe_daemon(paths_opt, path_problem, ensure, program, notice)
     let database_reported: bool = false
     let wayland_reported: bool = false
     let checks: Vec<procheiro_core.DoctorCheck> = Vec.with_capacity(6u64 + daemon_checks.len())

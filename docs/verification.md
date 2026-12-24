@@ -19,12 +19,14 @@ blood lint
 Observed with Blood 0.0.19, Clang 23.1.5, Hyprland 0.57.2, and Omarchy 4.6.2:
 
 - `blood check` -> `ok: check` (exit 0).
-- `blood test` -> `ok listed=0 picked=83 executed=65 passed=83 failed=0 skipped=0 refused=0 cached=18` (exit 0).
+- `blood test` -> `ok listed=0 picked=83 executed=83 passed=83 failed=0 skipped=0 refused=0` (exit 0).
 - `blood lint` -> exit 0 (advisory lint entries are reported from workspace
   dependencies and existing harness code; no errors).
-- `./procheiro/build.sh` -> `procheiro built: bin/procheiro`; the resulting
-  binary links both `libwgpu_native.so` and `libwayland-client.so.0`.
-- `./procheiro/verify.sh` -> `procheiro` `blood check` ok, 98 tests passed,
+- `./procheiro/build.sh --verify -o bin/procheiro` -> `procheiro` check ok,
+  115 tests passed, `ok: 0 lint findings`, and `procheiro built: bin/procheiro`;
+  the resulting binary links both `libwgpu_native.so` and
+  `libwayland-client.so.0`.
+- `./procheiro/verify.sh` -> `procheiro` `blood check` ok, 115 tests passed,
   `ok: 0 lint findings`, build ok, and
   `live smoke ok: layer-shell=procheiro overlay, typed query=git, event refresh=2,
   copy=id 1, image preview uploaded, layers cleaned up`, then
@@ -39,28 +41,53 @@ Observed with Blood 0.0.19, Clang 23.1.5, Hyprland 0.57.2, and Omarchy 4.6.2:
 Observed:
 
 ```text
-acceptance ok: procheiro built, server started with serve, doctor passed, owner-only temp state/runtime, picker launched with no args focused search and copied entry id=1, history intact, clear removed data and selection, graceful shutdown, host config unchanged
+acceptance ok: procheiro built, doctor auto-started server with one notice, owner-only temp state/runtime, no INET sockets, picker launched with no args focused search and copied entry id=1, history intact, clear removed data and selection, graceful shutdown, host config unchanged
 ```
 
-The script also checks `/proc/<pid>/fd` against
-`/proc/<pid>/net/{tcp,tcp6,udp,udp6,raw,raw6}` while the server and picker are
-running to assert neither process holds an INET socket.
+The script starts with no pre-started server and exercises first-use auto-start
+through `procheiro doctor`: exactly one `Starting background server...` line on
+stderr, all doctor checks passing, owner-only runtime/state/socket/database
+modes, and silent JSON reuse. It also checks `/proc/<pid>/fd` against
+`/proc/<pid>/net/{tcp,tcp6,udp,udp6,raw,raw6}` while the auto-started server and
+picker are running to assert neither process holds an INET socket.
 
 Missing prerequisites exit non-zero; for example `BLOOD_CC=/nonexistent/wgpu-cc
 ./scripts/acceptance.sh` exits 2 with
 `acceptance prerequisite missing: BLOOD_CC wrapper /nonexistent/wgpu-cc` before
 starting any server or temporary work.
 
-The live smoke scripts were also exercised:
+## Auto-start lifecycle verification
 
-- `procheiro/harness/live_daemon_smoke.sh` -> `live server smoke ok: captured
-  id=1, CLI search/list, restored payload (27 bytes), clear removed live
-  selection, sensitive skipped, graceful shutdown, host config unchanged`.
+Automated Blood tests (115 total in the single package) cover reuse without
+spawn, detached spawn with bounded Status polling, concurrent fresh starts
+converging on one server, early lock-loss race tolerance, bounded failure
+reasons from early exit/stderr, timeout without hanging, human notice vs JSON
+silence, doctor auto-start with all checks, protocol/daemon-rejected errors
+never triggering auto-start, picker auto-start/failure without stderr notice,
+and `serve` never spawning.
+
+Live harnesses were exercised with `PROCHEIRO_BIN=bin/procheiro`:
+
+- `procheiro/harness/live_daemon_smoke.sh` -> `live server smoke ok: first-use
+  human auto-start notice, JSON reuse silence, doctor passed, second serve
+  rejected by lock, captured id=1, CLI search/list, restored payload (27 bytes),
+  clear removed live selection, sensitive skipped, graceful auto-started server
+  shutdown, concurrent JSON starts converged on one server, startup failure
+  bounded exit 3, host config unchanged`. This run starts with no pre-started
+  server, then covers the one-line human startup notice, silent JSON reuse, a
+  second foreground `serve` rejected by the lock without replacing or spawning
+  another server, two concurrent fresh JSON clients converging on one server,
+  and a blocked state path producing a bounded startup failure reason (exit 3
+  human and JSON, one human notice, valid JSON error with no notice).
 - `procheiro/harness/live_picker_daemon_smoke.sh` -> `live picker server smoke
-  ok: image preview ready, search+copy, Ctrl+P pin, Delete delete, four clean
-  closes, server shutdown, host config unchanged`.
+  ok: picker auto-started server without notice and server persisted, image
+  preview ready, search+copy, Ctrl+P pin, Delete delete, four clean closes,
+  startup failure opened unavailable status with bounded reason, server
+  shutdown, host config unchanged`.
 - `procheiro/harness/live_smoke.sh` is run by `procheiro/verify.sh` and passed
   as recorded above.
+- `procheiro/harness/live_hyprland_smoke.sh` was invoked; it skipped because
+  the host clipboard had no readable selection.
 - `procheiro/harness/run_fake_compositor.sh` -> `scripted compositor harness
   passed (dynamic seats, cancellation, device removal, MIME bounds on ext and
   wlr)`.

@@ -29,6 +29,12 @@ priv fn decode_any(frame: [u8]) -> Result<FrameKind, procheiro_core.FrameError> 
     }
 }
 
+@derive(std.Eq, std.Show)
+pub enum PickerConnectError {
+    Transport { error: procheiro_core.TransportError }
+    Startup { reason: str }
+}
+
 pub struct Client {
     priv fd: Option<std.os.Fd>
     priv reader: procheiro_core.FrameReader
@@ -53,6 +59,34 @@ pub fn Client.open(path: str) -> Result<Client, procheiro_core.TransportError> n
         next_id: 1u64
         events: Vec.new<procheiro_core.Event>()
     })
+}
+
+/// Opens the picker socket client, auto-starting `procheiro serve` when a connect failure leaves
+/// no server reachable. Protocol failures never start a server, and the picker emits no notice.
+pub fn Client.open_or_start_server(socket_path: str, options: EnsureOptions) -> Result<Client, PickerConnectError> needs { std.sys.Process, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+    open_picker_client(socket_path, options, .None)
+}
+
+priv fn open_picker_client(
+    socket_path: str,
+    options: EnsureOptions,
+    program: Option<str>,
+) -> Result<Client, PickerConnectError> needs { std.sys.Process, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+    match Client.open(socket_path) {
+        .Ok(client) => .Ok(move client),
+        .Err(error) => match error {
+            .Connect { .. } => match ensure_server_with(socket_path, options, program, false) {
+                .Failed { reason } => .Err(PickerConnectError.Startup { reason }),
+                .Ready => match Client.open(socket_path) {
+                    .Ok(client) => .Ok(move client),
+                    .Err(retry_error) => .Err(PickerConnectError.Transport { error: retry_error }),
+                },
+            },
+            .Closed | .Io { .. } | .Frame { .. } | .Protocol { .. } => {
+                .Err(PickerConnectError.Transport { error })
+            },
+        },
+    }
 }
 
 pub fn Client.is_connected(c: Client) -> bool {

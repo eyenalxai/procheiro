@@ -3,14 +3,16 @@
 Single-binary Procheiro package (`procheiro.main`) built with Blood, `pkg/ui`, and
 the Wayland data-control shim. With no arguments it opens the layer-shell clipboard
 history picker; `serve` runs the foreground clipboard server; other arguments use
-the CLI command surface.
+the CLI command surface. Every client invocation, including `doctor` and the picker,
+reuses a running server or auto-starts `procheiro serve` detached in the background.
 
 ## Structure
 
 - `main.blood` – entry dispatch: no arguments picks the picker mode, `serve` selects
   the server mode, and every other invocation parses and runs the CLI.
 - `client/` – CLI schema (`cli.blood`), execution and exit codes (`runner.blood`),
-  IPC helpers (`ipc.blood`), redacted output formats (`format.blood`), and doctor
+  IPC helpers (`ipc.blood`), background-server ensure/auto-start lifecycle
+  (`ensure.blood`), redacted output formats (`format.blood`), and doctor
   diagnostics (`doctor.blood`).
 - `daemon/` – server mode entry and event loop (`serve.blood`), Wayland data-control
   shim (`shim.c`, `shim.h`, `wayland_shim.blood`, checked-in protocol bindings), capture
@@ -30,8 +32,9 @@ the CLI command surface.
 The picker draws a static 720×480 `FloatingPanel` with exclusive keyboard on the
 Overlay layer, no open/close or list motion, a search field, typed filter chips, a
 virtualized history list, an offline preview pane, and a status footer. If the server
-socket is unavailable, the picker still opens with its unavailable status and points
-at `procheiro serve`.
+socket is unavailable, the picker starts `procheiro serve` detached, waits with
+bounded readiness polling, and connects; if startup fails, it still opens with its
+unavailable status and the bounded startup failure reason.
 
 ## Search and filters
 
