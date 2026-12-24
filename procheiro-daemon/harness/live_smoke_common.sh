@@ -92,7 +92,22 @@ live_cleanup() {
     fi
 }
 
+live_clear_selection() {
+    wl-copy --clear >/dev/null 2>&1 || true
+    i=0
+    while [ "$i" -lt 40 ]; do
+        if ! wl-paste --list-types >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 0.05
+        i=$((i + 1))
+    done
+}
+
 live_start_daemon() {
+    # Start from an empty selection so the daemon's initial snapshot cannot seed state.
+    TOUCHED=1
+    live_clear_selection
     env XDG_RUNTIME_DIR="$RUN" XDG_STATE_HOME="$STATE" XDG_CONFIG_HOME="$CONFIG" HOME="$HOME_TMP" \
         XDG_CACHE_HOME="$WORK/cache" WAYLAND_DISPLAY="$WAYLAND_ABS" \
         "$DAEMON_BIN" >"$WORK/daemon.out" 2>"$WORK/daemon.err" &
