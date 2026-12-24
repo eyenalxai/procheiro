@@ -1,6 +1,8 @@
 # How OpenCode discovers and starts its background server
 
 > **Do not use as source of truth.** Exploratory research findings only. Verify every claim against current code, pinned source, or primary documentation before relying on it.
+>
+> Historical note: this research was captured before PROCH-24/PROCH-25. Procheiro now ships one `procheiro` binary and clients auto-start `procheiro serve` as described in the current README; the three-binary descriptions and old repository paths below are retained only as research context.
 
 Date: 2026-12-24
 Status: answered

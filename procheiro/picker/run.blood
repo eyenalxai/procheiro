@@ -307,7 +307,7 @@ priv fn connect_daemon() -> Result<Client, str> needs { std.sys.Env, std.sys.Std
             return .Err(RUNTIME_UNAVAILABLE)
         }
     }
-    open_or_start(paths.socket_path, EnsureOptions {})
+    Client.open_or_start_server(paths.socket_path, EnsureOptions {})
 }
 
 priv fn run_live(

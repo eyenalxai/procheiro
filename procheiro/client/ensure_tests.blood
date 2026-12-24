@@ -331,7 +331,7 @@ test "picker connect auto-starts the server without printing a notice" {
         let (request, outcome_connected, outcome_error) = scope {
             let server = fork { ensure_serve_probe_and_reopen(marker.clone(), socket_path.clone())? }
             provide { std.sys.Stdio.Capture } {
-                match open_or_start(socket_path, EnsureOptions {
+                match Client.open_or_start_server(socket_path, EnsureOptions {
                     program: .Some(script.clone())
                     poll_ns: 5_000_000u64
                     deadline_ns: 2_000_000_000u64
@@ -373,7 +373,7 @@ test "picker connect reports startup failure reason without notice" {
         let error_text: str = ""
         let stderr_text: str = ""
         provide { std.sys.Stdio.Capture } {
-            match open_or_start(socket_path, EnsureOptions {
+            match Client.open_or_start_server(socket_path, EnsureOptions {
                 program: .Some(script.clone())
                 poll_ns: 5_000_000u64
                 deadline_ns: 2_000_000_000u64

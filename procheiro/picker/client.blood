@@ -55,7 +55,9 @@ pub fn Client.open(path: str) -> Result<Client, procheiro_core.TransportError> n
     })
 }
 
-pub fn open_or_start(socket_path: str, options: EnsureOptions) -> Result<Client, str> needs { std.sys.Process, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+/// Opens the picker socket client, auto-starting `procheiro serve` when a connect failure leaves
+/// no server reachable. Protocol failures never start a server, and the picker emits no notice.
+pub fn Client.open_or_start_server(socket_path: str, options: EnsureOptions) -> Result<Client, str> needs { std.sys.Process, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Stdio } {
     match Client.open(socket_path) {
         .Ok(client) => .Ok(move client),
         .Err(error) => match error {

@@ -109,6 +109,32 @@ priv fn outcome_from_response(move response: procheiro_core.Response, expect: Ex
     }
 }
 
+priv fn call_with_auto_start(
+    socket_path: str,
+    command: procheiro_core.Command,
+    ensure: EnsureOptions,
+) -> CallResult needs { std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    match call_daemon(socket_path, 1u64, command) {
+        .Failed { connected: false, .. } => {
+            match ensure_server(socket_path, ensure) {
+                .Failed { reason } => return CallResult.Failed {
+                    connected: false,
+                    code: ERROR_DAEMON_UNAVAILABLE,
+                    message: reason,
+                },
+                .Ready { spawned: _ } => (),
+            }
+            call_daemon(socket_path, 1u64, command)
+        },
+        .Ok { response } => CallResult.Ok { response },
+        .Failed { connected: true, code, message } => CallResult.Failed {
+            connected: true,
+            code,
+            message,
+        },
+    }
+}
+
 priv fn execute_wire(
     command: procheiro_core.Command,
     expect: Expect,
@@ -119,24 +145,9 @@ priv fn execute_wire(
     } catch {
         error => fail RunError.Path { message: path_error_text(error) },
     }
-    match call_daemon(paths.socket_path, 1u64, command) {
-        .Ok { response } => return outcome_from_response(response, expect)?,
-        .Failed { connected, code, message } => {
-            if connected {
-                fail RunError.Transport { code, message }
-            }
-            match ensure_server(paths.socket_path, ensure) {
-                .Failed { reason } => fail RunError.Transport {
-                    code: "daemon_unavailable",
-                    message: reason,
-                },
-                .Ready { spawned: _ } => (),
-            }
-            match call_daemon(paths.socket_path, 1u64, command) {
-                .Failed { code, message, .. } => fail RunError.Transport { code, message },
-                .Ok { response } => outcome_from_response(response, expect)?,
-            }
-        },
+    match call_with_auto_start(paths.socket_path, command, ensure) {
+        .Failed { code, message, .. } => fail RunError.Transport { code, message },
+        .Ok { response } => outcome_from_response(response, expect)?,
     }
 }
 
@@ -159,7 +170,7 @@ priv fn execute_command(
 ) -> CommandResult needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { RunError } {
     let wire_ensure: EnsureOptions = EnsureOptions.with_notice(ensure, mode is .Human)
     match command {
-        .Doctor => .Done(CliOutcome.Doctor(safe_doctor_report(run_doctor(mode, wire_ensure)))),
+        .Doctor => .Done(CliOutcome.Doctor(safe_doctor_report(run_doctor(wire_ensure)))),
         .Status => .Done(execute_wire(procheiro_core.Command.Status, Expect.Status, wire_ensure)?),
         .Search { query, limit } => {
             if query.is_empty() {

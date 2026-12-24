@@ -370,8 +370,8 @@ procheiro serve
   first-use starts converge through the existing lock.
 - In human CLI mode, spawning a background server prints exactly one
   `Starting background server...` line to stderr. `--json` mode prints no
-  human notice. The picker keeps its startup notice in the UI status instead of
-  stderr.
+  human notice. The picker prints no startup notice on stderr; if startup fails,
+  its UI status carries the bounded reason.
 - If startup fails (early exit, missing Wayland access, runtime/state path
   problems, or timeout), the CLI reports a bounded reason and exits with `3`
   (daemon unavailable) without hanging. Protocol or daemon-rejected errors never

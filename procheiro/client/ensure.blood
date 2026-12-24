@@ -2,11 +2,11 @@
 namespace procheiro
 
 /// Human CLI notice printed once when a background server is spawned.
-pub const STARTING_SERVER_NOTICE: str = "Starting background server..."
+priv const STARTING_SERVER_NOTICE: str = "Starting background server..."
 /// Default readiness poll interval.
-pub const ENSURE_POLL_NS: u64 = 25_000_000u64
+priv const ENSURE_POLL_NS: u64 = 25_000_000u64
 /// Default bounded readiness deadline.
-pub const ENSURE_DEADLINE_NS: u64 = 10_000_000_000u64
+priv const ENSURE_DEADLINE_NS: u64 = 10_000_000_000u64
 
 priv const STDERR_TAIL_BYTES: u64 = 2048u64
 priv const LOCK_LOST_MARKER: str = "another daemon is already running"
@@ -41,7 +41,7 @@ pub enum EnsureOutcome {
 
 /// Probes the server with one Status request. Only connect failures count as unreachable; a
 /// connected peer that rejects or answers badly is a live server and must not trigger a spawn.
-pub fn probe_server(socket_path: str) -> bool needs { std.sys.Unix, std.sys.Net } {
+priv fn probe_server(socket_path: str) -> bool needs { std.sys.Unix, std.sys.Net } {
     match call_daemon(socket_path, 0u64, procheiro_core.Command.Status) {
         .Failed { connected, .. } => connected,
         .Ok { .. } => true,
