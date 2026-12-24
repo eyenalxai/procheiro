@@ -3,6 +3,11 @@
 Commands and observed outcomes for the single-binary `procheiro`, systemd user
 unit, and acceptance work. Re-run these on a live Hyprland session after changes.
 
+`procheiro/verify.sh`, `scripts/acceptance.sh`, and the live smoke harnesses
+intentionally open the picker layer on the live Hyprland output and take keyboard
+focus. Use the windowless previews described at the end of this document for
+visual inspection without opening a window.
+
 ## Fresh build from a clean copy
 
 Run from a copy of the repository with `.blood/` excluded:
@@ -205,3 +210,33 @@ The committed unit was not installed or enabled under
 `~/.config/systemd/user` for this verification, and no host service, symlink, or
 config file was left behind. The unit is `Type=simple` with no `.socket` unit;
 `RuntimeDirectory`/`UMask` and server socket binding produce owner-only modes.
+
+## Windowless UI previews
+
+Render and inspect picker states without opening a window on Hyprland:
+
+```sh
+./procheiro/harness/render_ui_gallery.sh
+./procheiro/harness/headless_picker_preview.sh -o bin/picker-preview.png --type git
+```
+
+Observed with Blood 0.0.19 and the current worktree:
+
+- `./procheiro/build.sh --verify -o /tmp/opencode/proch-verify-built` ->
+  `ok: check`, `ok listed=0 picked=116 executed=116 passed=116 failed=0 skipped=0
+  refused=0`, `ok: 0 lint findings`, `procheiro built` (the gallery test returns
+  early when `PROCHEIRO_GALLERY_OUT` is unset).
+- `./procheiro/harness/render_ui_gallery.sh` -> 16 720x480 PNGs in
+  `bin/ui-gallery/` (`01-empty` through `16-status-copied`), including list,
+  query, filter, regex error, preview failure/hidden, unavailable daemon, image
+  loading/decoding/failed/ready, long-list, light-theme, and copied-status
+  states. It ran with `WAYLAND_DISPLAY`, `DISPLAY`, and
+  `HYPRLAND_INSTANCE_SIGNATURE` unset and created no layer on Hyprland.
+- `./procheiro/harness/headless_picker_preview.sh -o /tmp/opencode/proch-preview-git.png --type git`
+  -> `headless picker preview: ...` and a 720x480 PNG showing the filtered
+  picker with the fake daemon preview. The same script with `--key Down`
+  (default build path) produced a 720x480 PNG and left no `sway` or fake-daemon
+  process running.
+- Hyprland layers/clients were unchanged during both windowless paths; the live
+  clipboard and `~/.local/state/procheiro` were not used. Temporary headless
+  directories were removed on exit.
