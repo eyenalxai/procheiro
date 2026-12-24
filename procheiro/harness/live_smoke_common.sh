@@ -93,6 +93,24 @@ live_build_binaries() {
     fi
 }
 
+# Builds the single binary for harnesses that run its test-only shim harness mode.
+live_build_harness_binary() {
+    label="$1"
+    fallback="$2"
+    BIN="${HARNESS_BIN:-${PROCHEIRO_BIN:-}}"
+    if [ -z "$BIN" ]; then
+        live_require_build_prerequisites "$label"
+        BIN="$fallback"
+        BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="$BLOOD_CC" \
+            PROCHEIRO_BUILD_TMP="${PROCHEIRO_BUILD_TMP:-${TMP:-$WORK}}" \
+            "$ROOT/procheiro/build.sh" -o "$BIN" >/dev/null
+    fi
+}
+
+run_harness() {
+    PROCHEIRO_HARNESS_MODE=1 "$BIN" "$@"
+}
+
 cli() {
     env XDG_RUNTIME_DIR="$RUN" XDG_STATE_HOME="$STATE" XDG_CONFIG_HOME="$CONFIG" HOME="$HOME_TMP" \
         "$PROCHEIRO_BIN" "$@"

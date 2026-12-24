@@ -6,7 +6,6 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 . "$ROOT/procheiro/harness/live_smoke_common.sh"
-BIN="${HARNESS_BIN:-${PROCHEIRO_BIN:-}}"
 TMP="${TMPDIR:-/tmp}/proch16-headless.$$"
 RUNTIME="$TMP/runtime"
 
@@ -23,16 +22,7 @@ printf 'https://example.com/a?b=1' > "$TMP/url.txt"
 printf 'sidecar' > "$TMP/sidecar.txt"
 printf '0123456789%.0s' 1 2 3 4 5 6 7 8 9 10 > "$TMP/long.txt"
 
-if [ -z "$BIN" ]; then
-  live_require_build_prerequisites "headless harness"
-  BIN="$TMP/procheiro"
-  BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="${BLOOD_CC:-$HOME/.local/bin/wgpu-cc}" \
-  PROCHEIRO_BUILD_TMP="${PROCHEIRO_BUILD_TMP:-$TMP}" \
-    "$ROOT/procheiro/build.sh" -o "$BIN" >/dev/null
-fi
-run_harness() {
-    PROCHEIRO_HARNESS_MODE=1 "$BIN" "$@"
-}
+live_build_harness_binary "headless harness" "$TMP/procheiro"
 
 env XDG_RUNTIME_DIR="$RUNTIME" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
     sway -c "$TMP/sway.conf" >"$TMP/sway.log" 2>&1 &

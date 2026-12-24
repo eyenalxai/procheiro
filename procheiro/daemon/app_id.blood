@@ -5,7 +5,7 @@
 /// approximate (clipboard requests are racy), this module never reads or writes
 /// host configuration and never returns or logs window titles, and every failure
 /// falls back to `.None`.
-namespace procheiro_daemon.app_id
+namespace procheiro.daemon.app_id
 
 /// Maximum bytes read from the Hyprland IPC response.
 priv const MAX_RESPONSE_BYTES: u64 = 16_384u64

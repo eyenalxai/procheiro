@@ -1,5 +1,5 @@
 /// Derived command-line schema, version, output modes, and stable exit codes.
-namespace procheiro_client
+namespace procheiro.client
 
 /// Client and daemon package version.
 pub const CLIENT_VERSION: str = "0.1.0"

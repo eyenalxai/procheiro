@@ -1,6 +1,6 @@
 /// Shared-transport picker client over one persistent Unix stream socket, matching
 /// responses by request id and collecting `Changed` frames from subscribed servers.
-namespace procheiro_picker
+namespace procheiro.picker
 
 priv enum FrameKind {
     Response(procheiro_core.Response)

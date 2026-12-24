@@ -24,7 +24,7 @@ Observed with Blood 0.0.19, Clang 23.1.5, Hyprland 0.57.2, and Omarchy 4.6.2:
   dependencies and existing harness code; no errors).
 - `./procheiro/build.sh` -> `procheiro built: bin/procheiro`; the resulting
   binary links both `libwgpu_native.so` and `libwayland-client.so.0`.
-- `./procheiro/verify.sh` -> `procheiro` `blood check` ok, 97 tests passed,
+- `./procheiro/verify.sh` -> `procheiro` `blood check` ok, 98 tests passed,
   `ok: 0 lint findings`, build ok, and
   `live smoke ok: layer-shell=procheiro overlay, typed query=git, event refresh=2,
   copy=id 1, image preview uploaded, layers cleaned up`, then

@@ -8,7 +8,6 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 . "$ROOT/procheiro/harness/live_smoke_common.sh"
 TMP="${TMPDIR:-/tmp}/proch16-fake.$$"
 RUNTIME="$TMP/runtime"
-BIN="${HARNESS_BIN:-${PROCHEIRO_BIN:-}}"
 CC="${BLOOD_CC:-clang}"
 SRV_PID=""
 
@@ -43,16 +42,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [ -z "$BIN" ]; then
-    live_require_build_prerequisites "compositor harness"
-    BIN="$TMP/procheiro"
-    BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="${BLOOD_CC:-$HOME/.local/bin/wgpu-cc}" \
-    PROCHEIRO_BUILD_TMP="${PROCHEIRO_BUILD_TMP:-$TMP}" \
-        "$ROOT/procheiro/build.sh" -o "$BIN" >/dev/null
-fi
-run_harness() {
-    PROCHEIRO_HARNESS_MODE=1 "$BIN" "$@"
-}
+live_build_harness_binary "compositor harness" "$TMP/procheiro"
 
 wayland-scanner server-header \
     "$ROOT/procheiro/daemon/protocols/ext-data-control-v1.xml" \

@@ -1,5 +1,5 @@
 /// Redacted output shapes and human/JSON renderers for the Procheiro client.
-namespace procheiro_client
+namespace procheiro.client
 
 /// Safe entry metadata for output. Deliberately excludes payloads, previews, fingerprints,
 /// thumbnails, URL text, and URL titles.

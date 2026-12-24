@@ -19,7 +19,7 @@ wayland-scanner private-code protocols/wlr-data-control-unstable-v1.xml wlr-data
 
 {
     printf '%s\n' '/// Generated from shim.h by harness/regen_wayland_bindings.sh; do not edit.'
-    printf '%s\n' 'namespace procheiro_daemon.wayland'
+    printf '%s\n' 'namespace procheiro.daemon.wayland'
     printf '\n'
     awk '
         match($0, /^[ \t]*PROCH_WL_([A-Z0-9_]+)[ \t]*=[ \t]*([0-9-]+),/, m) {

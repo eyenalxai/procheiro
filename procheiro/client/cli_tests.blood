@@ -1,4 +1,4 @@
-namespace procheiro_client_tests
+namespace procheiro.client.tests
 
 priv const SECRET_PREVIEW: str = "SECRET_PREVIEW_MARKER"
 priv const SECRET_TITLE: str = "SECRET_TITLE_MARKER"
@@ -6,12 +6,10 @@ priv const SECRET_URL: str = "SECRET_URL_MARKER"
 priv const SECRET_QUERY: str = "SUPER_SECRET_QUERY_MARKER"
 
 priv fn run_cli(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net } {
-    let parsed: procheiro_client.Cli = try {
-        procheiro_client.parse_args(args)?
-    } catch {
-        usage => return procheiro_client.report_usage(usage, procheiro_client.requested_output(args)),
+    match procheiro.client.dispatch(args) {
+        .Exit { code } => code,
+        .Serve => procheiro.client.EXIT_INTERNAL,
     }
-    procheiro_client.run_parsed(move parsed)
 }
 
 @derive(Copy)
@@ -282,7 +280,7 @@ test "status human output and request mapping" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         let responses: Vec<procheiro_core.Response> = [status_response(1u64)]
         let result = run_case(["status"], responses, CaseOptions {})?
-        assert result.probed_code == procheiro_client.EXIT_OK
+        assert result.probed_code == procheiro.client.EXIT_OK
         assert result.requests.len() == 1u64
         assert result.requests[0].id == 1u64
         assert result.requests[0].command == procheiro_core.Command.Status
@@ -297,7 +295,7 @@ test "status json output accepts global --json" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         let responses: Vec<procheiro_core.Response> = [status_response(1u64)]
         let result = run_case(["--json", "status"], responses, CaseOptions {})?
-        assert result.probed_code == procheiro_client.EXIT_OK
+        assert result.probed_code == procheiro.client.EXIT_OK
         let decoded = std.json.decode<procheiro_core.StatusInfo>(result.stdout.trim())?
         assert decoded.entries == 2u64
         assert decoded.daemon_version == "0.1.0"
@@ -309,7 +307,7 @@ test "status human mode overrides an earlier --json flag" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         let responses: Vec<procheiro_core.Response> = [status_response(1u64)]
         let result = run_case(["--json", "status", "--human"], responses, CaseOptions {})?
-        assert result.probed_code == procheiro_client.EXIT_OK
+        assert result.probed_code == procheiro.client.EXIT_OK
         assert result.stdout.contains("entries: 2")
         assert !result.stdout.contains("\"entries\":")
     }
@@ -322,7 +320,7 @@ test "search human joins query words and redacts entry content" {
             regex_error: .None,
         }))
         let result = run_case(["search", "needle", "word", "--limit", "10"], [response], CaseOptions {})?
-        assert result.probed_code == procheiro_client.EXIT_OK
+        assert result.probed_code == procheiro.client.EXIT_OK
         assert result.requests[0].command == procheiro_core.Command.Search { query: "needle word", limit: 10u64 }
         assert result.stdout.contains("id=7")
         assert result.stdout.contains("kind=url")
@@ -342,9 +340,9 @@ test "search json redacts previews, URLs, titles, and fingerprints" {
             regex_error: .None,
         }))
         let result = run_case(["search", "--json", "--limit=5", "needle"], [response], CaseOptions {})?
-        assert result.probed_code == procheiro_client.EXIT_OK
+        assert result.probed_code == procheiro.client.EXIT_OK
         assert result.requests[0].command == procheiro_core.Command.Search { query: "needle", limit: 5u64 }
-        let decoded = std.json.decode<procheiro_client.SearchView>(result.stdout.trim())?
+        let decoded = std.json.decode<procheiro.client.SearchView>(result.stdout.trim())?
         assert decoded.entries.len() == 1u64
         assert decoded.entries[0].id == 7u64
         let app = decoded.entries[0].app_id
@@ -367,7 +365,7 @@ test "search -- passes a leading-dash query without echoing it" {
             regex_error: .None,
         }))
         let result = run_case(["search", "--", "-secret-query"], [response], CaseOptions {})?
-        assert result.probed_code == procheiro_client.EXIT_OK
+        assert result.probed_code == procheiro.client.EXIT_OK
         assert result.requests[0].command == procheiro_core.Command.Search { query: "-secret-query", limit: 50u64 }
         assert !result.stdout.contains("-secret-query")
         assert !result.stderr.contains("-secret-query")
@@ -381,7 +379,7 @@ test "search inline regex error is bounded and exits usage" {
             regex_error: .Some("unterminated group"),
         }))
         let result = run_case(["search", "bad"], [response], CaseOptions {})?
-        assert result.probed_code == procheiro_client.EXIT_USAGE
+        assert result.probed_code == procheiro.client.EXIT_USAGE
         assert result.stdout.contains("no entries")
         assert result.stderr.contains("search error")
         assert_safe(result.stdout)
@@ -396,15 +394,15 @@ test "list human and json use an empty search query" {
             regex_error: .None,
         }))
         let human = run_case(["list"], [response.clone()], CaseOptions {})?
-        assert human.probed_code == procheiro_client.EXIT_OK
+        assert human.probed_code == procheiro.client.EXIT_OK
         assert human.requests[0].command == procheiro_core.Command.Search { query: "", limit: 50u64 }
         assert human.stdout.contains("id=7")
         assert_safe(human.stdout)
 
         let json = run_case(["list", "--limit", "20", "--json"], [response], CaseOptions {})?
-        assert json.probed_code == procheiro_client.EXIT_OK
+        assert json.probed_code == procheiro.client.EXIT_OK
         assert json.requests[0].command == procheiro_core.Command.Search { query: "", limit: 20u64 }
-        let decoded = std.json.decode<procheiro_client.SearchView>(json.stdout.trim())?
+        let decoded = std.json.decode<procheiro.client.SearchView>(json.stdout.trim())?
         assert decoded.entries.len() == 1u64
         assert_safe(json.stdout)
     }
@@ -417,12 +415,12 @@ test "copy human and json" {
             copied: true,
         }))
         let human = run_case(["copy", "7"], [response.clone()], CaseOptions {})?
-        assert human.probed_code == procheiro_client.EXIT_OK
+        assert human.probed_code == procheiro.client.EXIT_OK
         assert human.requests[0].command == procheiro_core.Command.Copy { id: 7u64 }
         assert human.stdout.contains("copied entry 7")
 
         let json = run_case(["copy", "7", "--json"], [response], CaseOptions {})?
-        assert json.probed_code == procheiro_client.EXIT_OK
+        assert json.probed_code == procheiro.client.EXIT_OK
         let decoded = std.json.decode<procheiro_core.CopyResult>(json.stdout.trim())?
         assert decoded.copied
     }
@@ -434,7 +432,7 @@ test "pin and unpin human and json redact entry content" {
             entry: sample_entry(),
         }))
         let human = run_case(["pin", "7"], [pin_response], CaseOptions {})?
-        assert human.probed_code == procheiro_client.EXIT_OK
+        assert human.probed_code == procheiro.client.EXIT_OK
         assert human.requests[0].command == procheiro_core.Command.Pin { id: 7u64, pinned: true }
         assert human.stdout.contains("pinned entry 7")
         assert_safe(human.stdout)
@@ -447,9 +445,9 @@ test "pin and unpin human and json redact entry content" {
             entry: unpinned,
         }))
         let json = run_case(["pin", "--unpin", "7", "--json"], [unpin_response], CaseOptions {})?
-        assert json.probed_code == procheiro_client.EXIT_OK
+        assert json.probed_code == procheiro.client.EXIT_OK
         assert json.requests[0].command == procheiro_core.Command.Pin { id: 7u64, pinned: false }
-        let decoded = std.json.decode<procheiro_client.PinView>(json.stdout.trim())?
+        let decoded = std.json.decode<procheiro.client.PinView>(json.stdout.trim())?
         assert !decoded.entry.pinned
         assert !json.stdout.contains(SECRET_PREVIEW)
         assert_safe(json.stdout)
@@ -463,12 +461,12 @@ test "delete human and json" {
             deleted: true,
         }))
         let human = run_case(["delete", "7"], [response.clone()], CaseOptions {})?
-        assert human.probed_code == procheiro_client.EXIT_OK
+        assert human.probed_code == procheiro.client.EXIT_OK
         assert human.requests[0].command == procheiro_core.Command.Delete { id: 7u64 }
         assert human.stdout.contains("deleted entry 7")
 
         let json = run_case(["--json", "delete", "7"], [response], CaseOptions {})?
-        assert json.probed_code == procheiro_client.EXIT_OK
+        assert json.probed_code == procheiro.client.EXIT_OK
         let decoded = std.json.decode<procheiro_core.DeleteResult>(json.stdout.trim())?
         assert decoded.deleted
     }
@@ -480,12 +478,12 @@ test "pause human and json" {
             paused: true,
         }))
         let human = run_case(["pause"], [response.clone()], CaseOptions {})?
-        assert human.probed_code == procheiro_client.EXIT_OK
+        assert human.probed_code == procheiro.client.EXIT_OK
         assert human.requests[0].command == procheiro_core.Command.Pause
         assert human.stdout.contains("capture paused")
 
         let json = run_case(["pause", "--json"], [response], CaseOptions {})?
-        assert json.probed_code == procheiro_client.EXIT_OK
+        assert json.probed_code == procheiro.client.EXIT_OK
         let decoded = std.json.decode<procheiro_core.PauseResult>(json.stdout.trim())?
         assert decoded.paused
     }
@@ -497,12 +495,12 @@ test "resume human and json" {
             paused: false,
         }))
         let human = run_case(["resume"], [response.clone()], CaseOptions {})?
-        assert human.probed_code == procheiro_client.EXIT_OK
+        assert human.probed_code == procheiro.client.EXIT_OK
         assert human.requests[0].command == procheiro_core.Command.Resume
         assert human.stdout.contains("capture resumed")
 
         let json = run_case(["--json", "resume"], [response], CaseOptions {})?
-        assert json.probed_code == procheiro_client.EXIT_OK
+        assert json.probed_code == procheiro.client.EXIT_OK
         let decoded = std.json.decode<procheiro_core.PauseResult>(json.stdout.trim())?
         assert !decoded.paused
     }
@@ -520,7 +518,7 @@ test "clear human and json report removed and remaining counts" {
             selection_cleared: true,
         }))
         let human = run_case(["clear"], [response.clone()], CaseOptions {})?
-        assert human.probed_code == procheiro_client.EXIT_OK
+        assert human.probed_code == procheiro.client.EXIT_OK
         assert human.requests[0].command == procheiro_core.Command.Clear
         assert human.stdout.contains("entries_removed: 10")
         assert human.stdout.contains("thumbnails_removed: 2")
@@ -528,7 +526,7 @@ test "clear human and json report removed and remaining counts" {
         assert human.stdout.contains("logical, not guaranteed physical erasure")
 
         let json = run_case(["clear", "--json"], [response], CaseOptions {})?
-        assert json.probed_code == procheiro_client.EXIT_OK
+        assert json.probed_code == procheiro.client.EXIT_OK
         let decoded = std.json.decode<procheiro_core.ClearResult>(json.stdout.trim())?
         assert decoded.entries_removed == 10u64
         assert decoded.selection_cleared
@@ -542,7 +540,7 @@ test "doctor human reports all passing checks from client and daemon" {
             doctor_response(2u64, good_doctor_checks()),
         ]
         let result = run_case(["doctor"], responses, CaseOptions {})?
-        assert result.probed_code == procheiro_client.EXIT_OK
+        assert result.probed_code == procheiro.client.EXIT_OK
         assert result.requests.len() == 2u64
         assert result.requests[0].id == 1u64
         assert result.requests[0].command == procheiro_core.Command.Status
@@ -567,7 +565,7 @@ test "doctor json reports all passing checks and preserves daemon check names" {
         ]
         let responses: Vec<procheiro_core.Response> = [status_response(1u64), doctor_response(2u64, checks)]
         let result = run_case(["doctor", "--json"], responses, CaseOptions {})?
-        assert result.probed_code == procheiro_client.EXIT_OK
+        assert result.probed_code == procheiro.client.EXIT_OK
         let report = std.json.decode<procheiro_core.DoctorReport>(result.stdout.trim())?
         assert report.checks.len() == 6u64
         assert check_named(report, "socket")?.passed
@@ -595,7 +593,7 @@ test "doctor accepts canonical aliases and preserves them without duplicate synt
             ]
             let responses: Vec<procheiro_core.Response> = [status_response(1u64), doctor_response(2u64, checks)]
             let result = run_case(["doctor", "--json"], responses, CaseOptions {})?
-            assert result.probed_code == procheiro_client.EXIT_OK
+            assert result.probed_code == procheiro.client.EXIT_OK
             let report = std.json.decode<procheiro_core.DoctorReport>(result.stdout.trim())?
             assert report.checks.len() == 6u64
             assert check_named(report, database_alias)?.passed
@@ -614,7 +612,7 @@ test "doctor human reports failed checks with clear reasons" {
         ]
         let responses: Vec<procheiro_core.Response> = [status_response(1u64), doctor_response(2u64, checks)]
         let result = run_case(["doctor"], responses, CaseOptions { state_mode: 0o755u32 })?
-        assert result.probed_code == procheiro_client.EXIT_DOCTOR_FAILED
+        assert result.probed_code == procheiro.client.EXIT_DOCTOR_FAILED
         assert result.stdout.contains("PASS socket:")
         assert result.stdout.contains("PASS daemon_version:")
         assert result.stdout.contains("FAIL state_dir_permissions:")
@@ -634,7 +632,7 @@ test "doctor json reports failures and missing state directory when offline" {
             Vec.new<procheiro_core.Response>(),
             CaseOptions { serve: false, create_state: false },
         )?
-        assert result.probed_code == procheiro_client.EXIT_DOCTOR_FAILED
+        assert result.probed_code == procheiro.client.EXIT_DOCTOR_FAILED
         let report = std.json.decode<procheiro_core.DoctorReport>(result.stdout.trim())?
         assert report.checks.len() == 6u64
         let socket = check_named(report, "socket")?
@@ -664,7 +662,7 @@ test "doctor requires daemon database and Wayland checks and preserves unrelated
         ]
         let responses: Vec<procheiro_core.Response> = [status_response(1u64), doctor_response(2u64, checks)]
         let result = run_case(["doctor", "--json"], responses, CaseOptions {})?
-        assert result.probed_code == procheiro_client.EXIT_DOCTOR_FAILED
+        assert result.probed_code == procheiro.client.EXIT_DOCTOR_FAILED
         let report = std.json.decode<procheiro_core.DoctorReport>(result.stdout.trim())?
         assert report.checks.len() == 8u64
         assert check_named(report, "queue")?.passed
@@ -688,7 +686,7 @@ test "doctor reports a daemon doctor failure as failed database and Wayland chec
         ))
         let responses: Vec<procheiro_core.Response> = [status_response(1u64), failed]
         let result = run_case(["doctor", "--json"], responses, CaseOptions {})?
-        assert result.probed_code == procheiro_client.EXIT_DOCTOR_FAILED
+        assert result.probed_code == procheiro.client.EXIT_DOCTOR_FAILED
         let report = std.json.decode<procheiro_core.DoctorReport>(result.stdout.trim())?
         let database = check_named(report, "database")?
         assert !database.passed
@@ -707,7 +705,7 @@ test "doctor reports protocol and app version mismatches clearly" {
             doctor_response(2u64, good_doctor_checks()),
         ]
         let protocol_result = run_case(["doctor"], responses, CaseOptions {})?
-        assert protocol_result.probed_code == procheiro_client.EXIT_DOCTOR_FAILED
+        assert protocol_result.probed_code == procheiro.client.EXIT_DOCTOR_FAILED
         assert protocol_result.stdout.contains("FAIL daemon_version:")
         assert protocol_result.stdout.contains("protocol 2")
         assert protocol_result.stdout.contains("expected 1")
@@ -718,7 +716,7 @@ test "doctor reports protocol and app version mismatches clearly" {
             doctor_response(2u64, good_doctor_checks()),
         ]
         let app_result = run_case(["doctor"], responses2, CaseOptions {})?
-        assert app_result.probed_code == procheiro_client.EXIT_DOCTOR_FAILED
+        assert app_result.probed_code == procheiro.client.EXIT_DOCTOR_FAILED
         assert app_result.stdout.contains("FAIL daemon_version:")
         assert app_result.stdout.contains("9.9.9")
         assert app_result.stdout.contains("0.1.0")
@@ -733,7 +731,7 @@ test "doctor fails on missing or unparseable daemon versions" {
             doctor_response(2u64, good_doctor_checks()),
         ]
         let missing_result = run_case(["doctor", "--json"], responses, CaseOptions {})?
-        assert missing_result.probed_code == procheiro_client.EXIT_DOCTOR_FAILED
+        assert missing_result.probed_code == procheiro.client.EXIT_DOCTOR_FAILED
         let report = std.json.decode<procheiro_core.DoctorReport>(missing_result.stdout.trim())?
         let version = check_named(report, "daemon_version")?
         assert !version.passed
@@ -745,7 +743,7 @@ test "doctor fails on missing or unparseable daemon versions" {
             doctor_response(2u64, good_doctor_checks()),
         ]
         let bad_result = run_case(["doctor", "--json"], responses2, CaseOptions {})?
-        assert bad_result.probed_code == procheiro_client.EXIT_DOCTOR_FAILED
+        assert bad_result.probed_code == procheiro.client.EXIT_DOCTOR_FAILED
         let report2 = std.json.decode<procheiro_core.DoctorReport>(bad_result.stdout.trim())?
         let version2 = check_named(report2, "daemon_version")?
         assert !version2.passed
@@ -759,7 +757,7 @@ priv fn assert_usage_human(
     forbidden: str,
 ) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
     let result = run_case(args, Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
-    assert result.probed_code == procheiro_client.EXIT_USAGE
+    assert result.probed_code == procheiro.client.EXIT_USAGE
     assert result.stdout.is_empty()
     assert result.stderr.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES
     assert result.stderr.contains("usage: ${category}")
@@ -773,7 +771,7 @@ priv fn assert_usage_json(
     forbidden: str,
 ) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
     let result = run_case(args, Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
-    assert result.probed_code == procheiro_client.EXIT_USAGE
+    assert result.probed_code == procheiro.client.EXIT_USAGE
     assert result.stdout.is_empty()
     assert result.stderr.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES
     assert result.stderr.contains("\"code\":\"usage\"")
@@ -789,7 +787,7 @@ test "usage errors exit 2 without echoing search queries" {
             Vec.new<procheiro_core.Response>(),
             CaseOptions { serve: false },
         )?
-        assert human.probed_code == procheiro_client.EXIT_USAGE
+        assert human.probed_code == procheiro.client.EXIT_USAGE
         assert human.stdout.is_empty()
         assert human.stderr.contains("usage: invalid option value")
         assert !human.stderr.contains(SECRET_QUERY)
@@ -799,8 +797,8 @@ test "usage errors exit 2 without echoing search queries" {
             Vec.new<procheiro_core.Response>(),
             CaseOptions { serve: false },
         )?
-        assert json.probed_code == procheiro_client.EXIT_USAGE
-        let body = std.json.decode<procheiro_client.ErrorBody>(json.stderr.trim())?
+        assert json.probed_code == procheiro.client.EXIT_USAGE
+        let body = std.json.decode<procheiro.client.ErrorBody>(json.stderr.trim())?
         assert body.code == "usage"
         assert body.message == "usage: missing required argument"
 
@@ -809,8 +807,8 @@ test "usage errors exit 2 without echoing search queries" {
             Vec.new<procheiro_core.Response>(),
             CaseOptions { serve: false },
         )?
-        assert missing_query.probed_code == procheiro_client.EXIT_USAGE
-        let missing_body = std.json.decode<procheiro_client.ErrorBody>(missing_query.stderr.trim())?
+        assert missing_query.probed_code == procheiro.client.EXIT_USAGE
+        let missing_body = std.json.decode<procheiro.client.ErrorBody>(missing_query.stderr.trim())?
         assert missing_body.code == "usage"
         assert missing_body.message == "search requires a query"
     }
@@ -864,9 +862,9 @@ test "invalid limit error never echoes the query or value" {
             Vec.new<procheiro_core.Response>(),
             CaseOptions { serve: false },
         )?
-        assert result.probed_code == procheiro_client.EXIT_USAGE
+        assert result.probed_code == procheiro.client.EXIT_USAGE
         assert !result.stderr.contains(SECRET_QUERY)
-        let body = std.json.decode<procheiro_client.ErrorBody>(result.stderr.trim())?
+        let body = std.json.decode<procheiro.client.ErrorBody>(result.stderr.trim())?
         assert body.code == "usage"
         assert body.message == "invalid limit: expected an integer from 1 to 1000"
     }
@@ -879,7 +877,7 @@ test "missing daemon exits 3 cleanly and never echoes the query" {
             Vec.new<procheiro_core.Response>(),
             CaseOptions { serve: false },
         )?
-        assert human.probed_code == procheiro_client.EXIT_DAEMON_UNAVAILABLE
+        assert human.probed_code == procheiro.client.EXIT_DAEMON_UNAVAILABLE
         assert human.stdout.is_empty()
         assert human.stderr.contains("daemon socket unreachable")
         assert !human.stderr.contains(SECRET_QUERY)
@@ -890,8 +888,8 @@ test "missing daemon exits 3 cleanly and never echoes the query" {
             Vec.new<procheiro_core.Response>(),
             CaseOptions { serve: false },
         )?
-        assert json.probed_code == procheiro_client.EXIT_DAEMON_UNAVAILABLE
-        let body = std.json.decode<procheiro_client.ErrorBody>(json.stderr.trim())?
+        assert json.probed_code == procheiro.client.EXIT_DAEMON_UNAVAILABLE
+        let body = std.json.decode<procheiro.client.ErrorBody>(json.stderr.trim())?
         assert body.code == "daemon_unavailable"
         assert body.message.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES
     }
@@ -904,10 +902,10 @@ test "daemon error responses exit 4 with bounded messages and no query echo" {
             "entry 99 not found",
         ))
         let usage = run_case(["copy", "99", "ignored"], Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
-        assert usage.probed_code == procheiro_client.EXIT_USAGE
+        assert usage.probed_code == procheiro.client.EXIT_USAGE
 
         let human = run_case(["copy", "99"], [response], CaseOptions {})?
-        assert human.probed_code == procheiro_client.EXIT_DAEMON_ERROR
+        assert human.probed_code == procheiro.client.EXIT_DAEMON_ERROR
         assert human.stdout.is_empty()
         assert human.stderr.contains("not_found")
         assert human.stderr.contains("entry 99 not found")
@@ -918,7 +916,7 @@ test "daemon error responses exit 4 with bounded messages and no query echo" {
             "search failed",
         ))
         let search = run_case(["search", SECRET_QUERY], [search_err], CaseOptions {})?
-        assert search.probed_code == procheiro_client.EXIT_DAEMON_ERROR
+        assert search.probed_code == procheiro.client.EXIT_DAEMON_ERROR
         assert !search.stderr.contains(SECRET_QUERY)
 
         let long: str = ""
@@ -930,8 +928,8 @@ test "daemon error responses exit 4 with bounded messages and no query echo" {
             long,
         ))
         let json = run_case(["delete", "3", "--json"], [long_err], CaseOptions {})?
-        assert json.probed_code == procheiro_client.EXIT_DAEMON_ERROR
-        let body = std.json.decode<procheiro_client.ErrorBody>(json.stderr.trim())?
+        assert json.probed_code == procheiro.client.EXIT_DAEMON_ERROR
+        let body = std.json.decode<procheiro.client.ErrorBody>(json.stderr.trim())?
         assert body.code == "not_found"
         assert body.message.len() == procheiro_core.MAX_ERROR_MESSAGE_BYTES
     }
@@ -943,30 +941,30 @@ test "unexpected result shape exits 3 as a protocol failure" {
             paused: true,
         }))
         let result = run_case(["status", "--json"], [response], CaseOptions {})?
-        assert result.probed_code == procheiro_client.EXIT_DAEMON_UNAVAILABLE
-        let body = std.json.decode<procheiro_client.ErrorBody>(result.stderr.trim())?
+        assert result.probed_code == procheiro.client.EXIT_DAEMON_UNAVAILABLE
+        let body = std.json.decode<procheiro.client.ErrorBody>(result.stderr.trim())?
         assert body.code == "protocol"
     }
 }
 
 test "transport error variants map to stable CLI codes and bounded messages" {
-    let (closed_code, closed_message) = procheiro_client.describe_transport_error(procheiro_core.TransportError.Closed)
+    let (closed_code, closed_message) = procheiro.client.describe_transport_error(procheiro_core.TransportError.Closed)
     assert closed_code == "transport"
     assert closed_message == "daemon closed the connection"
 
-    let (io_code, io_message) = procheiro_client.describe_transport_error(procheiro_core.TransportError.Io {
+    let (io_code, io_message) = procheiro.client.describe_transport_error(procheiro_core.TransportError.Io {
         message: "write failed",
     })
     assert io_code == "transport"
     assert io_message.contains("write failed")
 
-    let (frame_code, frame_message) = procheiro_client.describe_transport_error(procheiro_core.TransportError.Frame {
+    let (frame_code, frame_message) = procheiro.client.describe_transport_error(procheiro_core.TransportError.Frame {
         error: procheiro_core.FrameError.MalformedJson,
     })
     assert frame_code == "protocol"
     assert frame_message.contains("malformed JSON frame")
 
-    let (protocol_code, protocol_message) = procheiro_client.describe_transport_error(procheiro_core.TransportError.Protocol {
+    let (protocol_code, protocol_message) = procheiro.client.describe_transport_error(procheiro_core.TransportError.Protocol {
         message: "peer mismatch",
     })
     assert protocol_code == "protocol"
@@ -978,9 +976,9 @@ test "closed daemon connection exits 3 as a transport failure" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         let replies: Vec<Reply> = [Reply.Close]
         let result = run_case_replies(["status", "--json"], replies, CaseOptions {})?
-        assert result.probed_code == procheiro_client.EXIT_DAEMON_UNAVAILABLE
+        assert result.probed_code == procheiro.client.EXIT_DAEMON_UNAVAILABLE
         assert result.requests[0].command == procheiro_core.Command.Status
-        let body = std.json.decode<procheiro_client.ErrorBody>(result.stderr.trim())?
+        let body = std.json.decode<procheiro.client.ErrorBody>(result.stderr.trim())?
         assert body.code == "transport"
         assert body.message.contains("closed the connection")
     }
@@ -990,8 +988,8 @@ test "malformed daemon frame exits 3 as a protocol failure" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         let replies: Vec<Reply> = [Reply.Raw("not json\n")]
         let result = run_case_replies(["status", "--json"], replies, CaseOptions {})?
-        assert result.probed_code == procheiro_client.EXIT_DAEMON_UNAVAILABLE
-        let body = std.json.decode<procheiro_client.ErrorBody>(result.stderr.trim())?
+        assert result.probed_code == procheiro.client.EXIT_DAEMON_UNAVAILABLE
+        let body = std.json.decode<procheiro.client.ErrorBody>(result.stderr.trim())?
         assert body.code == "protocol"
         assert body.message.contains("malformed JSON frame")
     }
@@ -1001,8 +999,8 @@ test "mismatched daemon response id exits 3 as a protocol failure" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         let replies: Vec<Reply> = [Reply.Frame(status_response(99u64))]
         let result = run_case_replies(["status", "--json"], replies, CaseOptions {})?
-        assert result.probed_code == procheiro_client.EXIT_DAEMON_UNAVAILABLE
-        let body = std.json.decode<procheiro_client.ErrorBody>(result.stderr.trim())?
+        assert result.probed_code == procheiro.client.EXIT_DAEMON_UNAVAILABLE
+        let body = std.json.decode<procheiro.client.ErrorBody>(result.stderr.trim())?
         assert body.code == "protocol"
         assert body.message.contains("id does not match")
     }
@@ -1012,27 +1010,34 @@ test "broken stdout pipe is normal while other output errors are internal" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         provide { std.sys.Env.Empty, std.sys.Stdio.BrokenPipe } {
             let broken = run_cli(["doctor"])
-            assert broken == procheiro_client.EXIT_DOCTOR_FAILED
+            assert broken == procheiro.client.EXIT_DOCTOR_FAILED
             let version = run_cli(["--version"])
-            assert version == procheiro_client.EXIT_OK
+            assert version == procheiro.client.EXIT_OK
             let help = run_cli(["--help"])
-            assert help == procheiro_client.EXIT_OK
+            assert help == procheiro.client.EXIT_OK
         }
         provide { std.sys.Env.Empty, std.sys.Stdio.Full } {
             let full = run_cli(["doctor"])
-            assert full == procheiro_client.EXIT_INTERNAL
+            assert full == procheiro.client.EXIT_INTERNAL
             let full_version = run_cli(["--version"])
-            assert full_version == procheiro_client.EXIT_INTERNAL
+            assert full_version == procheiro.client.EXIT_INTERNAL
             let full_help = run_cli(["--help"])
-            assert full_help == procheiro_client.EXIT_INTERNAL
+            assert full_help == procheiro.client.EXIT_INTERNAL
         }
+    }
+}
+
+test "serve dispatch selects foreground server mode without running it" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let action = procheiro.client.dispatch(["serve"])
+        assert action is .Serve
     }
 }
 
 test "help and version exit 0 without touching the daemon" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         let help = run_case(["--help"], Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
-        assert help.probed_code == procheiro_client.EXIT_OK
+        assert help.probed_code == procheiro.client.EXIT_OK
         assert help.stdout.contains("Usage: procheiro")
         assert help.stdout.contains("search")
         assert help.stdout.contains("serve")
@@ -1041,16 +1046,16 @@ test "help and version exit 0 without touching the daemon" {
         assert help.stderr.is_empty()
 
         let sub = run_case(["copy", "--help"], Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
-        assert sub.probed_code == procheiro_client.EXIT_OK
+        assert sub.probed_code == procheiro.client.EXIT_OK
         assert sub.stdout.contains("Usage: procheiro copy <ID>")
 
         let serve_help = run_case(["serve", "--help"], Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
-        assert serve_help.probed_code == procheiro_client.EXIT_OK
+        assert serve_help.probed_code == procheiro.client.EXIT_OK
         assert serve_help.stdout.contains("Usage: procheiro serve")
         assert serve_help.stderr.is_empty()
 
         let version = run_case(["--version"], Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
-        assert version.probed_code == procheiro_client.EXIT_OK
+        assert version.probed_code == procheiro.client.EXIT_OK
         assert version.stdout == "procheiro 0.1.0\n"
     }
 }

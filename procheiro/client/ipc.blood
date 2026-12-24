@@ -1,5 +1,5 @@
 /// Shared one-request IPC call helper and error classification for the client.
-namespace procheiro_client
+namespace procheiro.client
 
 /// Outcome of connecting to the daemon socket and making one request.
 @derive(std.Eq, std.Show)

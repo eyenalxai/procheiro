@@ -1,6 +1,6 @@
 /// Preview image decoding and aspect-fit sizing. Decoding runs on the preview
 /// worker thread; `draw` and key handling never decode or resample images.
-namespace procheiro_picker
+namespace procheiro.picker
 
 /// Decoded, aspect-fitted RGBA8 image ready for `Window.upload_image`.
 pub struct DecodedPreview {

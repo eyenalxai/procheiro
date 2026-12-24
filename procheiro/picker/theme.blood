@@ -2,7 +2,7 @@
 /// `[menu]` tokens through `pkg/toml`, resolves `hyprland.*` placeholders app-side,
 /// validates WCAG contrast, and falls back to a built-in palette when tokens are
 /// missing or unreadable.
-namespace procheiro_picker
+namespace procheiro.picker
 
 /// Straight-alpha sRGB colour used by the picker palette.
 @derive(Copy, Show)

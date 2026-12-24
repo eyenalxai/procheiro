@@ -1,7 +1,7 @@
 /// Daemon runtime: content-policy seam, in-memory search index, command handlers,
 /// capture ingestion, and the Router layer wired to the IPC server. No payloads or
 /// previews are ever logged or copied into error messages.
-namespace procheiro_daemon.runtime
+namespace procheiro.daemon.runtime
 
 /// Daemon package/app version reported by status and doctor.
 priv const DAEMON_VERSION: str = "0.1.0"
@@ -158,7 +158,7 @@ priv fn load_index() -> Vec<procheiro_core.SearchDoc> needs { procheiro_core.Sto
     out
 }
 
-priv fn ingest_capture(mut st: RuntimeState, move offer: procheiro_daemon.backend.CapturedOffer) needs { procheiro_core.Store, Policy } {
+priv fn ingest_capture(mut st: RuntimeState, move offer: procheiro.daemon.backend.CapturedOffer) needs { procheiro_core.Store, Policy } {
     if st.paused {
         return
     }
@@ -307,20 +307,20 @@ priv fn preview_response(request_id: u64, mut st: RuntimeState, id: u64) -> proc
     )
 }
 
-priv fn restore_offers(kind: procheiro_core.EntryKind, mime: str, move payload: Vec<u8>) -> Vec<procheiro_daemon.clipboard.RestoreOffer> {
-    let offers: Vec<procheiro_daemon.clipboard.RestoreOffer> = Vec.new<procheiro_daemon.clipboard.RestoreOffer>()
+priv fn restore_offers(kind: procheiro_core.EntryKind, mime: str, move payload: Vec<u8>) -> Vec<procheiro.daemon.clipboard.RestoreOffer> {
+    let offers: Vec<procheiro.daemon.clipboard.RestoreOffer> = Vec.new<procheiro.daemon.clipboard.RestoreOffer>()
     let base = procheiro_core.mime_base(mime)
     if kind is procheiro_core.EntryKind.Image {
-        offers.push(procheiro_daemon.clipboard.RestoreOffer { mime: mime.clone(), bytes: payload })
+        offers.push(procheiro.daemon.clipboard.RestoreOffer { mime: mime.clone(), bytes: payload })
     } else if base == "text/plain" {
         for alias in procheiro_core.text_mime_aliases() {
-            offers.push(procheiro_daemon.clipboard.RestoreOffer {
+            offers.push(procheiro.daemon.clipboard.RestoreOffer {
                 mime: alias.clone(),
                 bytes: payload.clone(),
             })
         }
     } else {
-        offers.push(procheiro_daemon.clipboard.RestoreOffer { mime: mime.clone(), bytes: payload })
+        offers.push(procheiro.daemon.clipboard.RestoreOffer { mime: mime.clone(), bytes: payload })
     }
     offers
 }
@@ -411,7 +411,7 @@ priv fn delete_response(request_id: u64, mut st: RuntimeState, id: u64) -> proch
     }
 }
 
-priv fn copy_response(request_id: u64, mut st: RuntimeState, id: u64) -> procheiro_core.Response needs { procheiro_core.Store, procheiro_daemon.backend.ClipboardBackend } {
+priv fn copy_response(request_id: u64, mut st: RuntimeState, id: u64) -> procheiro_core.Response needs { procheiro_core.Store, procheiro.daemon.backend.ClipboardBackend } {
     let loaded: Result<procheiro_core.StoredEntry, procheiro_core.StoreError> = try {
         .Ok(procheiro_core.Store.get(id)?)
     } catch {
@@ -422,7 +422,7 @@ priv fn copy_response(request_id: u64, mut st: RuntimeState, id: u64) -> prochei
     }
     let entry = stored.entry
     let offers = restore_offers(entry.kind, entry.mime, move stored.payload)
-    let copied = procheiro_daemon.backend.ClipboardBackend.restore(move offers)
+    let copied = procheiro.daemon.backend.ClipboardBackend.restore(move offers)
     if !copied {
         return procheiro_core.Response.ok(
             request_id,
@@ -447,7 +447,7 @@ priv fn copy_response(request_id: u64, mut st: RuntimeState, id: u64) -> prochei
     }
 }
 
-priv fn clear_response(request_id: u64, mut st: RuntimeState) -> procheiro_core.Response needs { procheiro_core.Store, procheiro_daemon.backend.ClipboardBackend } {
+priv fn clear_response(request_id: u64, mut st: RuntimeState) -> procheiro_core.Response needs { procheiro_core.Store, procheiro.daemon.backend.ClipboardBackend } {
     let cleared: Result<procheiro_core.ClearReport, procheiro_core.StoreError> = try {
         .Ok(procheiro_core.Store.clear()?)
     } catch {
@@ -457,7 +457,7 @@ priv fn clear_response(request_id: u64, mut st: RuntimeState) -> procheiro_core.
         .Ok(value) => value,
         .Err(error) => return store_error_response(request_id, error),
     }
-    let selection_cleared = procheiro_daemon.backend.ClipboardBackend.clear_selection()
+    let selection_cleared = procheiro.daemon.backend.ClipboardBackend.clear_selection()
     st.docs.clear()
     if report.entries_removed > 0u64
         || report.blobs_removed > 0u64
@@ -480,7 +480,7 @@ priv fn clear_response(request_id: u64, mut st: RuntimeState) -> procheiro_core.
     )
 }
 
-priv fn doctor_response(request_id: u64, st: RuntimeState) -> procheiro_core.Response needs { procheiro_core.Store, procheiro_daemon.backend.ClipboardBackend } {
+priv fn doctor_response(request_id: u64, st: RuntimeState) -> procheiro_core.Response needs { procheiro_core.Store, procheiro.daemon.backend.ClipboardBackend } {
     let checks: Vec<procheiro_core.DoctorCheck> = Vec.new<procheiro_core.DoctorCheck>()
     let db_result: Result<u64, procheiro_core.StoreError> = try {
         .Ok(procheiro_core.Store.schema_version()?)
@@ -496,16 +496,16 @@ priv fn doctor_response(request_id: u64, st: RuntimeState) -> procheiro_core.Res
         .Err(error) => checks.push(procheiro_core.DoctorCheck {
             name: "database",
             passed: false,
-            detail: procheiro_core.bound_message("database unavailable: ${procheiro_daemon.runtime.store_error_text(error)}"),
+            detail: procheiro_core.bound_message("database unavailable: ${procheiro.daemon.runtime.store_error_text(error)}"),
         }),
     }
-    let protocol = procheiro_daemon.backend.ClipboardBackend.protocol()
-    let protocol_ok = procheiro_daemon.backend.ProtocolState.available(protocol)
+    let protocol = procheiro.daemon.backend.ClipboardBackend.protocol()
+    let protocol_ok = procheiro.daemon.backend.ProtocolState.available(protocol)
     let wayland_ok = protocol_ok && !st.backend_failed
     let wayland_detail = if st.backend_failed {
         procheiro_core.bound_message("clipboard backend failed")
     } else {
-        procheiro_core.bound_message(procheiro_daemon.backend.ProtocolState.detail(protocol))
+        procheiro_core.bound_message(procheiro.daemon.backend.ProtocolState.detail(protocol))
     }
     checks.push(procheiro_core.DoctorCheck {
         name: "wayland",
@@ -522,7 +522,7 @@ priv fn doctor_response(request_id: u64, st: RuntimeState) -> procheiro_core.Res
 pub layer Control.Daemon(move config: procheiro_core.Config): procheiro_core.Router, Control
     needs {
         procheiro_core.Store,
-        procheiro_daemon.backend.ClipboardBackend,
+        procheiro.daemon.backend.ClipboardBackend,
         Policy,
         std.sys.Clock,
     } {
@@ -584,7 +584,7 @@ pub layer Control.Daemon(move config: procheiro_core.Config): procheiro_core.Rou
             state,
             |mut st: RuntimeState| -> procheiro_core.Response {
                 st.paused = true
-                procheiro_daemon.backend.ClipboardBackend.set_paused(true)
+                procheiro.daemon.backend.ClipboardBackend.set_paused(true)
                 procheiro_core.Response.ok(request_id, procheiro_core.ResultBody.Pause(procheiro_core.PauseResult { paused: true }))
             },
         ))
@@ -595,7 +595,7 @@ pub layer Control.Daemon(move config: procheiro_core.Config): procheiro_core.Rou
             state,
             |mut st: RuntimeState| -> procheiro_core.Response {
                 st.paused = false
-                procheiro_daemon.backend.ClipboardBackend.set_paused(false)
+                procheiro.daemon.backend.ClipboardBackend.set_paused(false)
                 procheiro_core.Response.ok(request_id, procheiro_core.ResultBody.Resume(procheiro_core.PauseResult { paused: false }))
             },
         ))
@@ -619,9 +619,9 @@ pub layer Control.Daemon(move config: procheiro_core.Config): procheiro_core.Rou
         std.sync.Mutex.with<RuntimeState, bool>(
             state,
             |mut st: RuntimeState| -> bool {
-                let healthy = procheiro_daemon.backend.ClipboardBackend.poll(0i32)
+                let healthy = procheiro.daemon.backend.ClipboardBackend.poll(0i32)
                 if healthy {
-                    let captures = procheiro_daemon.backend.ClipboardBackend.take_captures()
+                    let captures = procheiro.daemon.backend.ClipboardBackend.take_captures()
                     for offer in move captures {
                         ingest_capture(mut st, move offer)
                     }
@@ -648,10 +648,10 @@ pub layer Control.Daemon(move config: procheiro_core.Config): procheiro_core.Rou
     }
 
     fn busy() -> bool {
-        procheiro_daemon.backend.ClipboardBackend.busy()
+        procheiro.daemon.backend.ClipboardBackend.busy()
     }
 
     fn shutdown() -> () {
-        procheiro_daemon.backend.ClipboardBackend.shutdown()
+        procheiro.daemon.backend.ClipboardBackend.shutdown()
     }
 }

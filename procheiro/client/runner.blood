@@ -1,5 +1,5 @@
 /// Command execution, IPC error mapping, and output dispatch for the Procheiro client.
-namespace procheiro_client
+namespace procheiro.client
 
 /// Failure while executing a parsed command.
 @derive(std.Eq, std.Show)
@@ -130,35 +130,35 @@ priv fn validate_limit(limit: u64) -> () fails { RunError } {
     }
 }
 
-pub fn execute_command(move command: Subcommand) -> Outcome needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } fails { RunError } {
+pub fn execute_command(move command: Subcommand) -> Option<Outcome> needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } fails { RunError } {
     match command {
-        .Doctor => Outcome.Doctor(safe_doctor_report(run_doctor())),
-        .Status => execute_wire(procheiro_core.Command.Status, Expect.Status)?,
+        .Doctor => .Some(Outcome.Doctor(safe_doctor_report(run_doctor()))),
+        .Status => .Some(execute_wire(procheiro_core.Command.Status, Expect.Status)?),
         .Search { query, limit } => {
             if query.is_empty() {
                 fail RunError.Usage { message: "search requires a query" }
             }
             validate_limit(limit)?
             let text: str = std.text.join(query, " ")
-            execute_wire(procheiro_core.Command.Search { query: text, limit }, Expect.Search)?
+            .Some(execute_wire(procheiro_core.Command.Search { query: text, limit }, Expect.Search)?)
         },
         .List { limit } => {
             validate_limit(limit)?
-            execute_wire(procheiro_core.Command.Search { query: "", limit }, Expect.Search)?
+            .Some(execute_wire(procheiro_core.Command.Search { query: "", limit }, Expect.Search)?)
         },
-        .Copy { id } => execute_wire(procheiro_core.Command.Copy { id }, Expect.Copy)?,
+        .Copy { id } => .Some(execute_wire(procheiro_core.Command.Copy { id }, Expect.Copy)?),
         .Pin { id, unpin } => {
-            execute_wire(procheiro_core.Command.Pin { id, pinned: !unpin }, Expect.Pin)?
+            .Some(execute_wire(procheiro_core.Command.Pin { id, pinned: !unpin }, Expect.Pin)?)
         },
-        .Delete { id } => execute_wire(procheiro_core.Command.Delete { id }, Expect.Delete)?,
-        .Pause => execute_wire(procheiro_core.Command.Pause, Expect.Pause)?,
-        .Resume => execute_wire(procheiro_core.Command.Resume, Expect.Resume)?,
-        .Clear => execute_wire(procheiro_core.Command.Clear, Expect.Clear)?,
-        .Serve => fail RunError.Internal { message: "serve must run as the foreground entry" },
+        .Delete { id } => .Some(execute_wire(procheiro_core.Command.Delete { id }, Expect.Delete)?),
+        .Pause => .Some(execute_wire(procheiro_core.Command.Pause, Expect.Pause)?),
+        .Resume => .Some(execute_wire(procheiro_core.Command.Resume, Expect.Resume)?),
+        .Clear => .Some(execute_wire(procheiro_core.Command.Clear, Expect.Clear)?),
+        .Serve => .None,
     }
 }
 
-pub fn report_usage(move usage: cli.Usage, mode: OutputMode) -> u8 needs { std.sys.Stdio } {
+priv fn report_usage(move usage: cli.Usage, mode: OutputMode) -> u8 needs { std.sys.Stdio } {
     if usage.code == 0 {
         return match write_stdout_or_report(usage.message, mode) {
             .Normal => EXIT_OK,
@@ -166,7 +166,7 @@ pub fn report_usage(move usage: cli.Usage, mode: OutputMode) -> u8 needs { std.s
         }
     }
     let category: str = match usage.kind {
-        .Error { err } => procheiro_client.usage_category(err),
+        .Error { err } => procheiro.client.usage_category(err),
         .Help { .. } => "help",
         .Version => "version",
         .Completion { .. } => "completion",
@@ -257,20 +257,38 @@ priv fn write_stdout_or_report(text: str, mode: OutputMode) -> WriteOutcome need
     }
 }
 
-pub fn run_parsed(move parsed: Cli) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net } {
+/// Result of parsing and dispatching one `procheiro` CLI invocation.
+@derive(Copy, std.Eq)
+pub enum Dispatch {
+    Serve,
+    Exit { code: u8 },
+}
+
+/// Shared client entry point: parse or report usage, select foreground server mode,
+/// or run one CLI command and emit its result.
+pub fn dispatch(args: [str]) -> Dispatch needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    let parsed: Cli = try {
+        parse_args(args)?
+    } catch {
+        usage => return Dispatch.Exit { code: report_usage(usage, requested_output(args)) },
+    }
     let mode: OutputMode = parsed.options.output
-    let outcome: Outcome = try {
+    let maybe_outcome: Option<Outcome> = try {
         execute_command(move parsed.command)?
     } catch {
-        error => return emit_run_error(mode, move error),
+        error => return Dispatch.Exit { code: emit_run_error(mode, move error) },
+    }
+    let outcome: Outcome = match maybe_outcome {
+        .Some(value) => value,
+        .None => return Dispatch.Serve,
     }
     let rendered: Rendered = render(outcome, mode)
     match write_stdout_or_report(rendered.stdout, mode) {
-        .Failed { exit_code } => return exit_code,
+        .Failed { exit_code } => return Dispatch.Exit { code: exit_code },
         .Normal => (),
     }
     if rendered.stderr is .Some(text) {
         std.sys.Stdio.eprintln(text)
     }
-    rendered.code
+    Dispatch.Exit { code: rendered.code }
 }

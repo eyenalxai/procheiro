@@ -1,4 +1,4 @@
-namespace procheiro_picker_tests
+namespace procheiro.picker.tests
 
 priv fn sample_entry(id: u64, kind: procheiro_core.EntryKind, preview: str, pinned: bool) -> procheiro_core.Entry {
     procheiro_core.Entry {
@@ -41,8 +41,8 @@ priv fn sample_entries() -> Vec<procheiro_core.Entry> {
     entries
 }
 
-priv fn boot(move entries: Vec<procheiro_core.Entry>) -> procheiro_picker.PickerState {
-    let s = procheiro_picker.PickerState.new(procheiro_picker.Palette.fallback())
+priv fn boot(move entries: Vec<procheiro_core.Entry>) -> procheiro.picker.PickerState {
+    let s = procheiro.picker.PickerState.new(procheiro.picker.Palette.fallback())
     let results = procheiro_core.SearchResults { entries: move entries, regex_error: .None }
     s.apply_search(move results, .First)
     s.pending_search = .None
@@ -50,34 +50,34 @@ priv fn boot(move entries: Vec<procheiro_core.Entry>) -> procheiro_picker.Picker
 }
 
 test "the search field id is the full root path" {
-    assert procheiro_picker.search_id() == ui.key("root").child("searchbar").child("search")
+    assert procheiro.picker.search_id() == ui.key("root").child("searchbar").child("search")
 }
 
 test "focusing the search field after the first frame enables typing" {
-    let state = procheiro_picker.PickerState.new(procheiro_picker.Palette.fallback())
+    let state = procheiro.picker.PickerState.new(procheiro.picker.Palette.fallback())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<procheiro_picker.Msg>(256u64, procheiro_picker.WINDOW_WIDTH, procheiro_picker.WINDOW_HEIGHT)
+    let w = ui.Scene.open<procheiro.picker.Msg>(256u64, procheiro.picker.WINDOW_WIDTH, procheiro.picker.WINDOW_HEIGHT)
     w.prefer(.Instant)
-    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
-    w.input_with(mut state, ui.Input.Focus { id: procheiro_picker.search_id() }, procheiro_picker.draw_picker, procheiro_picker.on_picker)
-    assert w.focused() == procheiro_picker.search_id()
-    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
-    w.input_with(mut state, plain(.Char { ch: 103u32 }), procheiro_picker.draw_picker, procheiro_picker.on_picker)
-    w.input_with(mut state, plain(.Char { ch: 105u32 }), procheiro_picker.draw_picker, procheiro_picker.on_picker)
-    w.input_with(mut state, plain(.Char { ch: 116u32 }), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro.picker.draw_picker)
+    w.input_with(mut state, ui.Input.Focus { id: procheiro.picker.search_id() }, procheiro.picker.draw_picker, procheiro.picker.on_picker)
+    assert w.focused() == procheiro.picker.search_id()
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro.picker.draw_picker)
+    w.input_with(mut state, plain(.Char { ch: 103u32 }), procheiro.picker.draw_picker, procheiro.picker.on_picker)
+    w.input_with(mut state, plain(.Char { ch: 105u32 }), procheiro.picker.draw_picker, procheiro.picker.on_picker)
+    w.input_with(mut state, plain(.Char { ch: 116u32 }), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.query == "git"
     assert state.query_edits == 3u64
     assert state.pending_search is .Some(.First)
 }
 
 test "a fresh picker fits the 720x480 layout without open or list motion" {
-    let state = procheiro_picker.PickerState.new(procheiro_picker.Palette.fallback())
+    let state = procheiro.picker.PickerState.new(procheiro.picker.Palette.fallback())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<procheiro_picker.Msg>(256u64, procheiro_picker.WINDOW_WIDTH, procheiro_picker.WINDOW_HEIGHT)
+    let w = ui.Scene.open<procheiro.picker.Msg>(256u64, procheiro.picker.WINDOW_WIDTH, procheiro.picker.WINDOW_HEIGHT)
     w.prefer(.Instant)
-    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
-    assert procheiro_picker.WINDOW_WIDTH == 720.0
-    assert procheiro_picker.WINDOW_HEIGHT == 480.0
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro.picker.draw_picker)
+    assert procheiro.picker.WINDOW_WIDTH == 720.0
+    assert procheiro.picker.WINDOW_HEIGHT == 480.0
     assert w.slab.v.decl.styles.len() > 0u64
     for st in w.slab.v.decl.styles {
         assert !st.animate
@@ -94,34 +94,34 @@ test "a fresh picker fits the 720x480 layout without open or list motion" {
 test "navigation keys move selection and update the preview target" {
     let state = boot(sample_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<procheiro_picker.Msg>(256u64, procheiro_picker.WINDOW_WIDTH, procheiro_picker.WINDOW_HEIGHT)
+    let w = ui.Scene.open<procheiro.picker.Msg>(256u64, procheiro.picker.WINDOW_WIDTH, procheiro.picker.WINDOW_HEIGHT)
     w.prefer(.Instant)
-    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro.picker.draw_picker)
     assert state.selected == 0u64
     assert state.selected_id() == .Some(1u64)
-    w.input_with(mut state, plain(.Down), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    w.input_with(mut state, plain(.Down), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.selected == 1u64
     assert state.selected_id() == .Some(2u64)
     assert state.preview.entry_id() == .Some(2u64)
-    w.input_with(mut state, plain(.Up), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    w.input_with(mut state, plain(.Up), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.selected == 0u64
-    w.input_with(mut state, plain(.End), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    w.input_with(mut state, plain(.End), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.selected == 5u64
-    w.input_with(mut state, plain(.Home), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    w.input_with(mut state, plain(.Home), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.selected == 0u64
-    w.input_with(mut state, plain(.PageDown), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    w.input_with(mut state, plain(.PageDown), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.selected == 5u64
-    w.input_with(mut state, plain(.PageUp), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    w.input_with(mut state, plain(.PageUp), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.selected == 0u64
 }
 
 test "filter chips filter locally and inject settled search tokens" {
     let state = boot(sample_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<procheiro_picker.Msg>(256u64, procheiro_picker.WINDOW_WIDTH, procheiro_picker.WINDOW_HEIGHT)
+    let w = ui.Scene.open<procheiro.picker.Msg>(256u64, procheiro.picker.WINDOW_WIDTH, procheiro.picker.WINDOW_HEIGHT)
     w.prefer(.Instant)
-    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
-    ui.dispatch_with(mut w, mut state, procheiro_picker.Msg.Filter(.Image), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro.picker.draw_picker)
+    ui.dispatch_with(mut w, mut state, procheiro.picker.Msg.Filter(.Image), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.filter is .Image
     assert state.visible.len() == 1u64
     assert state.visible[0u64] == 2u64
@@ -130,7 +130,7 @@ test "filter chips filter locally and inject settled search tokens" {
         procheiro_core.Command.Search { query, .. } => assert query == "type:image"
         _ => assert false,
     }
-    ui.dispatch_with(mut w, mut state, procheiro_picker.Msg.Filter(.Pinned), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    ui.dispatch_with(mut w, mut state, procheiro.picker.Msg.Filter(.Pinned), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.visible.len() == 2u64
     assert state.effective_query() == "is:pinned"
     state.query = "note"
@@ -138,56 +138,56 @@ test "filter chips filter locally and inject settled search tokens" {
 }
 
 test "every filter chip token matches the settled search grammar" {
-    assert procheiro_picker.FilterKind.Pinned.token() == "is:pinned"
-    assert procheiro_picker.FilterKind.Text.token() == "type:text"
-    assert procheiro_picker.FilterKind.Url.token() == "type:url"
-    assert procheiro_picker.FilterKind.Image.token() == "type:image"
-    assert procheiro_picker.FilterKind.File.token() == "type:file"
+    assert procheiro.picker.FilterKind.Pinned.token() == "is:pinned"
+    assert procheiro.picker.FilterKind.Text.token() == "type:text"
+    assert procheiro.picker.FilterKind.Url.token() == "type:url"
+    assert procheiro.picker.FilterKind.Image.token() == "type:image"
+    assert procheiro.picker.FilterKind.File.token() == "type:file"
 }
 
 test "control chords cycle regex and case modes and toggle preview visibility" {
     let state = boot(sample_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<procheiro_picker.Msg>(256u64, procheiro_picker.WINDOW_WIDTH, procheiro_picker.WINDOW_HEIGHT)
+    let w = ui.Scene.open<procheiro.picker.Msg>(256u64, procheiro.picker.WINDOW_WIDTH, procheiro.picker.WINDOW_HEIGHT)
     w.prefer(.Instant)
-    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro.picker.draw_picker)
     match state.search_command() {
         procheiro_core.Command.Search { pattern_mode, .. } => assert pattern_mode is .Fuzzy
         _ => assert false,
     }
-    w.input_with(mut state, ctrl(114u32), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    w.input_with(mut state, ctrl(114u32), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.search_mode is .Regex
     match state.search_command() {
         procheiro_core.Command.Search { pattern_mode, .. } => assert pattern_mode is .Regex
         _ => assert false,
     }
-    w.input_with(mut state, ctrl(105u32), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    w.input_with(mut state, ctrl(105u32), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.case_mode is .Sensitive
-    w.input_with(mut state, ctrl(105u32), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    w.input_with(mut state, ctrl(105u32), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.case_mode is .Insensitive
-    w.input_with(mut state, ctrl(105u32), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    w.input_with(mut state, ctrl(105u32), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.case_mode is .Smart
     assert state.preview_visibility is .Shown
-    w.input_with(mut state, ctrl(47u32), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    w.input_with(mut state, ctrl(47u32), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.preview_visibility is .Hidden
-    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
-    w.input_with(mut state, ctrl(47u32), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro.picker.draw_picker)
+    w.input_with(mut state, ctrl(47u32), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.preview_visibility is .Shown
 }
 
 test "pin and delete keys queue actions and update the local entry list" {
     let state = boot(sample_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<procheiro_picker.Msg>(256u64, procheiro_picker.WINDOW_WIDTH, procheiro_picker.WINDOW_HEIGHT)
+    let w = ui.Scene.open<procheiro.picker.Msg>(256u64, procheiro.picker.WINDOW_WIDTH, procheiro.picker.WINDOW_HEIGHT)
     w.prefer(.Instant)
-    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
-    w.input_with(mut state, ctrl(112u32), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro.picker.draw_picker)
+    w.input_with(mut state, ctrl(112u32), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.pending_actions.len() == 1u64
-    assert state.pending_actions[0u64] == procheiro_picker.Action.Pin { id: 1u64, pinned: true }
+    assert state.pending_actions[0u64] == procheiro.picker.Action.Pin { id: 1u64, pinned: true }
     state.pending_actions.clear()
-    w.input_with(mut state, plain(.Delete), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    w.input_with(mut state, plain(.Delete), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.pending_actions.len() == 1u64
-    assert state.pending_actions[0u64] == procheiro_picker.Action.Delete { id: 1u64 }
+    assert state.pending_actions[0u64] == procheiro.picker.Action.Delete { id: 1u64 }
     state.pending_actions.clear()
     state.apply_delete_result(1u64, true)
     assert state.entries.len() == 5u64
@@ -200,23 +200,23 @@ test "pin and delete keys queue actions and update the local entry list" {
 test "escape clears query and modes before closing" {
     let state = boot(sample_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<procheiro_picker.Msg>(256u64, procheiro_picker.WINDOW_WIDTH, procheiro_picker.WINDOW_HEIGHT)
+    let w = ui.Scene.open<procheiro.picker.Msg>(256u64, procheiro.picker.WINDOW_WIDTH, procheiro.picker.WINDOW_HEIGHT)
     w.prefer(.Instant)
-    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
-    w.input_with(mut state, ui.Input.Focus { id: procheiro_picker.search_id() }, procheiro_picker.draw_picker, procheiro_picker.on_picker)
-    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
-    w.input_with(mut state, plain(.Char { ch: 120u32 }), procheiro_picker.draw_picker, procheiro_picker.on_picker)
-    w.input_with(mut state, ctrl(114u32), procheiro_picker.draw_picker, procheiro_picker.on_picker)
-    w.input_with(mut state, ctrl(105u32), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro.picker.draw_picker)
+    w.input_with(mut state, ui.Input.Focus { id: procheiro.picker.search_id() }, procheiro.picker.draw_picker, procheiro.picker.on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro.picker.draw_picker)
+    w.input_with(mut state, plain(.Char { ch: 120u32 }), procheiro.picker.draw_picker, procheiro.picker.on_picker)
+    w.input_with(mut state, ctrl(114u32), procheiro.picker.draw_picker, procheiro.picker.on_picker)
+    w.input_with(mut state, ctrl(105u32), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.query == "x"
     assert state.search_mode is .Regex
-    w.input_with(mut state, plain(.Escape), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    w.input_with(mut state, plain(.Escape), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.query == ""
     assert state.search_mode is .Fuzzy
     assert state.case_mode is .Smart
     assert state.run_state is .Running
     assert state.last_action is .Some("clear")
-    w.input_with(mut state, plain(.Escape), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    w.input_with(mut state, plain(.Escape), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.run_state is .Closing
     assert state.last_action is .Some("close")
 }
@@ -224,13 +224,13 @@ test "escape clears query and modes before closing" {
 test "enter queues a copy for the selected entry and closes only after a copied result" {
     let state = boot(sample_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<procheiro_picker.Msg>(256u64, procheiro_picker.WINDOW_WIDTH, procheiro_picker.WINDOW_HEIGHT)
+    let w = ui.Scene.open<procheiro.picker.Msg>(256u64, procheiro.picker.WINDOW_WIDTH, procheiro.picker.WINDOW_HEIGHT)
     w.prefer(.Instant)
-    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
-    w.input_with(mut state, plain(.Down), procheiro_picker.draw_picker, procheiro_picker.on_picker)
-    w.input_with(mut state, plain(.Enter), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro.picker.draw_picker)
+    w.input_with(mut state, plain(.Down), procheiro.picker.draw_picker, procheiro.picker.on_picker)
+    w.input_with(mut state, plain(.Enter), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.pending_actions.len() == 1u64
-    assert state.pending_actions[0u64] == procheiro_picker.Action.Copy { id: 2u64 }
+    assert state.pending_actions[0u64] == procheiro.picker.Action.Copy { id: 2u64 }
     assert state.run_state is .Running
     assert state.last_action is .Some("copy")
     state.pending_actions.clear()
@@ -240,12 +240,12 @@ test "enter queues a copy for the selected entry and closes only after a copied 
 }
 
 test "enter without a selection records a status instead of copying" {
-    let state = procheiro_picker.PickerState.new(procheiro_picker.Palette.fallback())
+    let state = procheiro.picker.PickerState.new(procheiro.picker.Palette.fallback())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<procheiro_picker.Msg>(128u64, procheiro_picker.WINDOW_WIDTH, procheiro_picker.WINDOW_HEIGHT)
+    let w = ui.Scene.open<procheiro.picker.Msg>(128u64, procheiro.picker.WINDOW_WIDTH, procheiro.picker.WINDOW_HEIGHT)
     w.prefer(.Instant)
-    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
-    w.input_with(mut state, plain(.Enter), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro.picker.draw_picker)
+    w.input_with(mut state, plain(.Enter), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.pending_actions.is_empty()
     assert state.run_state is .Running
     assert state.last_action is .Some("copy_empty")
@@ -259,18 +259,18 @@ test "virtualization realizes only visible rows and End scrolls to the tail" {
     }
     let state = boot(move entries)
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<procheiro_picker.Msg>(1024u64, procheiro_picker.WINDOW_WIDTH, procheiro_picker.WINDOW_HEIGHT)
+    let w = ui.Scene.open<procheiro.picker.Msg>(1024u64, procheiro.picker.WINDOW_WIDTH, procheiro.picker.WINDOW_HEIGHT)
     w.prefer(.Instant)
-    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro.picker.draw_picker)
     let at = state.list.shown()
     assert at.count == 500u64
     assert at.first == 0u64
     assert at.end - at.first <= 10u64
     assert ui.Scene.node_count(w) < 160u64
-    w.input_with(mut state, plain(.End), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    w.input_with(mut state, plain(.End), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.selected == 499u64
     assert state.selected_id() == .Some(500u64)
-    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro.picker.draw_picker)
     let tail = state.list.shown()
     assert tail.first > 480u64
     assert tail.end == 500u64
@@ -303,10 +303,10 @@ test "preview selection requests a fetch and ignores stale responses" {
     assert text == "on branch main"
     let state = boot(sample_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<procheiro_picker.Msg>(256u64, procheiro_picker.WINDOW_WIDTH, procheiro_picker.WINDOW_HEIGHT)
+    let w = ui.Scene.open<procheiro.picker.Msg>(256u64, procheiro.picker.WINDOW_WIDTH, procheiro.picker.WINDOW_HEIGHT)
     w.prefer(.Instant)
-    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
-    w.input_with(mut state, plain(.Down), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro.picker.draw_picker)
+    w.input_with(mut state, plain(.Down), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.preview.entry_id() == .Some(2u64)
     assert state.preview.stage() is .NeedFetch
     assert state.preview.text() is .None
@@ -325,8 +325,8 @@ test "hiding and reshowing an image preview re-decodes it and releases the old u
     })
     assert state.preview.stage() is .ImageNeedDecode
     assert state.mark_decode_started(7u64)
-    let first_image = procheiro_picker.DecodedPreview { width: 8u64, height: 4u64, pixels: Vec.new<u8>() }
-    let accepted = state.accept_decode_outcome(procheiro_picker.DecodeOutcome {
+    let first_image = procheiro.picker.DecodedPreview { width: 8u64, height: 4u64, pixels: Vec.new<u8>() }
+    let accepted = state.accept_decode_outcome(procheiro.picker.DecodeOutcome {
         job_id: 7u64
         entry_id: 1u64
         image: .Some(move first_image)
@@ -336,24 +336,24 @@ test "hiding and reshowing an image preview re-decodes it and releases the old u
     state.complete_image_upload(first_id, 8.0, 4.0)
     assert state.preview.image_id() == .Some(first_id)
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<procheiro_picker.Msg>(256u64, procheiro_picker.WINDOW_WIDTH, procheiro_picker.WINDOW_HEIGHT)
+    let w = ui.Scene.open<procheiro.picker.Msg>(256u64, procheiro.picker.WINDOW_WIDTH, procheiro.picker.WINDOW_HEIGHT)
     w.prefer(.Instant)
-    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
-    w.input_with(mut state, ctrl(47u32), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro.picker.draw_picker)
+    w.input_with(mut state, ctrl(47u32), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.preview_visibility is .Hidden
     assert state.preview.stage() is .ImageNeedDecode
     assert state.preview.image_id() is .None
     let stale = state.take_stale_images()
     assert stale.len() == 1u64
     assert stale[0u64] == first_id
-    w.input_with(mut state, ctrl(47u32), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    w.input_with(mut state, ctrl(47u32), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.preview_visibility is .Shown
     assert state.preview.stage() is .ImageNeedDecode
     assert state.preview_decode_job(8u64) is .Some(_)
     assert state.mark_decode_started(8u64)
     assert state.preview.stage() is .ImageDecoding { job_id: 8u64 }
-    let second_image = procheiro_picker.DecodedPreview { width: 8u64, height: 4u64, pixels: Vec.new<u8>() }
-    let accepted_again = state.accept_decode_outcome(procheiro_picker.DecodeOutcome {
+    let second_image = procheiro.picker.DecodedPreview { width: 8u64, height: 4u64, pixels: Vec.new<u8>() }
+    let accepted_again = state.accept_decode_outcome(procheiro.picker.DecodeOutcome {
         job_id: 8u64
         entry_id: 1u64
         image: .Some(move second_image)
@@ -379,8 +379,8 @@ test "stale decode results are ignored after a selection change" {
     state.selected = 1u64
     state.sync_preview_for_selection()
     assert state.preview.entry_id() == .Some(2u64)
-    let late_image = procheiro_picker.DecodedPreview { width: 1u64, height: 1u64, pixels: Vec.new<u8>() }
-    let accepted = state.accept_decode_outcome(procheiro_picker.DecodeOutcome {
+    let late_image = procheiro.picker.DecodedPreview { width: 1u64, height: 1u64, pixels: Vec.new<u8>() }
+    let accepted = state.accept_decode_outcome(procheiro.picker.DecodeOutcome {
         job_id: 3u64
         entry_id: 1u64
         image: .Some(move late_image)
@@ -390,19 +390,19 @@ test "stale decode results are ignored after a selection change" {
 }
 
 test "missing daemon renders cleanly and escape closes" {
-    let state = procheiro_picker.PickerState.new(procheiro_picker.Palette.fallback())
+    let state = procheiro.picker.PickerState.new(procheiro.picker.Palette.fallback())
     state.mark_daemon_unavailable("Daemon unavailable — start procheiro serve")
     assert state.daemon is .Unavailable { .. }
     assert state.pending_search is .None
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<procheiro_picker.Msg>(256u64, procheiro_picker.WINDOW_WIDTH, procheiro_picker.WINDOW_HEIGHT)
+    let w = ui.Scene.open<procheiro.picker.Msg>(256u64, procheiro.picker.WINDOW_WIDTH, procheiro.picker.WINDOW_HEIGHT)
     w.prefer(.Instant)
-    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro_picker.draw_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro.picker.draw_picker)
     assert ui.Scene.node_count(w) > 0u64
-    w.input_with(mut state, plain(.Enter), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    w.input_with(mut state, plain(.Enter), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.pending_actions.is_empty()
     assert state.run_state is .Running
-    w.input_with(mut state, plain(.Escape), procheiro_picker.draw_picker, procheiro_picker.on_picker)
+    w.input_with(mut state, plain(.Escape), procheiro.picker.draw_picker, procheiro.picker.on_picker)
     assert state.run_state is .Closing
     assert state.last_action is .Some("close")
 }

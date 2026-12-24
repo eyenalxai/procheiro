@@ -1,7 +1,7 @@
 /// Background image decode worker: jobs and fitted outcomes cross `std.sync.Channel`s;
 /// the picker loop only does nonblocking `try_send`/`try_recv`, and uploads on the main
 /// thread after a result arrives.
-namespace procheiro_picker
+namespace procheiro.picker
 
 pub struct DecodeJob {
     pub job_id: u64

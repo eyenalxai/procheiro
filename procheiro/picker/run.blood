@@ -1,7 +1,7 @@
 /// Procheiro picker mode: layer-shell `FloatingPanel` with exclusive keyboard,
 /// no open/close motion, shared-transport search/preview/actions/events, and a
 /// background image decode worker whose results are uploaded on the main thread.
-namespace procheiro_picker
+namespace procheiro.picker
 
 priv const DAEMON_LOST: str = "Daemon connection lost"
 priv const DAEMON_START_HINT: str = "Daemon unavailable — start procheiro serve"
