@@ -1,7 +1,7 @@
 /// Picker state machine and message handling. Pure Blood: `on_picker` updates the
 /// model and records pending search/action requests for the loop to execute over
 /// the shared client transport.
-namespace procheiro.picker
+namespace procheiro
 
 pub const WINDOW_WIDTH: f32 = 720.0
 pub const WINDOW_HEIGHT: f32 = 480.0
@@ -130,7 +130,7 @@ pub enum RunState {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Action {
+pub enum PickerAction {
     Copy { id: u64 }
     Pin { id: u64, pinned: bool }
     Delete { id: u64 }
@@ -226,7 +226,7 @@ pub struct PickerState {
     pub list: ui.VList
     pub preview: PreviewState
     pub pending_search: Option<SelectionPolicy>
-    pub pending_actions: Vec<Action>
+    pub pending_actions: Vec<PickerAction>
     pub run_state: RunState
     pub daemon: DaemonState
     pub status: Option<str>
@@ -255,7 +255,7 @@ pub fn PickerState.new(pal: Palette) -> PickerState {
         list: empty_list()
         preview: PreviewState.idle()
         pending_search: .Some(.First)
-        pending_actions: Vec.new<Action>()
+        pending_actions: Vec.new<PickerAction>()
         run_state: .Running
         daemon: .Connected
         status: .None
@@ -670,7 +670,7 @@ priv fn on_pin(mut s: PickerState) {
     match s.selected_slot() {
         .Some(ix) => {
             let entry = s.entries[ix]
-            s.pending_actions.push(Action.Pin { id: entry.id, pinned: !entry.pinned })
+            s.pending_actions.push(PickerAction.Pin { id: entry.id, pinned: !entry.pinned })
             s.last_action = .Some("pin")
             s.status = .None
         }
@@ -685,7 +685,7 @@ priv fn on_delete(mut s: PickerState) {
     s.key_events += 1u64
     match s.selected_slot() {
         .Some(ix) => {
-            s.pending_actions.push(Action.Delete { id: s.entries[ix].id })
+            s.pending_actions.push(PickerAction.Delete { id: s.entries[ix].id })
             s.last_action = .Some("delete")
             s.status = .None
         }
@@ -700,7 +700,7 @@ priv fn on_confirm(mut s: PickerState) {
     s.key_events += 1u64
     match s.selected_slot() {
         .Some(ix) => {
-            s.pending_actions.push(Action.Copy { id: s.entries[ix].id })
+            s.pending_actions.push(PickerAction.Copy { id: s.entries[ix].id })
             s.last_action = .Some("copy")
             s.status = .None
         }

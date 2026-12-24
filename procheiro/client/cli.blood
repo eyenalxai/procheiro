@@ -1,5 +1,5 @@
 /// Derived command-line schema, version, output modes, and stable exit codes.
-namespace procheiro.client
+namespace procheiro
 
 /// Client and daemon package version.
 pub const CLIENT_VERSION: str = "0.1.0"
@@ -85,7 +85,7 @@ pub struct Cli {
 }
 
 /// Footer shown on root help: exit codes and privacy/erasure contract.
-pub fn after_help() -> str {
+priv fn after_help() -> str {
     let out: str = ""
     out.push("Exit codes:\n")
     out.push("  ${EXIT_OK} success\n")
@@ -102,7 +102,7 @@ pub fn after_help() -> str {
 /// Pre-reads only the two output flags so a refused parse can pick JSON vs human error rendering.
 /// Full option parsing and validation stay in `cli.parse_spec`; this narrow scan neither accepts
 /// nor rejects arguments, and exists because a refused parse has no decoded `OutputMode`.
-pub fn requested_output(args: [str]) -> OutputMode {
+priv fn requested_output(args: [str]) -> OutputMode {
     let mode: OutputMode = .Human
     let end_opts = false
     for token in args {
@@ -123,7 +123,7 @@ pub fn requested_output(args: [str]) -> OutputMode {
 }
 
 /// Stable, token-free category for a refused command line.
-pub fn usage_category(error: cli.ParseError) -> str {
+priv fn usage_category(error: cli.ParseError) -> str {
     match error {
         .UnknownFlag { .. } => "unknown option",
         .UnknownSubcommand { .. } => "unknown command",
@@ -140,7 +140,7 @@ pub fn usage_category(error: cli.ParseError) -> str {
     }
 }
 
-pub fn parse_args(args: [str]) -> Cli fails { cli.Usage } {
+priv fn parse_args(args: [str]) -> Cli fails { cli.Usage } {
     let spec: cli.Spec = cli.with_after_help(
         cli.with_version(cli.describe<Cli>(PROGRAM_NAME), "${PROGRAM_NAME} ${CLIENT_VERSION}"),
         after_help(),

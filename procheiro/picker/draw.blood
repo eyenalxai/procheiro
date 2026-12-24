@@ -1,6 +1,6 @@
 /// Low-level `pkg/ui` picker drawing. Every node is static: no open/close motion,
 /// fades, or list stagger.
-namespace procheiro.picker
+namespace procheiro
 
 priv const FILTER_KINDS: [FilterKind; 6] = [.All, .Pinned, .Text, .Url, .Image, .File]
 

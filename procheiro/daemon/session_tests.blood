@@ -1,21 +1,21 @@
-namespace procheiro.daemon.tests
+namespace procheiro
 
 test "action gate aborts remaining offers and commit for a failed restore source" {
-    let gate = procheiro.daemon.session.ActionGate.new()
-    let offer1 = procheiro.daemon.clipboard.Action.SourceOffer { source: 1u64, mime: "text/plain" }
-    let commit1 = procheiro.daemon.clipboard.Action.CommitSource { source: 1u64 }
-    let destroy1 = procheiro.daemon.clipboard.Action.DestroySource { source: 1u64 }
-    let offer2 = procheiro.daemon.clipboard.Action.SourceOffer { source: 2u64, mime: "text/plain" }
-    let create2 = procheiro.daemon.clipboard.Action.CreateSource { source: 2u64, seat: 0i32, primary: false }
+    let gate = procheiro.ActionGate.new()
+    let offer1 = procheiro.Action.SourceOffer { source: 1u64, mime: "text/plain" }
+    let commit1 = procheiro.Action.CommitSource { source: 1u64 }
+    let destroy1 = procheiro.Action.DestroySource { source: 1u64 }
+    let offer2 = procheiro.Action.SourceOffer { source: 2u64, mime: "text/plain" }
+    let create2 = procheiro.Action.CreateSource { source: 2u64, seat: 0i32, primary: false }
 
-    assert procheiro.daemon.session.ActionGate.allows(gate, offer1)
-    assert procheiro.daemon.session.ActionGate.allows(gate, commit1)
-    procheiro.daemon.session.ActionGate.mark_failed(mut gate, 1u64)
-    assert !procheiro.daemon.session.ActionGate.allows(gate, offer1)
-    assert !procheiro.daemon.session.ActionGate.allows(gate, commit1)
-    assert procheiro.daemon.session.ActionGate.allows(gate, destroy1)
-    assert procheiro.daemon.session.ActionGate.allows(gate, create2)
-    assert procheiro.daemon.session.ActionGate.allows(gate, offer2)
-    procheiro.daemon.session.ActionGate.mark_destroyed(mut gate, 1u64)
-    assert procheiro.daemon.session.ActionGate.allows(gate, offer2)
+    assert procheiro.ActionGate.allows(gate, offer1)
+    assert procheiro.ActionGate.allows(gate, commit1)
+    procheiro.ActionGate.mark_failed(mut gate, 1u64)
+    assert !procheiro.ActionGate.allows(gate, offer1)
+    assert !procheiro.ActionGate.allows(gate, commit1)
+    assert procheiro.ActionGate.allows(gate, destroy1)
+    assert procheiro.ActionGate.allows(gate, create2)
+    assert procheiro.ActionGate.allows(gate, offer2)
+    procheiro.ActionGate.mark_destroyed(mut gate, 1u64)
+    assert procheiro.ActionGate.allows(gate, offer2)
 }

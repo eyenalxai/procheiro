@@ -1,5 +1,5 @@
 /// Redacted output shapes and human/JSON renderers for the Procheiro client.
-namespace procheiro.client
+namespace procheiro
 
 /// Safe entry metadata for output. Deliberately excludes payloads, previews, fingerprints,
 /// thumbnails, URL text, and URL titles.
@@ -37,7 +37,7 @@ pub struct ErrorBody {
 }
 
 @derive(std.Eq, std.Show)
-pub enum Outcome {
+pub enum CliOutcome {
     Status(procheiro_core.StatusInfo),
     Search(SearchView),
     Copy(procheiro_core.CopyResult),
@@ -156,14 +156,14 @@ priv fn format_doctor_human(report: procheiro_core.DoctorReport) -> Rendered {
 }
 
 /// Renders an outcome in JSON or human form.
-pub fn render(move outcome: Outcome, mode: OutputMode) -> Rendered {
+pub fn render(move outcome: CliOutcome, mode: OutputMode) -> Rendered {
     match mode {
         .Json => render_json(outcome),
         .Human => render_human(outcome),
     }
 }
 
-priv fn render_json(move outcome: Outcome) -> Rendered {
+priv fn render_json(move outcome: CliOutcome) -> Rendered {
     let code: u8 = EXIT_OK
     let body: str = match outcome {
         .Status(info) => std.json.encode(info),
@@ -193,7 +193,7 @@ priv fn render_json(move outcome: Outcome) -> Rendered {
     Rendered { stdout: out, stderr: .None, code }
 }
 
-priv fn render_human(move outcome: Outcome) -> Rendered {
+priv fn render_human(move outcome: CliOutcome) -> Rendered {
     match outcome {
         .Status(info) => Rendered { stdout: format_status(info), stderr: .None, code: EXIT_OK },
         .Search(view) => {

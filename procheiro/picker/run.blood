@@ -1,7 +1,7 @@
 /// Procheiro picker mode: layer-shell `FloatingPanel` with exclusive keyboard,
 /// no open/close motion, shared-transport search/preview/actions/events, and a
 /// background image decode worker whose results are uploaded on the main thread.
-namespace procheiro.picker
+namespace procheiro
 
 priv const DAEMON_LOST: str = "Daemon connection lost"
 priv const DAEMON_START_HINT: str = "Daemon unavailable — start procheiro serve"
@@ -111,7 +111,7 @@ priv fn handle_copy_response(mut s: PickerState, move response: procheiro_core.R
 priv fn fail_pending_actions(mut s: PickerState) -> bool {
     if s.pending_actions.is_empty() { return false }
     let actions = move s.pending_actions
-    s.pending_actions = Vec.new<Action>()
+    s.pending_actions = Vec.new<PickerAction>()
     for action in actions {
         match action {
             .Copy { id: _ } => s.apply_copy_result(false),
@@ -166,7 +166,7 @@ priv fn pump_preview_fetch(mut s: PickerState, mut client: Client) -> bool needs
     }
 }
 
-priv fn pump_action(mut s: PickerState, mut client: Client, move action: Action) -> bool needs { std.sys.Net } {
+priv fn pump_action(mut s: PickerState, mut client: Client, move action: PickerAction) -> bool needs { std.sys.Net } {
     match action {
         .Copy { id } => match Client.call(mut client, procheiro_core.Command.Copy { id }) {
             .Ok(response) => handle_copy_response(mut s, move response),
@@ -219,7 +219,7 @@ priv fn pump_client(mut s: PickerState, mut client: Client) -> bool needs { std.
 priv fn drain_pending_actions(mut s: PickerState, mut client: Client) -> bool needs { std.sys.Net } {
     if s.pending_actions.is_empty() { return false }
     let actions = move s.pending_actions
-    s.pending_actions = Vec.new<Action>()
+    s.pending_actions = Vec.new<PickerAction>()
     let changed = false
     for action in actions {
         if pump_action(mut s, mut client, action) { changed = true }

@@ -5,7 +5,7 @@
 /// approximate (clipboard requests are racy), this module never reads or writes
 /// host configuration and never returns or logs window titles, and every failure
 /// falls back to `.None`.
-namespace procheiro.daemon.app_id
+namespace procheiro
 
 /// Maximum bytes read from the Hyprland IPC response.
 priv const MAX_RESPONSE_BYTES: u64 = 16_384u64
@@ -68,7 +68,7 @@ priv fn socket_path() -> Option<str> needs { std.sys.Env } {
     .Some(std.path.join(instance_dir, ".socket.sock"))
 }
 
-priv fn close_poller_quiet(mut poller: std.sys.Poller) -> bool needs { std.sys.Poll } {
+priv fn close_app_id_poller_quiet(mut poller: std.sys.Poller) -> bool needs { std.sys.Poll } {
     try {
         std.sys.Poll.close(mut poller)?
         true
@@ -99,7 +99,7 @@ priv fn read_bounded(fd: std.os.Fd) -> Option<std.bytes.Bytes> needs { std.sys.N
         error => .Err(error),
     }
     if registered is .Err(_) {
-        let _ = close_poller_quiet(mut poller)
+        let _ = close_app_id_poller_quiet(mut poller)
         return .None
     }
     let events: Vec<std.sys.PollEvent> = Vec.new<std.sys.PollEvent>()
@@ -131,7 +131,7 @@ priv fn read_bounded(fd: std.os.Fd) -> Option<std.bytes.Bytes> needs { std.sys.N
             },
         }
     }
-    let _ = close_poller_quiet(mut poller)
+    let _ = close_app_id_poller_quiet(mut poller)
     if data.is_empty() {
         .None
     } else {

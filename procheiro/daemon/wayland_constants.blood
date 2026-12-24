@@ -1,5 +1,5 @@
 /// Generated from shim.h by harness/regen_wayland_bindings.sh; do not edit.
-namespace procheiro.daemon.wayland
+namespace procheiro
 
 pub const PREFER_AUTO: i32 = 0i32
 pub const PREFER_EXT: i32 = 1i32

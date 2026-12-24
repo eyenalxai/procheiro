@@ -1,7 +1,7 @@
 /// Thin FFI boundary for the libwayland-client data-control shim.
 /// Shim event, kind, preference, protocol, and readiness constants are generated
 /// from `shim.h` into `wayland_constants.blood`.
-namespace procheiro.daemon.wayland
+namespace procheiro
 
 /// C shim owning Wayland proxies, listeners, the event queue, and fd helpers.
 pub extern service Shim {

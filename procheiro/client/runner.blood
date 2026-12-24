@@ -1,5 +1,5 @@
 /// Command execution, IPC error mapping, and output dispatch for the Procheiro client.
-namespace procheiro.client
+namespace procheiro
 
 /// Failure while executing a parsed command.
 @derive(std.Eq, std.Show)
@@ -41,7 +41,7 @@ priv fn unexpected_result(message: str) -> RunError {
     RunError.Transport { code: "protocol", message: message.clone() }
 }
 
-priv fn outcome_from_response(move response: procheiro_core.Response, expect: Expect) -> Outcome fails { RunError } {
+priv fn outcome_from_response(move response: procheiro_core.Response, expect: Expect) -> CliOutcome fails { RunError } {
     if response.error is .Some(err) {
         fail RunError.Daemon {
             code: error_code_name(err.code),
@@ -53,56 +53,56 @@ priv fn outcome_from_response(move response: procheiro_core.Response, expect: Ex
             if expect != Expect.Status {
                 fail unexpected_result("daemon returned an unexpected status result")
             }
-            Outcome.Status(info)
+            CliOutcome.Status(info)
         },
         .Some(.Search(results)) => {
             if expect != Expect.Search {
                 fail unexpected_result("daemon returned an unexpected search result")
             }
-            Outcome.Search(SearchView.from_results(results))
+            CliOutcome.Search(SearchView.from_results(results))
         },
         .Some(.Preview(_)) => fail unexpected_result("daemon returned an unexpected preview result"),
         .Some(.Copy(result)) => {
             if expect != Expect.Copy {
                 fail unexpected_result("daemon returned an unexpected copy result")
             }
-            Outcome.Copy(result)
+            CliOutcome.Copy(result)
         },
         .Some(.Pin(result)) => {
             if expect != Expect.Pin {
                 fail unexpected_result("daemon returned an unexpected pin result")
             }
-            Outcome.Pin(PinView.from_result(result))
+            CliOutcome.Pin(PinView.from_result(result))
         },
         .Some(.Delete(result)) => {
             if expect != Expect.Delete {
                 fail unexpected_result("daemon returned an unexpected delete result")
             }
-            Outcome.Delete(result)
+            CliOutcome.Delete(result)
         },
         .Some(.Pause(result)) => {
             if expect != Expect.Pause {
                 fail unexpected_result("daemon returned an unexpected pause result")
             }
-            Outcome.Pause(result)
+            CliOutcome.Pause(result)
         },
         .Some(.Resume(result)) => {
             if expect != Expect.Resume {
                 fail unexpected_result("daemon returned an unexpected resume result")
             }
-            Outcome.Resume(result)
+            CliOutcome.Resume(result)
         },
         .Some(.Clear(result)) => {
             if expect != Expect.Clear {
                 fail unexpected_result("daemon returned an unexpected clear result")
             }
-            Outcome.Clear(result)
+            CliOutcome.Clear(result)
         },
         .Some(.Doctor(report)) => {
             if expect != Expect.Doctor {
                 fail unexpected_result("daemon returned an unexpected doctor result")
             }
-            Outcome.Doctor(safe_doctor_report(report))
+            CliOutcome.Doctor(safe_doctor_report(report))
         },
         .Some(.Subscribe(_)) => fail unexpected_result("daemon returned an unexpected subscribe result"),
         .None => fail unexpected_result("daemon response has no result"),
@@ -112,7 +112,7 @@ priv fn outcome_from_response(move response: procheiro_core.Response, expect: Ex
 priv fn execute_wire(
     command: procheiro_core.Command,
     expect: Expect,
-) -> Outcome needs { std.sys.Env, std.sys.Unix, std.sys.Net } fails { RunError } {
+) -> CliOutcome needs { std.sys.Env, std.sys.Unix, std.sys.Net } fails { RunError } {
     let paths: procheiro_core.Paths = try {
         procheiro_core.Paths.resolve()?
     } catch {
@@ -130,31 +130,37 @@ priv fn validate_limit(limit: u64) -> () fails { RunError } {
     }
 }
 
-pub fn execute_command(move command: Subcommand) -> Option<Outcome> needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } fails { RunError } {
+@derive(std.Eq, std.Show)
+priv enum CommandResult {
+    Serve,
+    Done(CliOutcome),
+}
+
+priv fn execute_command(move command: Subcommand) -> CommandResult needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } fails { RunError } {
     match command {
-        .Doctor => .Some(Outcome.Doctor(safe_doctor_report(run_doctor()))),
-        .Status => .Some(execute_wire(procheiro_core.Command.Status, Expect.Status)?),
+        .Doctor => .Done(CliOutcome.Doctor(safe_doctor_report(run_doctor()))),
+        .Status => .Done(execute_wire(procheiro_core.Command.Status, Expect.Status)?),
         .Search { query, limit } => {
             if query.is_empty() {
                 fail RunError.Usage { message: "search requires a query" }
             }
             validate_limit(limit)?
             let text: str = std.text.join(query, " ")
-            .Some(execute_wire(procheiro_core.Command.Search { query: text, limit }, Expect.Search)?)
+            .Done(execute_wire(procheiro_core.Command.Search { query: text, limit }, Expect.Search)?)
         },
         .List { limit } => {
             validate_limit(limit)?
-            .Some(execute_wire(procheiro_core.Command.Search { query: "", limit }, Expect.Search)?)
+            .Done(execute_wire(procheiro_core.Command.Search { query: "", limit }, Expect.Search)?)
         },
-        .Copy { id } => .Some(execute_wire(procheiro_core.Command.Copy { id }, Expect.Copy)?),
+        .Copy { id } => .Done(execute_wire(procheiro_core.Command.Copy { id }, Expect.Copy)?),
         .Pin { id, unpin } => {
-            .Some(execute_wire(procheiro_core.Command.Pin { id, pinned: !unpin }, Expect.Pin)?)
+            .Done(execute_wire(procheiro_core.Command.Pin { id, pinned: !unpin }, Expect.Pin)?)
         },
-        .Delete { id } => .Some(execute_wire(procheiro_core.Command.Delete { id }, Expect.Delete)?),
-        .Pause => .Some(execute_wire(procheiro_core.Command.Pause, Expect.Pause)?),
-        .Resume => .Some(execute_wire(procheiro_core.Command.Resume, Expect.Resume)?),
-        .Clear => .Some(execute_wire(procheiro_core.Command.Clear, Expect.Clear)?),
-        .Serve => .None,
+        .Delete { id } => .Done(execute_wire(procheiro_core.Command.Delete { id }, Expect.Delete)?),
+        .Pause => .Done(execute_wire(procheiro_core.Command.Pause, Expect.Pause)?),
+        .Resume => .Done(execute_wire(procheiro_core.Command.Resume, Expect.Resume)?),
+        .Clear => .Done(execute_wire(procheiro_core.Command.Clear, Expect.Clear)?),
+        .Serve => .Serve,
     }
 }
 
@@ -166,7 +172,7 @@ priv fn report_usage(move usage: cli.Usage, mode: OutputMode) -> u8 needs { std.
         }
     }
     let category: str = match usage.kind {
-        .Error { err } => procheiro.client.usage_category(err),
+        .Error { err } => usage_category(err),
         .Help { .. } => "help",
         .Version => "version",
         .Completion { .. } => "completion",
@@ -273,14 +279,14 @@ pub fn dispatch(args: [str]) -> Dispatch needs { std.sys.Env, std.sys.Stdio, std
         usage => return Dispatch.Exit { code: report_usage(usage, requested_output(args)) },
     }
     let mode: OutputMode = parsed.options.output
-    let maybe_outcome: Option<Outcome> = try {
+    let result: CommandResult = try {
         execute_command(move parsed.command)?
     } catch {
         error => return Dispatch.Exit { code: emit_run_error(mode, move error) },
     }
-    let outcome: Outcome = match maybe_outcome {
-        .Some(value) => value,
-        .None => return Dispatch.Serve,
+    let outcome: CliOutcome = match result {
+        .Done(value) => value,
+        .Serve => return Dispatch.Serve,
     }
     let rendered: Rendered = render(outcome, mode)
     match write_stdout_or_report(rendered.stdout, mode) {

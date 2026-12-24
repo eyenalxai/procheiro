@@ -1,5 +1,5 @@
 /// Client-side doctor checks, merged with checks reported by the daemon Doctor command.
-namespace procheiro.client
+namespace procheiro
 
 @derive(Copy, std.Eq)
 priv struct AppVersion {

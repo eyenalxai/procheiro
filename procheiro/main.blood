@@ -21,22 +21,22 @@ pub fn main() -> u8 needs {
 } {
     if harness_mode() {
         provide {
-            procheiro.daemon.wayland.Shim,
+            procheiro.Shim,
             std.sys.SystemStdio,
             std.sys.SystemEnv,
             std.sys.SystemFs,
         } {
-            procheiro.daemon.harness.run_harness()
+            procheiro.run_harness()
         }
     } else {
         let args = std.os.args()
         if args.is_empty() {
             provide { std.tasks.PoolTasks, ui.WindowHost, ui.WaylandHost } {
-                procheiro.picker.run_picker()
+                procheiro.run_picker()
             }
         } else {
             std.sys.Process.ignore_sigpipe()
-            match procheiro.client.dispatch(args.view_of()) {
+            match procheiro.dispatch(args.view_of()) {
                 .Serve => provide {
                     std.sys.SystemFs,
                     std.sys.SystemEnv,
@@ -48,9 +48,9 @@ pub fn main() -> u8 needs {
                     std.sys.Signals.Live,
                     std.mem.Arena,
                     procheiro_core.FilePermissions.Live,
-                    procheiro.daemon.wayland.Shim,
+                    procheiro.Shim,
                 } {
-                    procheiro.daemon.serve_entry()
+                    procheiro.serve_entry()
                 },
                 .Exit { code } => code,
             }

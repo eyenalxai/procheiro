@@ -1,6 +1,6 @@
-namespace procheiro.picker.preview_tests
+namespace procheiro
 
-priv fn solid_png_b64(width: u32, height: u32, red: u8, green: u8, blue: u8) -> str fails { image.Error } {
+priv fn solid_png_b64_rgb(width: u32, height: u32, red: u8, green: u8, blue: u8) -> str fails { image.Error } {
     let pixels: Vec<u8> = Vec.with_capacity(width.to_u64() * height.to_u64() * 4u64)
     for _ in 0..(width.to_u64() * height.to_u64()) {
         pixels.push(red)
@@ -13,26 +13,26 @@ priv fn solid_png_b64(width: u32, height: u32, red: u8, green: u8, blue: u8) -> 
 }
 
 test "aspect-fit contains wide and tall images inside the preview box" {
-    let wide = procheiro.picker.fit_dimensions(1000u32, 500u32, 340u32, 200u32)
+    let wide = procheiro.fit_dimensions(1000u32, 500u32, 340u32, 200u32)
     assert wide.width == 340u32
     assert wide.height == 170u32
-    let tall = procheiro.picker.fit_dimensions(100u32, 400u32, 340u32, 200u32)
+    let tall = procheiro.fit_dimensions(100u32, 400u32, 340u32, 200u32)
     assert tall.width == 50u32
     assert tall.height == 200u32
-    let square = procheiro.picker.fit_dimensions(64u32, 64u32, 340u32, 200u32)
+    let square = procheiro.fit_dimensions(64u32, 64u32, 340u32, 200u32)
     assert square.width == 200u32
     assert square.height == 200u32
-    let exact = procheiro.picker.fit_dimensions(340u32, 200u32, 340u32, 200u32)
+    let exact = procheiro.fit_dimensions(340u32, 200u32, 340u32, 200u32)
     assert exact.width == 340u32
     assert exact.height == 200u32
-    let zero = procheiro.picker.fit_dimensions(0u32, 10u32, 340u32, 200u32)
+    let zero = procheiro.fit_dimensions(0u32, 10u32, 340u32, 200u32)
     assert zero.width == 0u32
     assert zero.height == 0u32
 }
 
 test "base64 PNG thumbnails decode and resample to aspect-fit pixels" {
-    let b64 = solid_png_b64(4u32, 2u32, 10u8, 20u8, 30u8)?
-    let decoded = procheiro.picker.decode_image_preview(b64, 8u32, 8u32)
+    let b64 = solid_png_b64_rgb(4u32, 2u32, 10u8, 20u8, 30u8)?
+    let decoded = procheiro.decode_image_preview(b64, 8u32, 8u32)
     let .Some(img) = decoded else { assert false; return }
     assert img.width == 8u64
     assert img.height == 4u64
@@ -47,8 +47,8 @@ test "base64 PNG thumbnails decode and resample to aspect-fit pixels" {
 }
 
 test "an exact-size preview keeps source pixels without resampling" {
-    let b64 = solid_png_b64(4u32, 2u32, 10u8, 20u8, 30u8)?
-    let exact = procheiro.picker.decode_image_preview(b64, 4u32, 2u32)
+    let b64 = solid_png_b64_rgb(4u32, 2u32, 10u8, 20u8, 30u8)?
+    let exact = procheiro.decode_image_preview(b64, 4u32, 2u32)
     let .Some(img) = exact else { assert false; return }
     assert img.width == 4u64
     assert img.height == 2u64
@@ -59,25 +59,25 @@ test "an exact-size preview keeps source pixels without resampling" {
 }
 
 test "malformed preview payloads decode to absence" {
-    assert procheiro.picker.decode_image_preview("", 8u32, 8u32) is .None
-    assert procheiro.picker.decode_image_preview("not-base64!!!", 8u32, 8u32) is .None
+    assert procheiro.decode_image_preview("", 8u32, 8u32) is .None
+    assert procheiro.decode_image_preview("not-base64!!!", 8u32, 8u32) is .None
     let raw: Vec<u8> = std.bytes.of_str("not an image")
     let garbage = std.enc.base64_str(raw.view_of(), .Standard)
-    assert procheiro.picker.decode_image_preview(garbage, 8u32, 8u32) is .None
+    assert procheiro.decode_image_preview(garbage, 8u32, 8u32) is .None
 }
 
 test "preview text clipping respects UTF-8 boundaries" {
-    let clipped = procheiro.picker.clip_preview_text("hello world", 5u64)
+    let clipped = procheiro.clip_preview_text("hello world", 5u64)
     assert clipped == "hello…"
-    let short = procheiro.picker.clip_preview_text("hi", 5u64)
+    let short = procheiro.clip_preview_text("hi", 5u64)
     assert short == "hi"
-    let utf = procheiro.picker.clip_preview_text("ééé", 3u64)
+    let utf = procheiro.clip_preview_text("ééé", 3u64)
     assert utf == "é…"
 }
 
 test "list row shortening flattens whitespace and appends an ellipsis" {
-    let line = procheiro.picker.shorten_line("alpha\nbeta\tgamma", 40u64)
+    let line = procheiro.shorten_line("alpha\nbeta\tgamma", 40u64)
     assert line == "alpha beta gamma"
-    let long = procheiro.picker.shorten_line("abcdefghij", 5u64)
+    let long = procheiro.shorten_line("abcdefghij", 5u64)
     assert long == "abcde…"
 }

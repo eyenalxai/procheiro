@@ -1,7 +1,7 @@
 /// Procheiro server mode: binds the owner-only IPC socket, wires the Wayland
 /// data-control backend, content policy, history store, search index, and IPC
 /// router, then serves requests and change events until stopped.
-namespace procheiro.daemon
+namespace procheiro
 
 const TOKEN_LISTENER: u64 = 18_446_744_073_709_551_615u64
 const TOKEN_SIGNAL: u64 = 18_446_744_073_709_551_614u64
@@ -26,7 +26,7 @@ priv fn server_problem(error: procheiro_core.ServerError) -> str {
     }
 }
 
-priv fn connect_problem(error: procheiro.daemon.session.ConnectError) -> str {
+priv fn connect_problem(error: procheiro.ConnectError) -> str {
     match error {
         .Failed { message } => "Wayland connection failed: ${procheiro_core.bound_message(message)}",
     }
@@ -89,8 +89,8 @@ priv fn drain_stop_signal(watcher: std.sys.SignalWatcher) -> bool needs { std.sy
     stop
 }
 
-priv fn broadcast_pending(mut subscribers: procheiro_core.Subscribers) needs { procheiro.daemon.runtime.Control, std.sys.Net } {
-    match procheiro.daemon.runtime.Control.take_changed() {
+priv fn broadcast_pending(mut subscribers: procheiro_core.Subscribers) needs { procheiro.Control, std.sys.Net } {
+    match procheiro.Control.take_changed() {
         .Some(revision) => {
             let event = procheiro_core.Event.new(procheiro_core.EventBody.Changed { revision })
             let _ = subscribers.broadcast(event)
@@ -190,7 +190,7 @@ priv fn run_with_services(paths: procheiro_core.Paths) -> u8 needs {
     std.sys.Signals,
     procheiro_core.FilePermissions,
     procheiro_core.Router,
-    procheiro.daemon.runtime.Control,
+    procheiro.Control,
 } {
     let bound: Result<procheiro_core.Server, procheiro_core.ServerError> = try {
         .Ok(procheiro_core.Server.bind(paths)?)
@@ -201,13 +201,13 @@ priv fn run_with_services(paths: procheiro_core.Paths) -> u8 needs {
         .Ok(value) => value,
         .Err(error) => {
             stderr_line("daemon: ${server_problem(error)}")
-            procheiro.daemon.runtime.Control.shutdown()
+            procheiro.Control.shutdown()
             return 1u8
         },
     }
     defer remove_lock_quiet(paths.lock_path)
     defer procheiro_core.Server.shutdown(move server)
-    defer procheiro.daemon.runtime.Control.shutdown()
+    defer procheiro.Control.shutdown()
 
     let opened: Result<std.sys.Poller, std.sys.IoError> = try {
         .Ok(std.sys.Poll.open()?)
@@ -277,9 +277,9 @@ priv fn run_with_services(paths: procheiro_core.Paths) -> u8 needs {
     let running = true
     let exit_code: u8 = 0u8
     while running {
-        let _ = procheiro.daemon.runtime.Control.tick()
+        let _ = procheiro.Control.tick()
         broadcast_pending(mut subscribers)
-        let wait_ns: u64 = if procheiro.daemon.runtime.Control.busy() { BUSY_WAIT_NS } else { IDLE_WAIT_NS }
+        let wait_ns: u64 = if procheiro.Control.busy() { BUSY_WAIT_NS } else { IDLE_WAIT_NS }
         events.clear()
         let waited: Result<u64, std.sys.IoError> = try {
             .Ok(std.sys.Poll.wait(mut poller, mut events, .Some(wait_ns))?)
@@ -317,14 +317,14 @@ priv fn run_with_services(paths: procheiro_core.Paths) -> u8 needs {
 
 priv struct Prepared {
     paths: procheiro_core.Paths,
-    live: procheiro.daemon.session.Session,
+    live: procheiro.Session,
 }
 
 priv fn prepare_daemon() -> Option<Prepared> needs {
     std.sys.Env,
     std.sys.Stdio,
     std.sys.Fs,
-    procheiro.daemon.wayland.Shim,
+    procheiro.Shim,
 } {
     let resolved: Result<procheiro_core.Paths, procheiro_core.PathError> = try {
         .Ok(procheiro_core.Paths.resolve()?)
@@ -352,13 +352,13 @@ priv fn prepare_daemon() -> Option<Prepared> needs {
     match prepared {
         .Ok(()) => (),
         .Err(store_error) => {
-            stderr_line("daemon: ${procheiro.daemon.runtime.store_error_text(store_error)}")
+            stderr_line("daemon: ${procheiro.store_error_text(store_error)}")
             return .None
         },
     }
-    let config = procheiro.daemon.backend.capture_config(procheiro_core.Config.defaults())
-    let connected: Result<procheiro.daemon.session.Session, procheiro.daemon.session.ConnectError> = try {
-        .Ok(procheiro.daemon.session.Session.connect(procheiro.daemon.wayland.PREFER_AUTO, move config)?)
+    let config = procheiro.capture_config(procheiro_core.Config.defaults())
+    let connected: Result<procheiro.Session, procheiro.ConnectError> = try {
+        .Ok(procheiro.Session.connect(procheiro.PREFER_AUTO, move config)?)
     } catch {
         error => .Err(error),
     }
@@ -382,7 +382,7 @@ pub fn serve_entry() -> u8 needs {
     std.sys.Clock,
     std.mem.Arena,
     procheiro_core.FilePermissions,
-    procheiro.daemon.wayland.Shim,
+    procheiro.Shim,
 } {
     let prepared = prepare_daemon()
     match prepared {
@@ -394,10 +394,10 @@ pub fn serve_entry() -> u8 needs {
                 .Ok(provide {
                     sql.sqlite.Open(paths.db_path, .{}),
                     procheiro_core.SqliteStore(paths, procheiro_core.Config.defaults()),
-                    procheiro.daemon.backend.ClipboardBackend.Wayland(move live),
-                    procheiro.daemon.app_id.SourceAppId.Hyprland,
-                    procheiro.daemon.runtime.Policy.Core,
-                    procheiro.daemon.runtime.Control.Daemon(procheiro_core.Config.defaults()),
+                    procheiro.ClipboardBackend.Wayland(move live),
+                    procheiro.SourceAppId.Hyprland,
+                    procheiro.Policy.Core,
+                    procheiro.Control.Daemon(procheiro_core.Config.defaults()),
                 } {
                     run_with_services(paths)
                 })

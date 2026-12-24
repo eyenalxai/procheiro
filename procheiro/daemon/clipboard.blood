@@ -1,7 +1,7 @@
 /// Pure clipboard state machine: offers, bounded capture jobs, async restore sends,
 /// self-echo suppression, source cancellation, and device removal. Backend I/O lives
 /// in the session adapter; this module consumes events and emits actions and outcomes.
-namespace procheiro.daemon.clipboard
+namespace procheiro
 
 /// Bounds applied to untrusted MIME lists and strings. `MAX_MIME_BYTES` is the
 /// maximum MIME payload length and must match `MAX_MIME_BYTES` in `shim.c`.
