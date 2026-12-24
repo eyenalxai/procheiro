@@ -14,7 +14,7 @@ at runtime.
 
 | Binary | Blood entry | Roles |
 | --- | --- | --- |
-| `procheiro` | `procheiro.main` | Single binary with three modes. With no arguments it opens the layer-shell picker (720×480) with search, filters, virtualized results, offline preview, pin/delete, and copy-on-Enter. `procheiro serve` runs the foreground server, which owns one Wayland data-control connection, captures and restores clipboard selections, stores history in `$XDG_STATE_HOME/procheiro`, enforces content/privacy policy and bounds, and serves the Unix-socket API. Other `procheiro <subcommand>` invocations run the CLI for status, search, list, copy, pin, delete, pause/resume, clear, and diagnostics (`doctor`). |
+| `procheiro` | `procheiro.main` | Single binary with three modes. With no arguments it opens the layer-shell picker (720×480) with search, filters, virtualized results, offline preview, pin/delete, and copy-on-Enter. `procheiro serve` runs the foreground server, which owns one Wayland data-control connection, captures and restores clipboard selections, stores history in `$XDG_STATE_HOME/procheiro`, enforces content/privacy policy and bounds, and serves the Unix-socket API. Other `procheiro <subcommand>` invocations run the CLI for status, search, list, copy, pin, delete, pause/resume, clear, and diagnostics (`doctor`). Every client invocation, including `doctor` and the picker, reuses a running server or auto-starts `procheiro serve` detached in the background. |
 
 Paths:
 
@@ -23,8 +23,9 @@ Paths:
   content-addressed `blobs/`, and `thumbs/`.
 - Runtime: `$XDG_RUNTIME_DIR/procheiro` (`0700`), with `procheiro.sock`
   (`0600`) and `procheiro.lock`. The server removes a stale socket and refuses
-  to start a second instance. The systemd unit creates the runtime directory
-  and removes it on stop.
+  to start a second instance; concurrent first-use clients converge on one
+  server through this lock. The optional systemd unit creates the runtime
+  directory and removes it on stop.
 - No config file is read or written in v1; `procheiro` uses built-in defaults.
 
 ## Prerequisites
@@ -175,9 +176,13 @@ install -Dm755 bin/procheiro ~/.local/bin/procheiro
 Make sure `~/.local/bin` is on your `PATH` for `procheiro` (or invoke it by full
 path).
 
-## Systemd user unit
+## Systemd user unit (optional)
 
-The unit lives at `packaging/systemd/procheiro.service`:
+The systemd user unit is optional: any client command or picker launch
+auto-starts the background server on first use. Enabling the unit starts
+`procheiro serve` at graphical login so clipboard capture begins before the
+first client invocation. The unit lives at
+`packaging/systemd/procheiro.service`:
 
 ```ini
 [Unit]
@@ -289,11 +294,13 @@ Launch `procheiro` with no arguments from your own Hyprland keybinding or
 terminal; it connects to the server socket in
 `$XDG_RUNTIME_DIR/procheiro/procheiro.sock` and opens a 720×480 overlay layer
 surface (namespace `procheiro`, exclusive keyboard focus, no open/close or list
-animation). Start the server first with `procheiro serve` (or the optional
-systemd unit). If the server is not running, the picker opens with its
-unavailable status and points at `procheiro serve`. Procheiro does not install
-or modify keybindings for you. For example, in your own Hyprland Lua
-configuration (this file is not touched by Procheiro):
+animation). If no server is reachable, the picker starts the same `procheiro`
+executable detached in `serve` mode, waits with bounded readiness polling for
+the Unix socket to answer a Status request, and then connects; it never prints
+the CLI startup notice. If startup fails, the picker still opens with its
+unavailable status and bounded failure reason rather than hanging. Procheiro
+does not install or modify keybindings for you. For example, in your own
+Hyprland Lua configuration (this file is not touched by Procheiro):
 
 ```lua
 hl.bind("SUPER + CTRL + V", hl.dsp.exec_cmd("procheiro"))
@@ -354,8 +361,22 @@ procheiro serve
 ```
 
 - With no arguments, `procheiro` opens the picker instead of parsing a command.
-- `procheiro serve` runs the clipboard server in the foreground and appears in
-  root help (`procheiro --help`).
+- `procheiro serve` runs the clipboard server in the foreground, appears in
+  root help (`procheiro --help`), and never spawns another server.
+- Every client invocation, including `doctor`, auto-starts the server when the
+  socket is missing or unreachable: it reuses a running server, or spawns the
+  same `procheiro` executable detached with `serve`, then waits with bounded
+  readiness polling over the Unix socket using a Status request. Concurrent
+  first-use starts converge through the existing lock.
+- In human CLI mode, spawning a background server prints exactly one
+  `Starting background server...` line to stderr. `--json` mode prints no
+  human notice. The picker keeps its startup notice in the UI status instead of
+  stderr.
+- If startup fails (early exit, missing Wayland access, runtime/state path
+  problems, or timeout), the CLI reports a bounded reason and exits with `3`
+  (daemon unavailable) without hanging. Protocol or daemon-rejected errors never
+  trigger an auto-start. The picker still opens with an unavailable status and
+  the bounded reason.
 - `copy` restores the selected entry through a fresh Wayland data source;
   history stays intact after the source app exits and only changes ownership on
   explicit restore, clear, or another application copying.
@@ -364,17 +385,14 @@ procheiro serve
   erasure.
 - `doctor` checks the socket connection, server version/protocol, state
   directory permissions (`0700`), database schema, Wayland data-control
-  availability, and build info. Each line is `PASS <name>: <detail>` or
-  `FAIL <name>: <detail>`; it ends with `doctor: all checks passed` or a
-  failure count.
+  availability, and build info, auto-starting the server first on fresh state.
+  Each line is `PASS <name>: <detail>` or `FAIL <name>: <detail>`; it ends with
+  `doctor: all checks passed` or a failure count.
 - Exit codes: `0` success, `1` internal error, `2` usage/query error, `3`
   server unavailable or communication failure, `4` server request rejected,
   `5` doctor reported failed checks.
 - Output never includes clipboard payloads, previews, credentials, or window
   titles. `--json` errors are written to stderr as `{"code":"...","message":"..."}`.
-- Start the server explicitly with `procheiro serve` (or the systemd unit)
-  before client commands or the picker; a missing server keeps the unavailable
-  behavior and exit code `3`.
 
 ## Privacy and storage defaults
 
@@ -453,11 +471,14 @@ The acceptance script:
    `BLOOD_SRC` packages, Hyprland tools, or `WAYLAND_DISPLAY` prerequisites
    are missing. A prebuilt single binary can be supplied with `PROCHEIRO_BIN`;
    when set, `BLOOD_SRC`/`BLOOD_CC` are not needed.
-2. Starts the server explicitly with `procheiro serve` against owner-only
-   temporary runtime/state/config/home directories and checks runtime dir
-   `0700`, state dir `0700`, socket `0600`, and database `0600`, and asserts
-   the server holds no INET (TCP/UDP/raw) sockets.
-3. Runs `procheiro doctor` and requires the socket, server version, state
+2. Starts from fresh owner-only temporary runtime/state/config/home directories
+   with no pre-started server and runs `procheiro doctor` first use; verifies it
+   auto-starts the server, prints exactly one `Starting background server...`
+   line on stderr, and reports all checks passing. Then checks runtime dir
+   `0700`, state dir `0700`, socket `0600`, and database `0600`, asserts the
+   auto-started server holds no INET (TCP/UDP/raw) sockets, and verifies JSON
+   reuse stays silent.
+3. Requires the doctor report to include the socket, server version, state
    permissions, database, Wayland checks, and `doctor: all checks passed`.
 4. Copies a unique target text entry and a decoy entry through the real
    clipboard, verifies both are captured and searchable through the CLI.
@@ -468,8 +489,9 @@ The acceptance script:
    focused search and `action=copied`, the layer and process exit cleanly, and
    the clipboard contains the target rather than the decoy.
 6. Verifies history is intact after copy, runs `clear` and confirms entries,
-   bytes, and server-owned live selection are gone, stops the server gracefully
-   with socket/lock removed, and asserts host configuration is unchanged.
+   bytes, and server-owned live selection are gone, stops the auto-started
+   server gracefully with socket/lock removed, and asserts host configuration is
+   unchanged.
 
 On success it prints one line starting with `acceptance ok:`.
 
@@ -484,15 +506,22 @@ On success it prints one line starting with `acceptance ok:`.
 - `live_daemon_smoke.sh` sources `live_smoke_common.sh`; requires `hyprctl`,
   `wl-copy`, `wl-paste`, `python3`, `WAYLAND_DISPLAY`, and `XDG_RUNTIME_DIR`;
   builds `procheiro` unless `PROCHEIRO_BIN` is supplied (build needs `blood`,
-  `BLOOD_SRC`, and `BLOOD_CC`). It starts the server explicitly with
-  `procheiro serve`, and covers live capture, CLI search/list/copy/restore,
-  clear, sensitive hint skip, graceful shutdown, and host config unchanged.
+  `BLOOD_SRC`, and `BLOOD_CC`). With no pre-started server it exercises
+  first-use human auto-start and its one-line notice, JSON reuse silence,
+  doctor reuse, a second foreground `serve` rejected by the lock without
+  spawning or replacing the server, concurrent fresh JSON starts converging on
+  one server, bounded startup-failure exit `3` with reason (human and JSON),
+  and live capture, CLI search/list/copy/restore, clear, sensitive hint skip,
+  graceful auto-started server shutdown, and host config unchanged.
 - `live_picker_daemon_smoke.sh` sources `live_smoke_common.sh`; requires
   `hyprctl`, `wtype`, `wl-copy`, `wl-paste`, `python3`, and `procheiro` build
   prerequisites (`blood`, `BLOOD_SRC`, `BLOOD_CC`) unless `PROCHEIRO_BIN` is
-  supplied. It starts the server with `procheiro serve`, launches the picker as
-  `procheiro` with no arguments, and covers real server + picker image preview,
-  search+copy, pin, delete, layer cleanup, and host config unchanged.
+  supplied. It launches the picker as `procheiro` with no arguments and no
+  pre-started server: verifies the picker auto-starts the server without a CLI
+  notice and the server persists after the picker closes, then covers real
+  server + picker image preview, search+copy, pin, delete, layer cleanup, a
+  startup failure that still opens the picker with a bounded unavailable
+  reason, graceful server shutdown, and host config unchanged.
 - `procheiro/harness/live_smoke.sh` does not source `live_smoke_common.sh` and
   never touches the real clipboard. It requires `WAYLAND_DISPLAY`, `hyprctl`,
   `wtype`, and `python3`, plus `blood`/`BLOOD_SRC`/`BLOOD_CC` unless
@@ -525,9 +554,8 @@ blood check && blood test && blood lint
 # Single binary check/test/lint/build + live fake-server smoke
 ./procheiro/verify.sh
 
-# Unit syntax and live server diagnostics
+# Unit syntax and live server diagnostics (optional unit; clients auto-start the server)
 systemd-analyze --user verify ~/.config/systemd/user/procheiro.service
-procheiro serve   # in another terminal, or use the systemd unit
 procheiro status --json
 procheiro doctor
 PROCHEIRO_PICKER_TRACE=1 procheiro
@@ -545,8 +573,21 @@ Common failures:
 - **Picker shows a missing-renderer error**: built without wgpu-native v29 or without `BLOOD_CC`; verify `~/.local/wgpu-native/include/webgpu` and `~/.local/wgpu-native/lib/libwgpu_native.so`, and build through `BLOOD_CC`.
 - **`daemon: Wayland connection failed`**: start inside Hyprland with `WAYLAND_DISPLAY` pointing at the live compositor; verify the compositor advertises data-control (`hyprctl version`, `ext-data-control-v1`/`wlr-data-control`).
 - **Systemd unit skipped / inactive with condition failure**: `WAYLAND_DISPLAY` is not in the user manager environment; check `systemctl --user show-environment | grep WAYLAND_DISPLAY`, run inside the graphical session, or import the environment in your session setup. `PartOf=graphical-session.target` stops it on session exit.
-- **`daemon: another daemon is already running`**: stop the existing process/unit (`systemctl --user stop procheiro.service` or kill the running `procheiro serve` process); check `$XDG_RUNTIME_DIR/procheiro/procheiro.lock`. A stale socket from a crashed process is removed automatically, an active lock is not.
+- **`daemon: another daemon is already running`**: a foreground `procheiro serve`
+  found a live server holding the lock; clients reuse that server and a racing
+  first-use auto-start converges through the same lock. Stop the existing
+  process/unit (`systemctl --user stop procheiro.service` or kill the running
+  `procheiro serve` process) if you intend to run the foreground server; check
+  `$XDG_RUNTIME_DIR/procheiro/procheiro.lock`. A stale socket from a crashed
+  process is removed automatically, an active lock is not.
 - **`state directory permissions are 0644, expected 0700`** in doctor: fix `chmod 700 "${XDG_STATE_HOME:-$HOME/.local/state}/procheiro"` and its subdirectories, then rerun `procheiro doctor`.
 - **Copied text is not captured**: check `procheiro status` (paused?), `doctor`, sensitive marker (`x-kde-passwordManagerHint` is intentionally skipped), primary selection (ignored by default), or an existing clipboard manager competing for selection ownership.
-- **`socket unreachable` / server unavailable**: start the server with `procheiro serve` (or enable `procheiro.service`) in the same `XDG_RUNTIME_DIR` as the client/picker; check `$XDG_RUNTIME_DIR/procheiro/procheiro.sock` mode (`0600`) and `journalctl --user -u procheiro.service`.
+- **`socket unreachable` / `background server failed to start`**: check the
+  reported bounded reason (for example missing Wayland access, runtime directory
+  permissions, or a blocked state path); run inside Hyprland with
+  `XDG_RUNTIME_DIR` writable (`0700`), or enable `procheiro.service` so the
+  server starts at login. Check `$XDG_RUNTIME_DIR/procheiro/procheiro.sock`
+  mode (`0600`) and `journalctl --user -u procheiro.service`. Human CLI mode
+  prints `Starting background server...` on stderr when it spawns; `--json`
+  mode stays silent.
 - **`acceptance.sh` fails prerequisites**: it exits 2 with the missing tool/path; install `wl-clipboard`, `wtype`, `python3`, run inside Hyprland, and export `BLOOD_SRC`/`BLOOD_CC` or pass `PROCHEIRO_BIN`.

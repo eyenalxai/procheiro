@@ -112,15 +112,31 @@ priv fn outcome_from_response(move response: procheiro_core.Response, expect: Ex
 priv fn execute_wire(
     command: procheiro_core.Command,
     expect: Expect,
-) -> CliOutcome needs { std.sys.Env, std.sys.Unix, std.sys.Net } fails { RunError } {
+    ensure: EnsureOptions,
+) -> CliOutcome needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { RunError } {
     let paths: procheiro_core.Paths = try {
         procheiro_core.Paths.resolve()?
     } catch {
         error => fail RunError.Path { message: path_error_text(error) },
     }
     match call_daemon(paths.socket_path, 1u64, command) {
-        .Failed { code, message, .. } => fail RunError.Transport { code, message },
-        .Ok { response } => outcome_from_response(response, expect)?,
+        .Ok { response } => return outcome_from_response(response, expect)?,
+        .Failed { connected, code, message } => {
+            if connected {
+                fail RunError.Transport { code, message }
+            }
+            match ensure_server(paths.socket_path, ensure) {
+                .Failed { reason } => fail RunError.Transport {
+                    code: "daemon_unavailable",
+                    message: reason,
+                },
+                .Ready { spawned: _ } => (),
+            }
+            match call_daemon(paths.socket_path, 1u64, command) {
+                .Failed { code, message, .. } => fail RunError.Transport { code, message },
+                .Ok { response } => outcome_from_response(response, expect)?,
+            }
+        },
     }
 }
 
@@ -136,30 +152,35 @@ priv enum CommandResult {
     Done(CliOutcome),
 }
 
-priv fn execute_command(move command: Subcommand) -> CommandResult needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } fails { RunError } {
+priv fn execute_command(
+    move command: Subcommand,
+    mode: OutputMode,
+    ensure: EnsureOptions,
+) -> CommandResult needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { RunError } {
+    let wire_ensure: EnsureOptions = EnsureOptions.with_notice(ensure, mode is .Human)
     match command {
-        .Doctor => .Done(CliOutcome.Doctor(safe_doctor_report(run_doctor()))),
-        .Status => .Done(execute_wire(procheiro_core.Command.Status, Expect.Status)?),
+        .Doctor => .Done(CliOutcome.Doctor(safe_doctor_report(run_doctor(mode, wire_ensure)))),
+        .Status => .Done(execute_wire(procheiro_core.Command.Status, Expect.Status, wire_ensure)?),
         .Search { query, limit } => {
             if query.is_empty() {
                 fail RunError.Usage { message: "search requires a query" }
             }
             validate_limit(limit)?
             let text: str = std.text.join(query, " ")
-            .Done(execute_wire(procheiro_core.Command.Search { query: text, limit }, Expect.Search)?)
+            .Done(execute_wire(procheiro_core.Command.Search { query: text, limit }, Expect.Search, wire_ensure)?)
         },
         .List { limit } => {
             validate_limit(limit)?
-            .Done(execute_wire(procheiro_core.Command.Search { query: "", limit }, Expect.Search)?)
+            .Done(execute_wire(procheiro_core.Command.Search { query: "", limit }, Expect.Search, wire_ensure)?)
         },
-        .Copy { id } => .Done(execute_wire(procheiro_core.Command.Copy { id }, Expect.Copy)?),
+        .Copy { id } => .Done(execute_wire(procheiro_core.Command.Copy { id }, Expect.Copy, wire_ensure)?),
         .Pin { id, unpin } => {
-            .Done(execute_wire(procheiro_core.Command.Pin { id, pinned: !unpin }, Expect.Pin)?)
+            .Done(execute_wire(procheiro_core.Command.Pin { id, pinned: !unpin }, Expect.Pin, wire_ensure)?)
         },
-        .Delete { id } => .Done(execute_wire(procheiro_core.Command.Delete { id }, Expect.Delete)?),
-        .Pause => .Done(execute_wire(procheiro_core.Command.Pause, Expect.Pause)?),
-        .Resume => .Done(execute_wire(procheiro_core.Command.Resume, Expect.Resume)?),
-        .Clear => .Done(execute_wire(procheiro_core.Command.Clear, Expect.Clear)?),
+        .Delete { id } => .Done(execute_wire(procheiro_core.Command.Delete { id }, Expect.Delete, wire_ensure)?),
+        .Pause => .Done(execute_wire(procheiro_core.Command.Pause, Expect.Pause, wire_ensure)?),
+        .Resume => .Done(execute_wire(procheiro_core.Command.Resume, Expect.Resume, wire_ensure)?),
+        .Clear => .Done(execute_wire(procheiro_core.Command.Clear, Expect.Clear, wire_ensure)?),
         .Serve => .Serve,
     }
 }
@@ -270,9 +291,8 @@ pub enum Dispatch {
     Exit { code: u8 },
 }
 
-/// Shared client entry point: parse or report usage, select foreground server mode,
-/// or run one CLI command and emit its result.
-pub fn dispatch(args: [str]) -> Dispatch needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net } {
+/// Shared client entry point with explicit auto-start options for tests.
+pub fn dispatch_with(args: [str], ensure: EnsureOptions) -> Dispatch needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock } {
     let parsed: Cli = try {
         parse_args(args)?
     } catch {
@@ -280,7 +300,7 @@ pub fn dispatch(args: [str]) -> Dispatch needs { std.sys.Env, std.sys.Stdio, std
     }
     let mode: OutputMode = parsed.options.output
     let result: CommandResult = try {
-        execute_command(move parsed.command)?
+        execute_command(move parsed.command, mode, ensure)?
     } catch {
         error => return Dispatch.Exit { code: emit_run_error(mode, move error) },
     }
@@ -297,4 +317,10 @@ pub fn dispatch(args: [str]) -> Dispatch needs { std.sys.Env, std.sys.Stdio, std
         std.sys.Stdio.eprintln(text)
     }
     Dispatch.Exit { code: rendered.code }
+}
+
+/// Shared client entry point: parse or report usage, select foreground server mode,
+/// or run one CLI command with default auto-start options.
+pub fn dispatch(args: [str]) -> Dispatch needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    dispatch_with(args, EnsureOptions {})
 }

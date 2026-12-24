@@ -72,8 +72,8 @@ live_init_work() {
     STATE="$WORK/state"
     CONFIG="$WORK/config"
     HOME_TMP="$WORK/home"
-    mkdir -p "$RUN" "$STATE" "$CONFIG" "$HOME_TMP"
-    chmod 700 "$RUN" "$STATE" "$CONFIG" "$HOME_TMP"
+    mkdir -p "$RUN" "$STATE" "$CONFIG" "$HOME_TMP" "$WORK/cache"
+    chmod 700 "$RUN" "$STATE" "$CONFIG" "$HOME_TMP" "$WORK/cache"
     case "$WAYLAND_DISPLAY" in
         /*) WAYLAND_ABS="$WAYLAND_DISPLAY" ;;
         *) WAYLAND_ABS="${XDG_RUNTIME_DIR}/$WAYLAND_DISPLAY" ;;
@@ -113,7 +113,64 @@ run_harness() {
 
 cli() {
     env XDG_RUNTIME_DIR="$RUN" XDG_STATE_HOME="$STATE" XDG_CONFIG_HOME="$CONFIG" HOME="$HOME_TMP" \
+        XDG_CACHE_HOME="$WORK/cache" WAYLAND_DISPLAY="$WAYLAND_ABS" \
         "$PROCHEIRO_BIN" "$@"
+}
+
+# Prints the PIDs of running `procheiro serve` processes whose environment matches the
+# supplied runtime directory and optional state directory. Used to observe and stop
+# auto-started background servers, which are detached and not shell children.
+live_server_pids() {
+    run_dir="$1"
+    state_dir="${2:-}"
+    python3 - "$PROCHEIRO_BIN" "$run_dir" "$state_dir" <<'PY'
+import os, sys
+bin_path = os.path.realpath(sys.argv[1])
+run_dir = sys.argv[2]
+state_dir = sys.argv[3]
+need_run = ("XDG_RUNTIME_DIR=" + run_dir).encode()
+need_state = ("XDG_STATE_HOME=" + state_dir).encode() if state_dir else None
+matches = []
+for name in sorted(os.listdir("/proc"), key=lambda s: (not s.isdigit(), int(s) if s.isdigit() else 0)):
+    if not name.isdigit():
+        continue
+    try:
+        cmd = open(f"/proc/{name}/cmdline", "rb").read().split(b"\0")
+        env = open(f"/proc/{name}/environ", "rb").read().split(b"\0")
+    except OSError:
+        continue
+    if len(cmd) < 2:
+        continue
+    exe = cmd[0].decode("utf-8", "replace")
+    same = False
+    try:
+        same = os.path.realpath(exe) == bin_path
+    except OSError:
+        same = False
+    if not same:
+        try:
+            same = os.path.realpath(f"/proc/{name}/exe") == bin_path
+        except OSError:
+            same = False
+    if not same:
+        continue
+    args = [c.decode("utf-8", "replace") for c in cmd if c]
+    if "serve" not in args[1:]:
+        continue
+    if need_run not in env:
+        continue
+    if need_state is not None and need_state not in env:
+        continue
+    matches.append(name)
+for pid in matches:
+    print(pid)
+PY
+}
+
+live_find_server_pid() {
+    run_dir="$1"
+    state_dir="${2:-}"
+    live_server_pids "$run_dir" "$state_dir" | head -n 1
 }
 
 live_terminate() {
@@ -153,10 +210,11 @@ live_start_server() {
         XDG_CACHE_HOME="$WORK/cache" WAYLAND_DISPLAY="$WAYLAND_ABS" \
         "$PROCHEIRO_BIN" serve >"$WORK/server.out" 2>"$WORK/server.err" &
     SERVER_PID=$!
+    SERVER_CHILD=1
     i=0
     while [ ! -S "$RUN/procheiro/procheiro.sock" ] && [ "$i" -lt 100 ]; do
         if ! kill -0 "$SERVER_PID" 2>/dev/null; then
-            cat "$WORK/server.err" >&2
+            [ -f "$WORK/server.err" ] && cat "$WORK/server.err" >&2
             echo "server exited before socket bind" >&2
             exit 1
         fi
@@ -164,7 +222,7 @@ live_start_server() {
         i=$((i + 1))
     done
     if [ ! -S "$RUN/procheiro/procheiro.sock" ]; then
-        cat "$WORK/server.err" >&2
+        [ -f "$WORK/server.err" ] && cat "$WORK/server.err" >&2
         echo "server socket missing" >&2
         exit 1
     fi
@@ -175,17 +233,25 @@ live_start_server() {
 }
 
 live_stop_server() {
-    kill -TERM "$SERVER_PID"
-    i=0
-    while kill -0 "$SERVER_PID" 2>/dev/null && [ "$i" -lt 100 ]; do
-        sleep 0.05
-        i=$((i + 1))
-    done
+    kill -TERM "$SERVER_PID" 2>/dev/null || true
     wait_rc=0
-    wait "$SERVER_PID" || wait_rc=$?
+    if [ "${SERVER_CHILD:-0}" = 1 ]; then
+        wait "$SERVER_PID" || wait_rc=$?
+    else
+        i=0
+        while kill -0 "$SERVER_PID" 2>/dev/null && [ "$i" -lt 100 ]; do
+            sleep 0.05
+            i=$((i + 1))
+        done
+        if kill -0 "$SERVER_PID" 2>/dev/null; then
+            echo "server did not exit after SIGTERM" >&2
+            exit 1
+        fi
+    fi
     SERVER_PID=0
+    SERVER_CHILD=0
     if [ "$wait_rc" -ne 0 ]; then
-        cat "$WORK/server.err" >&2
+        [ -f "$WORK/server.err" ] && cat "$WORK/server.err" >&2
         echo "server exit status $wait_rc" >&2
         exit 1
     fi
@@ -207,7 +273,7 @@ live_assert_host_config_unchanged() {
         diff -u "$WORK/config.before" "$WORK/config.after" >&2 || true
         exit 1
     fi
-    if [ -s "$WORK/server.err" ]; then
+    if [ -f "$WORK/server.err" ] && [ -s "$WORK/server.err" ]; then
         cat "$WORK/server.err" >&2
     fi
 }

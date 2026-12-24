@@ -18,6 +18,7 @@ pub fn main() -> u8 needs {
     std.sys.Unix,
     std.sys.Net,
     std.sys.Process,
+    std.sys.Clock,
 } {
     if harness_mode() {
         provide {

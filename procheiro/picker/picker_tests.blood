@@ -406,3 +406,23 @@ test "missing daemon renders cleanly and escape closes" {
     assert state.run_state is .Closing
     assert state.last_action is .Some("close")
 }
+
+test "startup failure reason stays visible in the unavailable picker status" {
+    let state = procheiro.PickerState.new(procheiro.Palette.fallback())
+    let reason = "background server failed to start: Wayland connection failed"
+    state.mark_daemon_unavailable(reason)
+    match state.daemon {
+        .Unavailable { message } => {
+            assert message.contains("background server failed to start")
+            assert message.contains("Wayland connection failed")
+        },
+        .Connected => assert false,
+    }
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<procheiro.Msg>(256u64, procheiro.WINDOW_WIDTH, procheiro.WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, procheiro.draw_picker)
+    assert ui.Scene.node_count(w) > 0u64
+    w.input_with(mut state, plain(.Escape), procheiro.draw_picker, procheiro.on_picker)
+    assert state.run_state is .Closing
+}

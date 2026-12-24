@@ -55,6 +55,31 @@ pub fn Client.open(path: str) -> Result<Client, procheiro_core.TransportError> n
     })
 }
 
+pub fn open_or_start(socket_path: str, options: EnsureOptions) -> Result<Client, str> needs { std.sys.Process, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+    match Client.open(socket_path) {
+        .Ok(client) => .Ok(move client),
+        .Err(error) => match error {
+            .Connect { .. } => {
+                let start_options: EnsureOptions = EnsureOptions.with_notice(options, false)
+                match ensure_server(socket_path, start_options) {
+                    .Failed { reason } => .Err(reason),
+                    .Ready { spawned: _ } => match Client.open(socket_path) {
+                        .Ok(client) => .Ok(move client),
+                        .Err(retry_error) => {
+                            let (_, message) = describe_transport_error(retry_error)
+                            .Err(message)
+                        },
+                    },
+                }
+            },
+            .Closed | .Io { .. } | .Frame { .. } | .Protocol { .. } => {
+                let (_, message) = describe_transport_error(error)
+                .Err(message)
+            },
+        },
+    }
+}
+
 pub fn Client.is_connected(c: Client) -> bool {
     c.fd is .Some(_)
 }
