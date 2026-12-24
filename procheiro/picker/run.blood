@@ -294,6 +294,16 @@ priv fn subscribe_events(mut client: Client) needs { std.sys.Net } {
     }
 }
 
+priv fn picker_connect_error_text(error: PickerConnectError) -> str {
+    match error {
+        .Transport { error: transport_error } => {
+            let (_, message) = describe_transport_error(transport_error)
+            message
+        },
+        .Startup { reason } => reason.clone(),
+    }
+}
+
 priv fn connect_daemon() -> Result<Client, str> needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Unix, std.sys.Net } {
     let paths_result: Result<procheiro_core.Paths, procheiro_core.PathError> = try {
         .Ok(procheiro_core.Paths.resolve()?)
@@ -307,7 +317,10 @@ priv fn connect_daemon() -> Result<Client, str> needs { std.sys.Env, std.sys.Std
             return .Err(RUNTIME_UNAVAILABLE)
         }
     }
-    Client.open_or_start_server(paths.socket_path, EnsureOptions {})
+    match Client.open_or_start_server(paths.socket_path, EnsureOptions {}) {
+        .Ok(client) => .Ok(move client),
+        .Err(error) => .Err(picker_connect_error_text(error)),
+    }
 }
 
 priv fn run_live(

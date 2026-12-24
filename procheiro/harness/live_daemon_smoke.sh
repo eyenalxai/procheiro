@@ -136,7 +136,7 @@ PY
     sleep 0.05
     i=$((i + 1))
 done
-[ -n "$FOUND_ID" ] || { [ -f "$WORK/server.err" ] && cat "$WORK/server.err" >&2; echo "payload not captured/searchable through CLI" >&2; exit 1; }
+[ -n "$FOUND_ID" ] || { live_show_server_err; echo "payload not captured/searchable through CLI" >&2; exit 1; }
 
 cli list --json >"$WORK/list.json"
 python3 - "$WORK/list.json" "$FOUND_ID" <<'PY'

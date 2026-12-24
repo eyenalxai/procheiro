@@ -23,10 +23,10 @@ Observed with Blood 0.0.19, Clang 23.1.5, Hyprland 0.57.2, and Omarchy 4.6.2:
 - `blood lint` -> exit 0 (advisory lint entries are reported from workspace
   dependencies and existing harness code; no errors).
 - `./procheiro/build.sh --verify -o bin/procheiro` -> `procheiro` check ok,
-  112 tests passed, `ok: 0 lint findings`, and `procheiro built: bin/procheiro`;
+  115 tests passed, `ok: 0 lint findings`, and `procheiro built: bin/procheiro`;
   the resulting binary links both `libwgpu_native.so` and
   `libwayland-client.so.0`.
-- `./procheiro/verify.sh` -> `procheiro` `blood check` ok, 112 tests passed,
+- `./procheiro/verify.sh` -> `procheiro` `blood check` ok, 115 tests passed,
   `ok: 0 lint findings`, build ok, and
   `live smoke ok: layer-shell=procheiro overlay, typed query=git, event refresh=2,
   copy=id 1, image preview uploaded, layers cleaned up`, then
@@ -58,7 +58,7 @@ starting any server or temporary work.
 
 ## Auto-start lifecycle verification
 
-Automated Blood tests (112 total in the single package) cover reuse without
+Automated Blood tests (115 total in the single package) cover reuse without
 spawn, detached spawn with bounded Status polling, concurrent fresh starts
 converging on one server, early lock-loss race tolerance, bounded failure
 reasons from early exit/stderr, timeout without hanging, human notice vs JSON

@@ -113,16 +113,18 @@ priv fn call_with_auto_start(
     socket_path: str,
     command: procheiro_core.Command,
     ensure: EnsureOptions,
+    program: Option<str>,
+    notice: bool,
 ) -> CallResult needs { std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     match call_daemon(socket_path, 1u64, command) {
         .Failed { connected: false, .. } => {
-            match ensure_server(socket_path, ensure) {
+            match ensure_server_with(socket_path, ensure, program, notice) {
                 .Failed { reason } => return CallResult.Failed {
                     connected: false,
                     code: ERROR_DAEMON_UNAVAILABLE,
                     message: reason,
                 },
-                .Ready { spawned: _ } => (),
+                .Ready => (),
             }
             call_daemon(socket_path, 1u64, command)
         },
@@ -139,13 +141,15 @@ priv fn execute_wire(
     command: procheiro_core.Command,
     expect: Expect,
     ensure: EnsureOptions,
+    program: Option<str>,
+    notice: bool,
 ) -> CliOutcome needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { RunError } {
     let paths: procheiro_core.Paths = try {
         procheiro_core.Paths.resolve()?
     } catch {
         error => fail RunError.Path { message: path_error_text(error) },
     }
-    match call_with_auto_start(paths.socket_path, command, ensure) {
+    match call_with_auto_start(paths.socket_path, command, ensure, program, notice) {
         .Failed { code, message, .. } => fail RunError.Transport { code, message },
         .Ok { response } => outcome_from_response(response, expect)?,
     }
@@ -167,31 +171,32 @@ priv fn execute_command(
     move command: Subcommand,
     mode: OutputMode,
     ensure: EnsureOptions,
+    program: Option<str>,
 ) -> CommandResult needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { RunError } {
-    let wire_ensure: EnsureOptions = EnsureOptions.with_notice(ensure, mode is .Human)
+    let notice: bool = mode is .Human
     match command {
-        .Doctor => .Done(CliOutcome.Doctor(safe_doctor_report(run_doctor(wire_ensure)))),
-        .Status => .Done(execute_wire(procheiro_core.Command.Status, Expect.Status, wire_ensure)?),
+        .Doctor => .Done(CliOutcome.Doctor(safe_doctor_report(run_doctor(ensure, program, notice)))),
+        .Status => .Done(execute_wire(procheiro_core.Command.Status, Expect.Status, ensure, program, notice)?),
         .Search { query, limit } => {
             if query.is_empty() {
                 fail RunError.Usage { message: "search requires a query" }
             }
             validate_limit(limit)?
             let text: str = std.text.join(query, " ")
-            .Done(execute_wire(procheiro_core.Command.Search { query: text, limit }, Expect.Search, wire_ensure)?)
+            .Done(execute_wire(procheiro_core.Command.Search { query: text, limit }, Expect.Search, ensure, program, notice)?)
         },
         .List { limit } => {
             validate_limit(limit)?
-            .Done(execute_wire(procheiro_core.Command.Search { query: "", limit }, Expect.Search, wire_ensure)?)
+            .Done(execute_wire(procheiro_core.Command.Search { query: "", limit }, Expect.Search, ensure, program, notice)?)
         },
-        .Copy { id } => .Done(execute_wire(procheiro_core.Command.Copy { id }, Expect.Copy, wire_ensure)?),
+        .Copy { id } => .Done(execute_wire(procheiro_core.Command.Copy { id }, Expect.Copy, ensure, program, notice)?),
         .Pin { id, unpin } => {
-            .Done(execute_wire(procheiro_core.Command.Pin { id, pinned: !unpin }, Expect.Pin, wire_ensure)?)
+            .Done(execute_wire(procheiro_core.Command.Pin { id, pinned: !unpin }, Expect.Pin, ensure, program, notice)?)
         },
-        .Delete { id } => .Done(execute_wire(procheiro_core.Command.Delete { id }, Expect.Delete, wire_ensure)?),
-        .Pause => .Done(execute_wire(procheiro_core.Command.Pause, Expect.Pause, wire_ensure)?),
-        .Resume => .Done(execute_wire(procheiro_core.Command.Resume, Expect.Resume, wire_ensure)?),
-        .Clear => .Done(execute_wire(procheiro_core.Command.Clear, Expect.Clear, wire_ensure)?),
+        .Delete { id } => .Done(execute_wire(procheiro_core.Command.Delete { id }, Expect.Delete, ensure, program, notice)?),
+        .Pause => .Done(execute_wire(procheiro_core.Command.Pause, Expect.Pause, ensure, program, notice)?),
+        .Resume => .Done(execute_wire(procheiro_core.Command.Resume, Expect.Resume, ensure, program, notice)?),
+        .Clear => .Done(execute_wire(procheiro_core.Command.Clear, Expect.Clear, ensure, program, notice)?),
         .Serve => .Serve,
     }
 }
@@ -302,8 +307,8 @@ pub enum Dispatch {
     Exit { code: u8 },
 }
 
-/// Shared client entry point with explicit auto-start options for tests.
-pub fn dispatch_with(args: [str], ensure: EnsureOptions) -> Dispatch needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock } {
+/// Internal dispatch entry with explicit auto-start options and test program override.
+priv fn dispatch_with_program(args: [str], ensure: EnsureOptions, program: Option<str>) -> Dispatch needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock } {
     let parsed: Cli = try {
         parse_args(args)?
     } catch {
@@ -311,7 +316,7 @@ pub fn dispatch_with(args: [str], ensure: EnsureOptions) -> Dispatch needs { std
     }
     let mode: OutputMode = parsed.options.output
     let result: CommandResult = try {
-        execute_command(move parsed.command, mode, ensure)?
+        execute_command(move parsed.command, mode, ensure, program)?
     } catch {
         error => return Dispatch.Exit { code: emit_run_error(mode, move error) },
     }
@@ -333,5 +338,5 @@ pub fn dispatch_with(args: [str], ensure: EnsureOptions) -> Dispatch needs { std
 /// Shared client entry point: parse or report usage, select foreground server mode,
 /// or run one CLI command with default auto-start options.
 pub fn dispatch(args: [str]) -> Dispatch needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock } {
-    dispatch_with(args, EnsureOptions {})
+    dispatch_with_program(args, EnsureOptions {}, .None)
 }

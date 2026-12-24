@@ -426,3 +426,12 @@ test "startup failure reason stays visible in the unavailable picker status" {
     w.input_with(mut state, plain(.Escape), procheiro.draw_picker, procheiro.on_picker)
     assert state.run_state is .Closing
 }
+
+test "picker connect error categories map to display text at the boundary" {
+    let transport = procheiro.PickerConnectError.Transport { error: procheiro_core.TransportError.Closed }
+    assert picker_connect_error_text(transport) == "daemon closed the connection"
+    let startup = procheiro.PickerConnectError.Startup { reason: "background server failed to start: Wayland connection failed" }
+    let text: str = picker_connect_error_text(startup)
+    assert text.contains("background server failed to start:")
+    assert text.contains("Wayland connection failed")
+}

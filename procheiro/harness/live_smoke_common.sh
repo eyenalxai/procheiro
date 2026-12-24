@@ -117,6 +117,12 @@ cli() {
         "$PROCHEIRO_BIN" "$@"
 }
 
+live_show_server_err() {
+    if [ -f "$WORK/server.err" ] && [ -s "$WORK/server.err" ]; then
+        cat "$WORK/server.err" >&2
+    fi
+}
+
 # Prints the PIDs of running `procheiro serve` processes whose environment matches the
 # supplied runtime directory and optional state directory. Used to observe and stop
 # auto-started background servers, which are detached and not shell children.
@@ -214,7 +220,7 @@ live_start_server() {
     i=0
     while [ ! -S "$RUN/procheiro/procheiro.sock" ] && [ "$i" -lt 100 ]; do
         if ! kill -0 "$SERVER_PID" 2>/dev/null; then
-            [ -f "$WORK/server.err" ] && cat "$WORK/server.err" >&2
+            live_show_server_err
             echo "server exited before socket bind" >&2
             exit 1
         fi
@@ -222,7 +228,7 @@ live_start_server() {
         i=$((i + 1))
     done
     if [ ! -S "$RUN/procheiro/procheiro.sock" ]; then
-        [ -f "$WORK/server.err" ] && cat "$WORK/server.err" >&2
+        live_show_server_err
         echo "server socket missing" >&2
         exit 1
     fi
@@ -251,7 +257,7 @@ live_stop_server() {
     SERVER_PID=0
     SERVER_CHILD=0
     if [ "$wait_rc" -ne 0 ]; then
-        [ -f "$WORK/server.err" ] && cat "$WORK/server.err" >&2
+        live_show_server_err
         echo "server exit status $wait_rc" >&2
         exit 1
     fi
@@ -273,7 +279,5 @@ live_assert_host_config_unchanged() {
         diff -u "$WORK/config.before" "$WORK/config.after" >&2 || true
         exit 1
     fi
-    if [ -f "$WORK/server.err" ] && [ -s "$WORK/server.err" ]; then
-        cat "$WORK/server.err" >&2
-    fi
+    live_show_server_err
 }

@@ -192,7 +192,7 @@ while [ "$i" -lt 60 ]; do
     sleep 0.05
     i=$((i + 1))
 done
-[ "$COPIED" = 1 ] || { cat "$WORK/server.err" >&2; echo "picker copy did not restore the searched payload" >&2; exit 1; }
+[ "$COPIED" = 1 ] || { live_show_server_err; echo "picker copy did not restore the searched payload" >&2; exit 1; }
 cli status --json >"$WORK/status.search.json"
 python3 - "$WORK/status.search.json" <<'PY'
 import json, sys

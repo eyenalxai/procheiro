@@ -22,7 +22,7 @@ priv struct EnsureServeError {
     message: str,
 }
 
-priv fn ensure_serve_status_once(raw_listener: i32) -> procheiro_core.Request needs { std.sys.Unix, std.sys.Net } fails { EnsureServeError } {
+priv fn ensure_serve_reply_once(raw_listener: i32, error_reply: bool) -> procheiro_core.Request needs { std.sys.Unix, std.sys.Net } fails { EnsureServeError } {
     let listener: std.os.Fd = std.os.from_raw(raw_listener)
     defer std.sys.Net.close_quiet(move listener)
     let server: std.os.Fd = try {
@@ -42,8 +42,13 @@ priv fn ensure_serve_status_once(raw_listener: i32) -> procheiro_core.Request ne
     } catch {
         error => fail EnsureServeError { message: std.text.show(error) },
     }
+    let response: procheiro_core.Response = if error_reply {
+        procheiro_core.Response.err(request.id, procheiro_core.ErrorObject.new(procheiro_core.ErrorCode.Unsupported, "probe rejected"))
+    } else {
+        ensure_status_reply(request.id)
+    }
     let encoded: str = try {
-        procheiro_core.encode_response_frame(ensure_status_reply(request.id))?
+        procheiro_core.encode_response_frame(response)?
     } catch {
         error => fail EnsureServeError { message: std.text.show(error) },
     }
@@ -54,6 +59,18 @@ priv fn ensure_serve_status_once(raw_listener: i32) -> procheiro_core.Request ne
         error => fail EnsureServeError { message: std.text.show(error) },
     }
     request
+}
+
+priv fn ensure_stall_once(raw_listener: i32) -> () needs { std.sys.Unix, std.sys.Net, std.sys.Clock } fails { EnsureServeError } {
+    let listener: std.os.Fd = std.os.from_raw(raw_listener)
+    defer std.sys.Net.close_quiet(move listener)
+    let server: std.os.Fd = try {
+        std.sys.Unix.accept(listener)?
+    } catch {
+        error => fail EnsureServeError { message: std.text.show(error) },
+    }
+    defer std.sys.Net.close_quiet(move server)
+    std.time.sleep(std.time.millis(200))
 }
 
 priv fn ensure_serve_when_marker(marker: str, socket_path: str) -> procheiro_core.Request needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock } fails { EnsureServeError } {
@@ -79,7 +96,7 @@ priv fn ensure_serve_when_marker(marker: str, socket_path: str) -> procheiro_cor
         error => fail EnsureServeError { message: std.text.show(error) },
     }
     let raw_listener: i32 = std.os.into_raw(move listener)
-    ensure_serve_status_once(raw_listener)?
+    ensure_serve_reply_once(raw_listener, false)?
 }
 
 test "ensure_server reuses an answering server without spawning" {
@@ -96,12 +113,8 @@ test "ensure_server reuses an answering server without spawning" {
         let listener = std.sys.Unix.listen(socket_path, 4)?
         let raw_listener: i32 = std.os.into_raw(move listener)
         let (outcome, request) = scope {
-            let server = fork { ensure_serve_status_once(raw_listener)? }
-            let result = ensure_server(socket_path, EnsureOptions {
-                program: .Some(script.clone())
-                poll_ns: 5_000_000u64
-                deadline_ns: 500_000_000u64
-            })
+            let server = fork { ensure_serve_reply_once(raw_listener, false)? }
+            let result = ensure_server_with(socket_path, EnsureOptions { poll: std.time.millis(5), deadline: std.time.millis(500) }, .Some(script.clone()), false)
             let joined = std.tasks.Task.join(move server)
             let seen: procheiro_core.Request = match joined {
                 .Ok { value } => value,
@@ -109,7 +122,7 @@ test "ensure_server reuses an answering server without spawning" {
             }
             (result, seen)
         }
-        assert outcome == EnsureOutcome.Ready { spawned: false }
+        assert outcome == EnsureOutcome.Ready
         assert request.command == procheiro_core.Command.Status
         assert !std.sys.Fs.exists(marker)?
     }
@@ -128,11 +141,7 @@ test "ensure_server spawns detached serve and waits for readiness" {
         ensure_script(script, "touch \"${marker}\"\nexec sleep 0.4\n")?
         let (outcome, request) = scope {
             let server = fork { ensure_serve_when_marker(marker.clone(), socket_path.clone())? }
-            let result = ensure_server(socket_path, EnsureOptions {
-                program: .Some(script.clone())
-                poll_ns: 5_000_000u64
-                deadline_ns: 2_000_000_000u64
-            })
+            let result = ensure_server_with(socket_path, EnsureOptions { poll: std.time.millis(5), deadline: std.time.millis(2000) }, .Some(script.clone()), false)
             let joined = std.tasks.Task.join(move server)
             let seen: procheiro_core.Request = match joined {
                 .Ok { value } => value,
@@ -140,7 +149,7 @@ test "ensure_server spawns detached serve and waits for readiness" {
             }
             (result, seen)
         }
-        assert outcome == EnsureOutcome.Ready { spawned: true }
+        assert outcome == EnsureOutcome.Ready
         assert std.sys.Fs.exists(marker)?
         assert request.command == procheiro_core.Command.Status
     }
@@ -163,11 +172,7 @@ test "ensure_server reports a bounded reason from early exit and captured stderr
         let socket_path: str = std.path.join(runtime, "procheiro.sock")
         let script: str = std.path.join(root, "fake-procheiro")
         ensure_script(script, "i=0\nwhile [ $$i -lt 60 ]; do printf 'xxxxxxxxxxxxxxxxxxxx' >&2; i=$$((i+1)); done\nprintf '\\ndaemon: failure-MARKER\\n' >&2\nexit 7\n")?
-        let outcome = ensure_server(socket_path, EnsureOptions {
-            program: .Some(script.clone())
-            poll_ns: 5_000_000u64
-            deadline_ns: 2_000_000_000u64
-        })
+        let outcome = ensure_server_with(socket_path, EnsureOptions { poll: std.time.millis(5), deadline: std.time.millis(2000) }, .Some(script.clone()), false)
         let reason: str = failure_reason(outcome)?
         assert reason.contains("background server failed to start:")
         assert reason.contains("failure-MARKER")
@@ -186,11 +191,7 @@ test "ensure_server reports exit status when stderr is empty" {
         let socket_path: str = std.path.join(runtime, "procheiro.sock")
         let script: str = std.path.join(root, "fake-procheiro")
         ensure_script(script, "exit 9\n")?
-        let outcome = ensure_server(socket_path, EnsureOptions {
-            program: .Some(script.clone())
-            poll_ns: 5_000_000u64
-            deadline_ns: 2_000_000_000u64
-        })
+        let outcome = ensure_server_with(socket_path, EnsureOptions { poll: std.time.millis(5), deadline: std.time.millis(2000) }, .Some(script.clone()), false)
         let reason: str = failure_reason(outcome)?
         assert reason.contains("background server failed to start:")
         assert reason.contains("exit code 9")
@@ -208,11 +209,7 @@ test "ensure_server times out without hanging when readiness never arrives" {
         let script: str = std.path.join(root, "fake-procheiro")
         ensure_script(script, "exec sleep 0.4\n")?
         let started: u64 = std.sys.Clock.now()
-        let outcome = ensure_server(socket_path, EnsureOptions {
-            program: .Some(script.clone())
-            poll_ns: 5_000_000u64
-            deadline_ns: 60_000_000u64
-        })
+        let outcome = ensure_server_with(socket_path, EnsureOptions { poll: std.time.millis(5), deadline: std.time.millis(60) }, .Some(script.clone()), false)
         let elapsed: u64 = std.sys.Clock.now() - started
         let reason: str = failure_reason(outcome)?
         assert reason.contains("timed out waiting for readiness")
@@ -233,11 +230,7 @@ test "ensure_server tolerates an early lock-loss exit while a racing server beco
         ensure_script(script, "printf 'daemon: another daemon is already running\\n' >&2\ntouch \"${marker}\"\nexit 1\n")?
         let (outcome, request) = scope {
             let server = fork { ensure_serve_when_marker(marker.clone(), socket_path.clone())? }
-            let result = ensure_server(socket_path, EnsureOptions {
-                program: .Some(script.clone())
-                poll_ns: 5_000_000u64
-                deadline_ns: 2_000_000_000u64
-            })
+            let result = ensure_server_with(socket_path, EnsureOptions { poll: std.time.millis(5), deadline: std.time.millis(2000) }, .Some(script.clone()), false)
             let joined = std.tasks.Task.join(move server)
             let seen: procheiro_core.Request = match joined {
                 .Ok { value } => value,
@@ -245,7 +238,7 @@ test "ensure_server tolerates an early lock-loss exit while a racing server beco
             }
             (result, seen)
         }
-        assert outcome == EnsureOutcome.Ready { spawned: true }
+        assert outcome == EnsureOutcome.Ready
         assert request.command == procheiro_core.Command.Status
     }
 }
@@ -331,17 +324,18 @@ test "picker connect auto-starts the server without printing a notice" {
         let (request, outcome_connected, outcome_error) = scope {
             let server = fork { ensure_serve_probe_and_reopen(marker.clone(), socket_path.clone())? }
             provide { std.sys.Stdio.Capture } {
-                match Client.open_or_start_server(socket_path, EnsureOptions {
-                    program: .Some(script.clone())
-                    poll_ns: 5_000_000u64
-                    deadline_ns: 2_000_000_000u64
-                    notice: true
-                }) {
+                match open_picker_client(socket_path, EnsureOptions { poll: std.time.millis(5), deadline: std.time.millis(2000) }, .Some(script.clone())) {
                     .Ok(client) => {
                         connected = procheiro.Client.is_connected(client)
                         procheiro.Client.close(move client)
                     },
-                    .Err(message) => error_text = message,
+                    .Err(error) => match error {
+                        .Startup { reason } => error_text = reason,
+                        .Transport { error: transport_error } => {
+                            let (_, message) = describe_transport_error(transport_error)
+                            error_text = message
+                        },
+                    },
                 }
                 stderr_text = std.sys.Stdio.Capture.stderr_text() ?? ""
             }
@@ -373,17 +367,15 @@ test "picker connect reports startup failure reason without notice" {
         let error_text: str = ""
         let stderr_text: str = ""
         provide { std.sys.Stdio.Capture } {
-            match Client.open_or_start_server(socket_path, EnsureOptions {
-                program: .Some(script.clone())
-                poll_ns: 5_000_000u64
-                deadline_ns: 2_000_000_000u64
-                notice: true
-            }) {
+            match open_picker_client(socket_path, EnsureOptions { poll: std.time.millis(5), deadline: std.time.millis(2000) }, .Some(script.clone())) {
                 .Ok(client) => {
                     procheiro.Client.close(move client)
                     fail EnsureServeError { message: "unexpected picker connection" }
                 },
-                .Err(message) => error_text = message,
+                .Err(error) => match error {
+                    .Startup { reason } => error_text = reason,
+                    .Transport { .. } => fail EnsureServeError { message: "expected startup failure category" },
+                },
             }
             stderr_text = std.sys.Stdio.Capture.stderr_text()?
         }
@@ -458,18 +450,10 @@ test "concurrent fresh starts converge on one answering server and both clients 
         let (first, second, requests) = scope {
             let server = fork { ensure_serve_status_count(winner.clone(), socket_path.clone(), 2u64)? }
             let a = fork {
-                ensure_server(socket_path.clone(), EnsureOptions {
-                    program: .Some(script.clone())
-                    poll_ns: 5_000_000u64
-                    deadline_ns: 2_000_000_000u64
-                })
+                ensure_server_with(socket_path.clone(), EnsureOptions { poll: std.time.millis(5), deadline: std.time.millis(2000) }, .Some(script.clone()), false)
             }
             let b = fork {
-                ensure_server(socket_path.clone(), EnsureOptions {
-                    program: .Some(script.clone())
-                    poll_ns: 5_000_000u64
-                    deadline_ns: 2_000_000_000u64
-                })
+                ensure_server_with(socket_path.clone(), EnsureOptions { poll: std.time.millis(5), deadline: std.time.millis(2000) }, .Some(script.clone()), false)
             }
             let a_outcome: EnsureOutcome = std.tasks.Task.join_ok(move a)
             let b_outcome: EnsureOutcome = std.tasks.Task.join_ok(move b)
@@ -480,10 +464,86 @@ test "concurrent fresh starts converge on one answering server and both clients 
             }
             (a_outcome, b_outcome, seen)
         }
-        assert first == EnsureOutcome.Ready { spawned: true }
-        assert second == EnsureOutcome.Ready { spawned: true }
+        assert first == EnsureOutcome.Ready
+        assert second == EnsureOutcome.Ready
         assert requests.len() == 2u64
         assert std.sys.Fs.exists(winner)?
         assert std.sys.Fs.exists(loser)?
+    }
+}
+
+test "ensure_server bounds a connected stalled socket without spawning" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let td = std.r#test.TempDir.with_prefix("prochstall")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let runtime: str = std.path.join(root, "run")
+        std.sys.Fs.create_dir_mode(runtime, 0o700u32)?
+        let socket_path: str = std.path.join(runtime, "procheiro.sock")
+        let marker: str = std.path.join(root, "spawned")
+        let script: str = std.path.join(root, "fake-procheiro")
+        ensure_script(script, "touch \"${marker}\"\nexit 1\n")?
+        let listener = std.sys.Unix.listen(socket_path, 4)?
+        let raw_listener: i32 = std.os.into_raw(move listener)
+        let (outcome, elapsed) = scope {
+            let stalled = fork { ensure_stall_once(raw_listener)? }
+            let started: u64 = std.sys.Clock.now()
+            let result = ensure_server_with(
+                socket_path,
+                EnsureOptions { poll: std.time.millis(5), deadline: std.time.millis(60) },
+                .Some(script.clone()),
+                false,
+            )
+            let spent: u64 = std.sys.Clock.now() - started
+            let joined = std.tasks.Task.join(move stalled)
+            match joined {
+                .Ok { value } => {
+                    let _ = value
+                    ()
+                },
+                .Err { error } => fail error,
+            }
+            (result, spent)
+        }
+        let reason: str = failure_reason(outcome)?
+        assert reason.contains("background server failed to start:")
+        assert reason.contains("readiness probe")
+        assert reason.len() <= procheiro_core.MAX_ERROR_MESSAGE_BYTES
+        assert elapsed < 1_000_000_000u64
+        assert !std.sys.Fs.exists(marker)?
+    }
+}
+
+test "ensure_server treats a live server protocol error as reachable without spawning" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let td = std.r#test.TempDir.with_prefix("procherrprobe")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let runtime: str = std.path.join(root, "run")
+        std.sys.Fs.create_dir_mode(runtime, 0o700u32)?
+        let socket_path: str = std.path.join(runtime, "procheiro.sock")
+        let marker: str = std.path.join(root, "spawned")
+        let script: str = std.path.join(root, "fake-procheiro")
+        ensure_script(script, "touch \"${marker}\"\nexit 1\n")?
+        let listener = std.sys.Unix.listen(socket_path, 4)?
+        let raw_listener: i32 = std.os.into_raw(move listener)
+        let (outcome, request) = scope {
+            let server = fork { ensure_serve_reply_once(raw_listener, true)? }
+            let result = ensure_server_with(
+                socket_path,
+                EnsureOptions { poll: std.time.millis(5), deadline: std.time.millis(200) },
+                .Some(script.clone()),
+                false,
+            )
+            let joined = std.tasks.Task.join(move server)
+            let seen: procheiro_core.Request = match joined {
+                .Ok { value } => value,
+                .Err { error } => fail error,
+            }
+            (result, seen)
+        }
+        assert outcome == EnsureOutcome.Ready
+        assert request.command == procheiro_core.Command.Status
+        assert !std.sys.Fs.exists(marker)?
     }
 }

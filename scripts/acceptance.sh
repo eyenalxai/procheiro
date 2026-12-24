@@ -192,7 +192,7 @@ PY
 TOUCHED=1
 wl-copy --type 'text/plain;charset=utf-8' <"$WORK/target.txt"
 TARGET_ID=$(wait_for_search "$TARGET" "$WORK/search-target.json") || {
-    cat "$WORK/server.err" >&2
+    live_show_server_err
     echo "target payload was not captured and searchable through the CLI" >&2
     exit 1
 }
@@ -217,17 +217,17 @@ PY
     i=$((i + 1))
 done
 if [ "${count:-0}" -lt 2 ]; then
-    cat "$WORK/server.err" >&2
+    live_show_server_err
     echo "server did not capture both test entries" >&2
     exit 1
 fi
 wait_for_search "$DECOY" "$WORK/search-decoy.json" >/dev/null || {
-    cat "$WORK/server.err" >&2
+    live_show_server_err
     echo "decoy payload was not searchable through the CLI" >&2
     exit 1
 }
 TARGET_ID_AGAIN=$(wait_for_search "$TARGET" "$WORK/search-target-again.json") || {
-    cat "$WORK/server.err" >&2
+    live_show_server_err
     echo "target payload was not searchable after decoy capture" >&2
     exit 1
 }
@@ -328,7 +328,7 @@ while [ "$i" -lt 80 ]; do
     i=$((i + 1))
 done
 if [ "$copied" != 1 ]; then
-    cat "$WORK/server.err" >&2
+    live_show_server_err
     echo "picker copy did not restore the searched target entry" >&2
     exit 1
 fi
@@ -366,7 +366,7 @@ while [ "$i" -lt 40 ]; do
 done
 if [ "$cleared" != 1 ]; then
     cat "$WORK/types.after-clear.txt" >&2
-    cat "$WORK/server.err" >&2
+    live_show_server_err
     echo "live selection still present after clear" >&2
     exit 1
 fi

@@ -1,59 +1,57 @@
 /// Shared background-server auto-start lifecycle for CLI commands and the picker.
 namespace procheiro
 
-/// Human CLI notice printed once when a background server is spawned.
 priv const STARTING_SERVER_NOTICE: str = "Starting background server..."
-/// Default readiness poll interval.
-priv const ENSURE_POLL_NS: u64 = 25_000_000u64
-/// Default bounded readiness deadline.
-priv const ENSURE_DEADLINE_NS: u64 = 10_000_000_000u64
-
+priv const ENSURE_POLL_INTERVAL: std.time.Duration = std.time.Duration { ns: 25_000_000 }
+priv const ENSURE_DEADLINE: std.time.Duration = std.time.Duration { ns: 10_000_000_000 }
 priv const STDERR_TAIL_BYTES: u64 = 2048u64
 priv const LOCK_LOST_MARKER: str = "another daemon is already running"
 priv const SOCKET_IN_USE_MARKER: str = "socket is already in use"
 
-/// Options for ensuring a running server. Tests may supply a fake executable and shorter timing.
+/// Bounded timing for ensuring a running server.
+@derive(Copy)
 pub struct EnsureOptions {
-    pub program: Option<str> = .None
-    pub poll_ns: u64 = ENSURE_POLL_NS
-    pub deadline_ns: u64 = ENSURE_DEADLINE_NS
-    pub notice: bool = false
-}
-
-pub fn EnsureOptions.with_notice(o: EnsureOptions, notice: bool) -> EnsureOptions {
-    EnsureOptions {
-        program: match o.program {
-            .Some(value) => .Some(value.clone()),
-            .None => .None,
-        }
-        poll_ns: o.poll_ns
-        deadline_ns: o.deadline_ns
-        notice
-    }
+    pub poll: std.time.Duration = ENSURE_POLL_INTERVAL
+    pub deadline: std.time.Duration = ENSURE_DEADLINE
 }
 
 /// Result of ensuring a server is reachable over the Unix socket.
 @derive(std.Eq, std.Show)
 pub enum EnsureOutcome {
-    Ready { spawned: bool }
+    Ready
     Failed { reason: str }
 }
 
-/// Probes the server with one Status request. Only connect failures count as unreachable; a
-/// connected peer that rejects or answers badly is a live server and must not trigger a spawn.
-priv fn probe_server(socket_path: str) -> bool needs { std.sys.Unix, std.sys.Net } {
-    match call_daemon(socket_path, 0u64, procheiro_core.Command.Status) {
-        .Failed { connected, .. } => connected,
-        .Ok { .. } => true,
-    }
+priv enum ProbeResult {
+    Answered
+    Closed
+    Invalid
+    Unreachable
+    Unresponsive
+    Error { reason: str }
 }
 
 /// Returns a running server, spawning a detached `procheiro serve` when none answers yet.
-pub fn ensure_server(socket_path: str, options: EnsureOptions) -> EnsureOutcome needs { std.sys.Process, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Stdio } {
-    if probe_server(socket_path) {
-        return EnsureOutcome.Ready { spawned: false }
+pub fn ensure_server(socket_path: str, options: EnsureOptions, notice: bool) -> EnsureOutcome needs { std.sys.Process, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+    ensure_server_with(socket_path, options, .None, notice)
+}
+
+/// Internal entry point with an optional explicit executable override for tests.
+priv fn ensure_server_with(
+    socket_path: str,
+    options: EnsureOptions,
+    program_override: Option<str>,
+    notice: bool,
+) -> EnsureOutcome needs { std.sys.Process, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+    let started_ns: u64 = std.sys.Clock.now()
+    let deadline_ns: u64 = started_ns + duration_ns(options.deadline)
+    match probe_status_bounded(socket_path, std.time.nanos(deadline_ns - started_ns)) {
+        .Answered | .Closed | .Invalid => return EnsureOutcome.Ready,
+        .Unresponsive => return failure("readiness probe timed out"),
+        .Error { reason } => return failure(reason),
+        .Unreachable => (),
     }
-    let program: str = match options.program {
+    let program: str = match program_override {
         .Some(value) => value.clone(),
         .None => try {
             std.sys.Process.self_path()?
@@ -76,18 +74,18 @@ pub fn ensure_server(socket_path: str, options: EnsureOptions) -> EnsureOutcome 
     } catch {
         error => return failure("cannot spawn background server: ${std.text.show(error)}"),
     }
-    if options.notice {
+    if notice {
         std.sys.Stdio.eprintln(STARTING_SERVER_NOTICE)
     }
     let tail: std.bytes.Bytes = std.bytes.Bytes.new()
     let child_exit: Option<std.sys.Exit> = .None
-    let deadline: u64 = std.sys.Clock.now() + options.deadline_ns
     let outcome: EnsureOutcome = loop {
         drain_stderr(mut child, mut tail)
         let now: u64 = std.sys.Clock.now()
-        if now < deadline {
-            if probe_status_bounded(socket_path, deadline - now) {
-                break EnsureOutcome.Ready { spawned: true }
+        if now < deadline_ns {
+            let remaining: std.time.Duration = std.time.nanos(deadline_ns - now)
+            if probe_status_bounded(socket_path, remaining) is .Answered {
+                break EnsureOutcome.Ready
             }
         }
         if child_exit is .None {
@@ -97,34 +95,31 @@ pub fn ensure_server(socket_path: str, options: EnsureOptions) -> EnsureOutcome 
             }
         }
         let text: str = std.text.from_utf8_lossy(tail.view_of())
-        let detail: str = stderr_detail(text)
         if child_exit is .Some(exit) && !has_lock_race(text) {
-            let reason_detail: str = if detail.is_empty() {
-                "exited before becoming ready (${exit_text(exit)})"
-            } else {
-                detail.clone()
+            let reason_detail: str = match stderr_detail(text) {
+                .Some(value) => value,
+                .None => "exited before becoming ready (${exit_text(exit)})",
             }
             break failure(reason_detail)
         }
         let current: u64 = std.sys.Clock.now()
-        if current >= deadline {
-            let reason_detail: str = if detail.is_empty() {
-                "timed out waiting for readiness"
-            } else {
-                "timed out waiting for readiness: ${detail}"
+        if current >= deadline_ns {
+            let reason_detail: str = match stderr_detail(text) {
+                .Some(value) => "timed out waiting for readiness: ${value}",
+                .None => "timed out waiting for readiness",
             }
             break failure(reason_detail)
         }
-        let remaining: u64 = deadline - current
-        let step: u64 = if options.poll_ns == 0u64 || options.poll_ns > remaining { remaining } else { options.poll_ns }
-        if step > 0u64 {
-            std.sys.Clock.sleep(std.time.nanos(step))
+        let remaining: std.time.Duration = std.time.nanos(deadline_ns - current)
+        let step: std.time.Duration = if options.poll.ns <= 0i64 || options.poll > remaining { remaining } else { options.poll }
+        if step.ns > 0i64 {
+            std.sys.Clock.sleep(step)
         }
     }
     match outcome {
-        .Ready { spawned } => {
+        .Ready => {
             release_ready(move child)
-            EnsureOutcome.Ready { spawned }
+            EnsureOutcome.Ready
         },
         .Failed { reason } => {
             terminate_child(move child)
@@ -140,6 +135,10 @@ priv fn failure(detail: str) -> EnsureOutcome {
     }
 }
 
+priv fn duration_ns(d: std.time.Duration) -> u64 {
+    if d.ns <= 0i64 { 0u64 } else { d.ns.to_u64() }
+}
+
 priv fn exit_text(exit: std.sys.Exit) -> str {
     match exit {
         .Code { code } => "exit code ${code}",
@@ -148,12 +147,12 @@ priv fn exit_text(exit: std.sys.Exit) -> str {
     }
 }
 
-priv fn last_nonempty_line(text: str) -> str {
-    let out: str = ""
+priv fn last_nonempty_line(text: str) -> Option<str> {
+    let out: Option<str> = .None
     for line in text.lines() {
         let trimmed = line.trim()
         if !trimmed.is_empty() {
-            out = trimmed.clone()
+            out = .Some(trimmed.clone())
         }
     }
     out
@@ -167,8 +166,11 @@ priv fn strip_daemon_prefix(line: str) -> str {
     }
 }
 
-priv fn stderr_detail(text: str) -> str {
-    strip_daemon_prefix(last_nonempty_line(text))
+priv fn stderr_detail(text: str) -> Option<str> {
+    match last_nonempty_line(text) {
+        .Some(line) => .Some(strip_daemon_prefix(line)),
+        .None => .None,
+    }
 }
 
 priv fn has_lock_race(text: str) -> bool {
@@ -217,52 +219,54 @@ priv fn poll_child_exit(mut child: std.sys.IoChild) -> Option<std.sys.Exit> {
     }
 }
 
-/// Bounded readiness probe: one non-blocking Status request with valid progress checking until
-/// `timeout_ns`. Never blocks past the timeout, even if a peer accepts and stalls.
-priv fn probe_status_bounded(socket_path: str, timeout_ns: u64) -> bool needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+/// Bounded Status probe: one non-blocking request with progress checking until `timeout`.
+/// Never blocks past the timeout, even if a peer accepts and stalls.
+priv fn probe_status_bounded(socket_path: str, timeout: std.time.Duration) -> ProbeResult needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
     let fd: std.os.Fd = try {
         procheiro_core.connect(socket_path)?
     } catch {
         error => {
             let _ = error
-            return false
+            return ProbeResult.Unreachable
         },
     }
     defer std.sys.Net.close_quiet(move fd)
-    let nonblocking: bool = try {
+    let prepared: std.Result<(), std.sys.IoError> = try {
         std.sys.Net.set_nonblocking(fd, true)?
-        true
+        .Ok(())
     } catch {
-        error => {
-            let _ = error
-            false
-        },
+        error => .Err(error),
     }
-    if !nonblocking {
-        return false
+    match prepared {
+        .Ok { value: _ } => (),
+        .Err { error } => return ProbeResult.Error {
+            reason: "cannot prepare readiness probe: ${std.sys.IoKind.message(error.kind)}",
+        },
     }
     let frame: str = try {
         procheiro_core.encode_request_frame(procheiro_core.Request.new(0u64, procheiro_core.Command.Status))?
     } catch {
-        error => {
-            let _ = error
-            return false
-        },
+        error => return ProbeResult.Error { reason: "cannot encode readiness probe: ${std.text.show(error)}" },
     }
     let bytes: Vec<u8> = std.bytes.of_str(frame)
-    let sent: bool = try {
+    let sent: std.Result<(), std.sys.IoError> = try {
         std.sys.Net.send(fd, bytes)?
-        true
+        .Ok(())
     } catch {
-        error => {
-            let _ = error
-            false
+        error => .Err(error),
+    }
+    match sent {
+        .Ok { value: _ } => (),
+        .Err { error } => {
+            if error.kind is std.sys.IoKind.WouldBlock {
+                return ProbeResult.Unresponsive
+            }
+            return ProbeResult.Error {
+                reason: "readiness probe send failed: ${std.sys.IoKind.message(error.kind)}",
+            }
         },
     }
-    if !sent {
-        return false
-    }
-    let deadline: u64 = std.sys.Clock.now() + timeout_ns
+    let deadline_ns: u64 = std.sys.Clock.now() + duration_ns(timeout)
     let buf: std.bytes.Bytes = std.bytes.Bytes.new()
     loop {
         let received: std.Result<u64, std.sys.IoError> = try {
@@ -273,48 +277,41 @@ priv fn probe_status_bounded(socket_path: str, timeout_ns: u64) -> bool needs { 
         match received {
             .Ok { value } => {
                 if value == 0u64 {
-                    return false
+                    return ProbeResult.Closed
                 }
-                match find_newline(buf.view_of()) {
+                match std.bytes.find_byte_opt(buf.view_of(), 10u8) {
                     .Some(nl) => {
                         let response = try {
                             procheiro_core.decode_response_frame(buf.view_of()[0u64..nl + 1u64])?
                         } catch {
                             error => {
                                 let _ = error
-                                return false
+                                return ProbeResult.Invalid
                             },
                         }
-                        return response.id == 0u64
+                        if response.id == 0u64 {
+                            return ProbeResult.Answered
+                        }
+                        return ProbeResult.Invalid
                     },
                     .None => {
                         if buf.len() >= procheiro_core.MAX_FRAME_BYTES {
-                            return false
+                            return ProbeResult.Invalid
                         }
                     },
                 }
             },
             .Err { error } => {
                 if !(error.kind is std.sys.IoKind.WouldBlock) {
-                    return false
+                    return ProbeResult.Closed
                 }
             },
         }
-        let now: u64 = std.sys.Clock.now()
-        if now >= deadline {
-            return false
+        if std.sys.Clock.now() >= deadline_ns {
+            return ProbeResult.Unresponsive
         }
         std.sys.Clock.sleep(std.time.millis(1))
     }
-}
-
-priv fn find_newline(bytes: [u8]) -> Option<u64> {
-    for i in 0..bytes.len() {
-        if bytes[i] == 10u8 {
-            return .Some(i)
-        }
-    }
-    .None
 }
 
 /// Releases a ready server child: detaches a still-running child so it outlives the client, and
