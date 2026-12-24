@@ -1,8 +1,9 @@
-/// Procheiro workspace: shared core library plus daemon and client binaries. The picker
-/// builds in an isolated verification workspace because Blood 0.0.19 cannot compile the
-/// external `ui` package C sources; run `procheiro-picker/verify.sh`.
+/// Procheiro root workspace: shared core library. The single `procheiro` binary
+/// links the UI native sources and Wayland data-control shim, so it builds in an
+/// isolated workspace because Blood 0.0.19 cannot compile external fetched `ui` C
+/// sources here; run `procheiro/verify.sh` or `procheiro/build.sh`.
 Workspace {
-    members: ["procheiro-core", "procheiro-daemon", "procheiro-client"]
+    members: ["procheiro-core"]
     grants: [
         Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
     ]

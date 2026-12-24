@@ -1,7 +1,0 @@
-/// Procheiro client entry point: CLI commands and doctor.
-namespace procheiro_client
-
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process } {
-    std.sys.Process.ignore_sigpipe()
-    procheiro_client.run_args(std.os.args())
-}

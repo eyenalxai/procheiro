@@ -1,0 +1,436 @@
+/// Omarchy theme loading for the picker. Reads `colors.toml` and `shell.toml`
+/// `[menu]` tokens through `pkg/toml`, resolves `hyprland.*` placeholders app-side,
+/// validates WCAG contrast, and falls back to a built-in palette when tokens are
+/// missing or unreadable.
+namespace procheiro
+
+/// Straight-alpha sRGB colour used by the picker palette.
+@derive(Copy, Show)
+pub struct Rgba {
+    pub red: u8
+    pub green: u8
+    pub blue: u8
+    pub alpha: f32 = 1.0
+}
+
+@derive(Copy, Eq, Show)
+pub enum PalettePolarity {
+    Dark,
+    Light,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ThemeOrigin {
+    Omarchy,
+    Fallback,
+}
+
+/// Picker colour palette derived from Omarchy tokens or the built-in fallback.
+pub struct Palette {
+    pub background: Rgba
+    pub surface: Rgba
+    pub border: Rgba
+    pub text: Rgba
+    pub muted: Rgba
+    pub accent: Rgba
+    pub selected_background: Rgba
+    pub selected_text: Rgba
+    pub selected_border: Rgba
+    pub danger: Rgba
+    pub polarity: PalettePolarity
+    pub origin: ThemeOrigin
+}
+
+priv const CONTRAST_TEXT_MIN: f32 = 4.5
+priv const CONTRAST_ACCENT_MIN: f32 = 4.5
+priv const CONTRAST_BORDER_MIN: f32 = 1.5
+
+priv const DARK_BACKGROUND_RGB: u32 = 0x1a1b26u32
+priv const DARK_SURFACE_RGB: u32 = 0x24283bu32
+priv const DARK_TEXT_RGB: u32 = 0xa9b1d6u32
+priv const DARK_MUTED_RGB: u32 = 0x848cb0u32
+priv const DARK_ACCENT_RGB: u32 = 0x7aa2f7u32
+priv const DARK_DANGER_RGB: u32 = 0xf7768eu32
+priv const LIGHT_BACKGROUND_RGB: u32 = 0xf4f5fau32
+priv const LIGHT_SURFACE_RGB: u32 = 0xe9ebf3u32
+priv const LIGHT_BORDER_RGB: u32 = 0x8b94abu32
+priv const LIGHT_TEXT_RGB: u32 = 0x1b1f2au32
+priv const LIGHT_MUTED_RGB: u32 = 0x596273u32
+priv const LIGHT_ACCENT_RGB: u32 = 0x2b5db3u32
+priv const LIGHT_SELECTED_TEXT_RGB: u32 = 0x1b3f80u32
+priv const LIGHT_DANGER_RGB: u32 = 0xb3261eu32
+priv const DARK_SELECTED_BACKGROUND_ALPHA: f32 = 0.08
+priv const DARK_SELECTED_BORDER_ALPHA: f32 = 0.25
+priv const LIGHT_SELECTED_BACKGROUND_ALPHA: f32 = 0.10
+priv const LIGHT_SELECTED_BORDER_ALPHA: f32 = 0.35
+
+/// Builds an opaque colour from packed `0xRRGGBB`.
+priv fn Rgba.from_rgb(rgb: u32, alpha: f32 = 1.0) -> Rgba {
+    Rgba {
+        red: ((rgb >> 16u32) & 0xFFu32).to_u8()
+        green: ((rgb >> 8u32) & 0xFFu32).to_u8()
+        blue: (rgb & 0xFFu32).to_u8()
+        alpha
+    }
+}
+
+/// Packed `0xRRGGBB` ignoring alpha.
+pub fn Rgba.packed(color: Rgba) -> u32 {
+    (color.red.to_u32() << 16u32) | (color.green.to_u32() << 8u32) | color.blue.to_u32()
+}
+
+/// UI colour conversion for drawing.
+pub fn Rgba.ui(color: Rgba) -> ui.Color {
+    ui.Color.from_rgb(color.packed(), color.alpha)
+}
+
+priv fn mix_channel(from: u8, to: u8, amount: f32) -> u8 {
+    std.f32.round(from.to_f32() + (to.to_f32() - from.to_f32()) * amount).to_u8()
+}
+
+/// Interpolates `from` toward `to` in encoded sRGB, preserving `from`'s alpha.
+priv fn Rgba.mix(from: Rgba, to: Rgba, amount: f32) -> Rgba {
+    let clamped = std.f32.clamp(amount, 0.0, 1.0)
+    Rgba {
+        red: mix_channel(from.red, to.red, clamped)
+        green: mix_channel(from.green, to.green, clamped)
+        blue: mix_channel(from.blue, to.blue, clamped)
+        alpha: from.alpha + (to.alpha - from.alpha) * clamped
+    }
+}
+
+/// Composites `foreground` over opaque `background` and returns an opaque colour.
+priv fn Rgba.over(background: Rgba, foreground: Rgba) -> Rgba {
+    let alpha = std.f32.clamp(foreground.alpha, 0.0, 1.0)
+    Rgba {
+        red: mix_channel(background.red, foreground.red, alpha)
+        green: mix_channel(background.green, foreground.green, alpha)
+        blue: mix_channel(background.blue, foreground.blue, alpha)
+        alpha: 1.0
+    }
+}
+
+priv fn linear_channel(value: u8) -> f32 {
+    let scaled = value.to_f32() / 255.0
+    if scaled <= 0.04045 {
+        scaled / 12.92
+    } else {
+        ((scaled + 0.055) / 1.055).pow(2.4)
+    }
+}
+
+/// Relative luminance of an opaque colour, used to pick a light/dark fallback.
+priv fn Rgba.luminance(color: Rgba) -> f32 {
+    0.2126 * linear_channel(color.red) + 0.7152 * linear_channel(color.green) + 0.0722 * linear_channel(color.blue)
+}
+
+priv fn fallback_palette(polarity: PalettePolarity) -> Palette {
+    match polarity {
+        .Light => Palette {
+            background: Rgba.from_rgb(LIGHT_BACKGROUND_RGB)
+            surface: Rgba.from_rgb(LIGHT_SURFACE_RGB)
+            border: Rgba.from_rgb(LIGHT_BORDER_RGB)
+            text: Rgba.from_rgb(LIGHT_TEXT_RGB)
+            muted: Rgba.from_rgb(LIGHT_MUTED_RGB)
+            accent: Rgba.from_rgb(LIGHT_ACCENT_RGB)
+            selected_background: Rgba.from_rgb(LIGHT_ACCENT_RGB, LIGHT_SELECTED_BACKGROUND_ALPHA)
+            selected_text: Rgba.from_rgb(LIGHT_SELECTED_TEXT_RGB)
+            selected_border: Rgba.from_rgb(LIGHT_ACCENT_RGB, LIGHT_SELECTED_BORDER_ALPHA)
+            danger: Rgba.from_rgb(LIGHT_DANGER_RGB)
+            polarity: .Light
+            origin: .Fallback
+        }
+        .Dark => Palette {
+            background: Rgba.from_rgb(DARK_BACKGROUND_RGB)
+            surface: Rgba.from_rgb(DARK_SURFACE_RGB)
+            border: Rgba.from_rgb(DARK_ACCENT_RGB)
+            text: Rgba.from_rgb(DARK_TEXT_RGB)
+            muted: Rgba.from_rgb(DARK_MUTED_RGB)
+            accent: Rgba.from_rgb(DARK_ACCENT_RGB)
+            selected_background: Rgba.from_rgb(DARK_TEXT_RGB, DARK_SELECTED_BACKGROUND_ALPHA)
+            selected_text: Rgba.from_rgb(DARK_ACCENT_RGB)
+            selected_border: Rgba.from_rgb(DARK_ACCENT_RGB, DARK_SELECTED_BORDER_ALPHA)
+            danger: Rgba.from_rgb(DARK_DANGER_RGB)
+            polarity: .Dark
+            origin: .Fallback
+        }
+    }
+}
+
+pub fn Palette.fallback() -> Palette {
+    fallback_palette(.Dark)
+}
+
+pub fn Palette.fallback_for(polarity: PalettePolarity) -> Palette {
+    fallback_palette(polarity)
+}
+
+priv fn hex_nibble(code: u32) -> i32 {
+    if code >= 48u32 && code <= 57u32 { (code - 48u32).to_i32() }
+    else if code >= 97u32 && code <= 102u32 { (code - 97u32 + 10u32).to_i32() }
+    else if code >= 65u32 && code <= 70u32 { (code - 65u32 + 10u32).to_i32() }
+    else { -1i32 }
+}
+
+priv fn parse_hex_color(raw: str) -> Option<u32> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return .None }
+    let start: u64 = try { trimmed.find("#")? + 1u64 } catch { NotFound {} => 0u64 }
+    if start + 6u64 > trimmed.len() { return .None }
+    let value: u32 = 0u32
+    for i in 0..6u64 {
+        let nibble = hex_nibble(trimmed.byte(start + i).to_u32())
+        if nibble < 0i32 { return .None }
+        value = (value << 4u32) | nibble.to_u32()
+    }
+    .Some(value)
+}
+
+priv fn empty_table() -> toml.Value {
+    toml.Value.Table { entries: Vec.new<toml.Entry>() }
+}
+
+priv fn parse_document(text: str) -> toml.Value {
+    if text.trim().is_empty() { return empty_table() }
+    try {
+        toml.parse(text)?
+    } catch {
+        toml.Error { .. } => empty_table(),
+    }
+}
+
+priv fn table_string(doc: toml.Value, section: str, key: str) -> Option<str> {
+    if section.is_empty() { return doc.get_str(key) }
+    match doc.get_table(section) {
+        .Some(table) => table.get_str(key),
+        .None => .None,
+    }
+}
+
+priv fn number_from_value(value: toml.Value) -> Option<f64> {
+    match value {
+        toml.Value.Float { v: number } => .Some(number),
+        toml.Value.Int { v: number } => .Some(number.to_f64()),
+        _ => .None,
+    }
+}
+
+priv fn doc_number(doc: toml.Value, section: str, key: str) -> Option<f64> {
+    let value: Option<toml.Value> = if section.is_empty() {
+        doc.get(key)
+    } else {
+        match doc.get_table(section) {
+            .Some(table) => table.get(key),
+            .None => .None,
+        }
+    }
+    match value {
+        .Some(found) => number_from_value(found),
+        .None => .None,
+    }
+}
+
+priv fn parse_alpha(shell: toml.Value, key: str, fallback: f32) -> f32 {
+    let .Some(number) = doc_number(shell, "menu", key) else { return fallback }
+    let value = number.to_f32()
+    if !std.f32.is_finite(value) || value < 0.0 || value > 1.0 { fallback } else { value }
+}
+
+priv fn colors_hex(colors: toml.Value, key: str) -> Option<str> {
+    colors.get_str(key)
+}
+
+priv fn resolve_color(colors: toml.Value, shell: toml.Value, raw: Option<str>) -> Option<u32> {
+    let .Some(value) = raw else { return .None }
+    let trimmed = value.trim()
+    if trimmed.starts_with("hyprland.") {
+        let suffix = trimmed[9u64..trimmed.len()].trim()
+        if table_string(shell, "hyprland", suffix) is .Some(found) {
+            if parse_hex_color(found) is .Some(rgb) { return .Some(rgb) }
+        }
+        let underscored = suffix.replace("-", "_")
+        if table_string(colors, "", underscored) is .Some(found) {
+            if parse_hex_color(found) is .Some(rgb) { return .Some(rgb) }
+        }
+        if table_string(colors, "", suffix) is .Some(found) {
+            if parse_hex_color(found) is .Some(rgb) { return .Some(rgb) }
+        }
+        for key in ["active_border_color", "accent", "foreground"] {
+            if table_string(colors, "", key) is .Some(found) {
+                if parse_hex_color(found) is .Some(rgb) { return .Some(rgb) }
+            }
+        }
+        return .None
+    }
+    parse_hex_color(trimmed)
+}
+
+priv struct MenuToken {
+    menu_key: str
+    colors_key: str
+    fallback_rgb: u32
+    alpha_key: str
+    fallback_alpha: f32
+}
+
+priv fn menu_color(colors: toml.Value, shell: toml.Value, token: MenuToken) -> Rgba {
+    let raw: Option<str> = match table_string(shell, "menu", token.menu_key) {
+        .Some(value) => .Some(value),
+        .None => colors_hex(colors, token.colors_key),
+    }
+    let rgb = match resolve_color(colors, shell, raw) {
+        .Some(value) => value,
+        .None => token.fallback_rgb,
+    }
+    let alpha = parse_alpha(shell, token.alpha_key, token.fallback_alpha)
+    Rgba.from_rgb(rgb, alpha)
+}
+
+/// Builds a contrast-validated palette from Omarchy `colors.toml` and `shell.toml` text.
+/// Missing tokens use built-in defaults; a palette whose primary text fails AA contrast
+/// falls back to the built-in palette.
+pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
+    if colors.trim().is_empty() && shell.trim().is_empty() {
+        return Palette.fallback()
+    }
+    let colors_doc = parse_document(colors)
+    let shell_doc = parse_document(shell)
+    let background = menu_color(colors_doc, shell_doc, MenuToken {
+        menu_key: "background", colors_key: "background", fallback_rgb: DARK_BACKGROUND_RGB
+        alpha_key: "background-alpha", fallback_alpha: 1.0
+    })
+    let text = menu_color(colors_doc, shell_doc, MenuToken {
+        menu_key: "text", colors_key: "foreground", fallback_rgb: DARK_TEXT_RGB
+        alpha_key: "text-alpha", fallback_alpha: 1.0
+    })
+    let border = menu_color(colors_doc, shell_doc, MenuToken {
+        menu_key: "border", colors_key: "accent", fallback_rgb: DARK_ACCENT_RGB
+        alpha_key: "border-alpha", fallback_alpha: 1.0
+    })
+    let selected_background = menu_color(colors_doc, shell_doc, MenuToken {
+        menu_key: "selected-background", colors_key: "foreground", fallback_rgb: DARK_TEXT_RGB
+        alpha_key: "selected-background-alpha", fallback_alpha: DARK_SELECTED_BACKGROUND_ALPHA
+    })
+    let selected_text = menu_color(colors_doc, shell_doc, MenuToken {
+        menu_key: "selected-text", colors_key: "accent", fallback_rgb: DARK_ACCENT_RGB
+        alpha_key: "selected-text-alpha", fallback_alpha: 1.0
+    })
+    let selected_border = menu_color(colors_doc, shell_doc, MenuToken {
+        menu_key: "selected-border", colors_key: "accent", fallback_rgb: DARK_ACCENT_RGB
+        alpha_key: "selected-border-alpha", fallback_alpha: DARK_SELECTED_BORDER_ALPHA
+    })
+    let danger_rgb = match resolve_color(colors_doc, shell_doc, colors_hex(colors_doc, "red")) {
+        .Some(rgb) => rgb,
+        .None => DARK_DANGER_RGB,
+    }
+    let muted_rgb = match resolve_color(colors_doc, shell_doc, colors_hex(colors_doc, "muted")) {
+        .Some(rgb) => rgb,
+        .None => DARK_MUTED_RGB,
+    }
+    let accent_rgb = match resolve_color(colors_doc, shell_doc, colors_hex(colors_doc, "accent")) {
+        .Some(rgb) => rgb,
+        .None => DARK_ACCENT_RGB,
+    }
+    let blended_surface = Rgba.mix(background, text, 0.07)
+    let surface = Rgba {
+        red: blended_surface.red
+        green: blended_surface.green
+        blue: blended_surface.blue
+        alpha: 1.0
+    }
+    let polarity: PalettePolarity = match colors_doc.get_str("mode") {
+        .Some(mode) => if mode.trim() == "light" { PalettePolarity.Light } else { PalettePolarity.Dark },
+        .None => if Rgba.luminance(background) > 0.5 { PalettePolarity.Light } else { PalettePolarity.Dark },
+    }
+    let palette = Palette {
+        background
+        surface
+        border
+        text
+        muted: Rgba.from_rgb(muted_rgb, 1.0)
+        accent: Rgba.from_rgb(accent_rgb, 1.0)
+        selected_background
+        selected_text
+        selected_border
+        danger: Rgba.from_rgb(danger_rgb, 1.0)
+        polarity
+        origin: .Omarchy
+    }
+    palette.validated()
+}
+
+priv fn Palette.validated(p: Palette) -> Palette {
+    let base = Rgba.over(Palette.fallback().background, p.background)
+    if ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, p.text).packed()) < CONTRAST_TEXT_MIN {
+        return Palette.fallback_for(p.polarity)
+    }
+    let out = p
+    let muted_ok = ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, out.muted).packed()) >= CONTRAST_TEXT_MIN
+        && out.muted.alpha >= 0.999
+    if !muted_ok {
+        let mixed = Rgba.mix(base, out.text, 0.72)
+        out.muted = if ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, mixed).packed()) >= CONTRAST_TEXT_MIN {
+            mixed
+        } else {
+            out.text
+        }
+    }
+    if ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, out.accent).packed()) < CONTRAST_ACCENT_MIN {
+        out.accent = out.text
+    }
+    if ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, out.danger).packed()) < CONTRAST_TEXT_MIN {
+        out.danger = out.text
+    }
+    let selected_eff = Rgba.over(base, out.selected_background)
+    if ui.tokens.contrast_ratio(selected_eff.packed(), Rgba.over(selected_eff, out.selected_text).packed()) < CONTRAST_TEXT_MIN {
+        out.selected_text = out.text
+    }
+    if ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, out.border).packed()) < CONTRAST_BORDER_MIN {
+        out.border = out.muted
+    }
+    if ui.tokens.contrast_ratio(selected_eff.packed(), Rgba.over(selected_eff, out.selected_border).packed()) < CONTRAST_BORDER_MIN {
+        out.selected_border = out.accent
+    }
+    out
+}
+
+pub fn Palette.contrast_ok(p: Palette) -> bool {
+    let base = Rgba.over(Palette.fallback().background, p.background)
+    let selected_eff = Rgba.over(base, p.selected_background)
+    ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, p.text).packed()) >= CONTRAST_TEXT_MIN
+        && ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, p.muted).packed()) >= CONTRAST_TEXT_MIN
+        && ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, p.accent).packed()) >= CONTRAST_ACCENT_MIN
+        && ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, p.danger).packed()) >= CONTRAST_TEXT_MIN
+        && ui.tokens.contrast_ratio(selected_eff.packed(), Rgba.over(selected_eff, p.selected_text).packed()) >= CONTRAST_TEXT_MIN
+        && ui.tokens.contrast_ratio(base.packed(), Rgba.over(base, p.border).packed()) >= CONTRAST_BORDER_MIN
+        && ui.tokens.contrast_ratio(selected_eff.packed(), Rgba.over(selected_eff, p.selected_border).packed()) >= CONTRAST_BORDER_MIN
+}
+
+pub fn Palette.ui_theme(p: Palette) -> ui.tokens.Theme {
+    match p.polarity {
+        .Light => ui.tokens.Theme.Light,
+        .Dark => ui.tokens.Theme.Dark,
+    }
+}
+
+priv fn read_text_or(path: str, fallback: str) -> str needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => fallback.clone(),
+        std.Malformed { .. } => fallback.clone(),
+    }
+}
+
+pub fn Palette.load_from_dir(dir: str) -> Palette needs { std.sys.Fs } {
+    let colors = read_text_or(std.path.join(dir, "colors.toml"), "")
+    let shell = read_text_or(std.path.join(dir, "shell.toml"), "")
+    Palette.from_omarchy(colors, shell)
+}
+
+pub fn Palette.load_current() -> Palette needs { std.sys.Env, std.sys.Fs } {
+    match std.sys.state_dir() {
+        .Some(base) => Palette.load_from_dir(std.path.join(base, "omarchy/current/theme")),
+        .None => Palette.fallback(),
+    }
+}

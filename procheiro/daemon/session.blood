@@ -1,0 +1,463 @@
+/// Real Wayland session adapter: connects the C shim to the pure clipboard state
+/// machine, translates shim events to machine inputs, executes machine actions
+/// against the shim, and pumps nonblocking captures and async send writes.
+namespace procheiro
+
+/// Session connection failure with a bounded diagnostic message.
+@derive(std.Eq, std.Show)
+pub enum ConnectError {
+    Failed { message: str },
+}
+
+/// Live data-control session. The shim owns proxies and event transport; the
+/// machine owns capture, restore, self-echo, and async send state.
+pub struct Session {
+    priv handle: u64,
+    priv machine: procheiro.Machine,
+    priv outcomes: Vec<procheiro.Outcome>,
+    priv capture_fds: Map<u64, i32>,
+    priv closed: bool,
+    priv last_error: Option<str>,
+}
+
+priv fn shim_event_input(handle: u64) -> Option<procheiro.Input> needs { procheiro.Shim } {
+    let ev = procheiro.Shim.next(handle)
+    if ev == procheiro.EV_NONE {
+        return .None
+    }
+    if ev == procheiro.EV_OFFER {
+        return .Some(procheiro.Input.Offer {
+            seat: procheiro.Shim.ev_seat(handle),
+            offer: procheiro.Shim.ev_offer(handle),
+        })
+    }
+    if ev == procheiro.EV_MIME {
+        return .Some(procheiro.Input.OfferMime {
+            offer: procheiro.Shim.ev_offer(handle),
+            mime: procheiro.event_mime(handle),
+        })
+    }
+    if ev == procheiro.EV_SELECTION {
+        let kind = if procheiro.Shim.ev_selection_kind(handle) == procheiro.KIND_PRIMARY {
+            procheiro.SelectionKind.Primary
+        } else {
+            procheiro.SelectionKind.Regular
+        }
+        return .Some(procheiro.Input.Selection {
+            seat: procheiro.Shim.ev_seat(handle),
+            kind,
+            offer: procheiro.Shim.ev_offer(handle),
+        })
+    }
+    if ev == procheiro.EV_DEVICE_REMOVED {
+        return .Some(procheiro.Input.DeviceRemoved {
+            seat: procheiro.Shim.ev_seat(handle),
+        })
+    }
+    if ev == procheiro.EV_SOURCE_SEND {
+        let source = procheiro.Shim.ev_source(handle)
+        let mime = procheiro.event_mime(handle)
+        let fd = procheiro.Shim.ev_fd(handle)
+        return .Some(procheiro.Input.SourceSend { source, mime, fd })
+    }
+    if ev == procheiro.EV_SOURCE_CANCELLED {
+        return .Some(procheiro.Input.SourceCancelled {
+            source: procheiro.Shim.ev_source(handle),
+        })
+    }
+    if ev == procheiro.EV_SEAT_ADDED {
+        return .Some(procheiro.Input.SeatAdded {
+            seat: procheiro.Shim.ev_seat(handle),
+        })
+    }
+    .None
+}
+
+/// Tracks failed restore sources so pending source offers and commit are aborted
+/// after a create or offer failure. Source ids are monotonic and never reused.
+pub struct ActionGate {
+    priv failed_sources: Set<u64>,
+}
+
+pub fn ActionGate.new() -> ActionGate {
+    ActionGate { failed_sources: Set.new<u64>() }
+}
+
+pub fn ActionGate.mark_failed(mut g: ActionGate, source: u64) {
+    let _ = g.failed_sources.insert(source)
+}
+
+pub fn ActionGate.mark_destroyed(mut g: ActionGate, source: u64) {
+    let _ = g.failed_sources.remove(source)
+}
+
+pub fn ActionGate.allows(g: ActionGate, action: procheiro.Action) -> bool {
+    match action {
+        .SourceOffer { source, .. } => !g.failed_sources.contains(source),
+        .CommitSource { source } => !g.failed_sources.contains(source),
+        .DestroyOffer { .. } | .Receive { .. } | .CloseFd { .. } | .CreateSource { .. } | .DestroySource { .. } | .WriteSend { .. } => true,
+    }
+}
+
+priv fn remove_capture_fd(mut s: Session, fd: i32) {
+    let jobs = s.capture_fds.keys()
+    for job in jobs {
+        if s.capture_fds.get_cloned(job) is .Some(mapped) && mapped == fd {
+            let _ = s.capture_fds.remove(job)
+        }
+    }
+}
+
+priv fn record_source_failure(mut gate: ActionGate, mut feedback: Vec<procheiro.Input>, source: u64, stage: procheiro.SourceStage) {
+    ActionGate.mark_failed(mut gate, source)
+    feedback.push(procheiro.Input.SourceFailed { source, stage })
+}
+
+priv fn action_create_source(mut s: Session, source: u64, seat: i32, primary: bool, mut gate: ActionGate, mut feedback: Vec<procheiro.Input>) needs { procheiro.Shim } {
+    let kind = if primary {
+        procheiro.KIND_PRIMARY
+    } else {
+        procheiro.KIND_REGULAR
+    }
+    let rc = procheiro.Shim.source_new(s.handle, seat, kind, source)
+    if rc < 0i32 {
+        record_source_failure(mut gate, mut feedback, source, procheiro.SourceStage.Create)
+    }
+}
+
+priv fn action_source_offer(mut s: Session, source: u64, mime: str, mut gate: ActionGate, mut feedback: Vec<procheiro.Input>) needs { procheiro.Shim } {
+    let mime_bytes = std.bytes.of_str(mime)
+    let rc = procheiro.Shim.source_offer(s.handle, source, mime_bytes.view_of())
+    if rc < 0i32 {
+        record_source_failure(mut gate, mut feedback, source, procheiro.SourceStage.Offer)
+    }
+}
+
+priv fn action_commit_source(mut s: Session, source: u64, mut gate: ActionGate, mut feedback: Vec<procheiro.Input>) needs { procheiro.Shim } {
+    let rc = procheiro.Shim.source_commit(s.handle, source)
+    if rc < 0i32 {
+        record_source_failure(mut gate, mut feedback, source, procheiro.SourceStage.Commit)
+    }
+}
+
+priv fn action_destroy_source(mut s: Session, source: u64, mut gate: ActionGate) needs { procheiro.Shim } {
+    ActionGate.mark_destroyed(mut gate, source)
+    let _ = procheiro.Shim.source_destroy(s.handle, source)
+}
+
+priv fn action_write_send(mut feedback: Vec<procheiro.Input>, outbound: u64, fd: i32, bytes: [u8]) needs { procheiro.Shim } {
+    let rc = procheiro.Shim.try_write(fd, bytes)
+    if rc > 0i32 {
+        feedback.push(procheiro.Input.SendWrote {
+            outbound,
+            written: rc.to_u64(),
+        })
+    } else if rc == -2i32 {
+        feedback.push(procheiro.Input.SendBlocked { outbound })
+    } else {
+        feedback.push(procheiro.Input.SendFailed { outbound })
+    }
+}
+
+priv fn execute_actions(mut s: Session, move actions: Vec<procheiro.Action>, mut feedback: Vec<procheiro.Input>) needs { procheiro.Shim } {
+    let gate = ActionGate.new()
+    for action in move actions {
+        let allowed = ActionGate.allows(gate, action)
+        if !allowed {
+            continue
+        }
+        match move action {
+            .DestroyOffer { offer } => {
+                let _ = procheiro.Shim.offer_destroy(s.handle, offer)
+            },
+            .Receive { job, offer, mime } => {
+                let mime_bytes = std.bytes.of_str(mime)
+                let fd = procheiro.Shim.receive(s.handle, offer, mime_bytes.view_of())
+                if fd >= 0i32 {
+                    s.capture_fds.insert(job, fd)
+                    feedback.push(procheiro.Input.CaptureOpened { job, fd })
+                } else {
+                    feedback.push(procheiro.Input.CaptureFailed { job })
+                }
+            },
+            .CloseFd { fd } => {
+                procheiro.Shim.close_fd(fd)
+                remove_capture_fd(mut s, fd)
+            },
+            .CreateSource { source, seat, primary } => action_create_source(mut s, source, seat, primary, mut gate, mut feedback),
+            .SourceOffer { source, mime } => action_source_offer(mut s, source, mime, mut gate, mut feedback),
+            .CommitSource { source } => action_commit_source(mut s, source, mut gate, mut feedback),
+            .DestroySource { source } => action_destroy_source(mut s, source, mut gate),
+            .WriteSend { outbound, fd, bytes } => action_write_send(mut feedback, outbound, fd, bytes.view_of()),
+        }
+    }
+}
+
+/// Runs machine inputs in FIFO order; action feedback is processed before later inputs.
+priv fn run_inputs(mut s: Session, move inputs: Vec<procheiro.Input>) needs { procheiro.Shim } {
+    let pending = inputs
+    pending.reverse()
+    let running = true
+    while running {
+        let next_input = pending.try_pop()
+        if next_input is .Some(input) {
+            let st = procheiro.Machine.handle(mut s.machine, move input)
+            let actions = st.actions
+            let outcomes = st.outcomes
+            s.outcomes.append_move(move outcomes)
+            let feedback: Vec<procheiro.Input> = Vec.new<procheiro.Input>()
+            execute_actions(mut s, move actions, mut feedback)
+            feedback.reverse()
+            pending.append_move(move feedback)
+        } else {
+            running = false
+        }
+    }
+}
+
+priv fn drain_shim_queue(mut s: Session) needs { procheiro.Shim } {
+    let inputs: Vec<procheiro.Input> = Vec.new<procheiro.Input>()
+    let draining = true
+    while draining {
+        if procheiro.Shim.pending(s.handle) > 0i32 {
+            let converted = shim_event_input(s.handle)
+            if converted is .Some(input) {
+                inputs.push(input)
+            }
+        } else {
+            draining = false
+        }
+    }
+    if inputs.len() > 0u64 {
+        run_inputs(mut s, move inputs)
+    }
+}
+
+priv fn first_capture_fd(s: Session) -> Option<i32> {
+    let jobs = s.capture_fds.keys()
+    for job in jobs {
+        if s.capture_fds.get_cloned(job) is .Some(fd) {
+            return .Some(fd)
+        }
+    }
+    .None
+}
+
+priv fn read_captures(mut s: Session) needs { procheiro.Shim } {
+    let jobs = s.capture_fds.keys()
+    for job in jobs {
+        let mapped = s.capture_fds.get_cloned(job)
+        if mapped is .Some(fd) {
+            let buf: [u8; 16384] = [0u8; 16384]
+            let n = procheiro.Shim.try_read(fd, mut buf)
+            if n > 0i32 {
+                let len: u64 = if n.to_u64() > 16384u64 { 16384u64 } else { n.to_u64() }
+                let chunk: Vec<u8> = Vec.with_capacity(len)
+                chunk.push_bytes(buf[0..len])
+                let queue: Vec<procheiro.Input> = Vec.new<procheiro.Input>()
+                queue.push(procheiro.Input.CaptureChunk { job, bytes: chunk })
+                run_inputs(mut s, move queue)
+            } else if n == 0i32 {
+                let queue: Vec<procheiro.Input> = Vec.new<procheiro.Input>()
+                queue.push(procheiro.Input.CaptureEof { job })
+                run_inputs(mut s, move queue)
+            } else if n == -1i32 {
+                let queue: Vec<procheiro.Input> = Vec.new<procheiro.Input>()
+                queue.push(procheiro.Input.CaptureFailed { job })
+                run_inputs(mut s, move queue)
+            }
+        }
+    }
+}
+
+/// Connects the shim, binds the data-control device(s), drains the initial
+/// selection snapshot into the machine, and marks snapshot draining complete so
+/// restores only arm self-echo expectations afterwards.
+pub fn Session.connect(prefer: i32, move config: procheiro.Config) -> Session needs { procheiro.Shim } fails { ConnectError } {
+    let handle = procheiro.Shim.connect(prefer)
+    if handle == 0u64 {
+        let message = procheiro_core.bound_message(procheiro.error_message(0u64), 512u64)
+        fail ConnectError.Failed { message }
+    }
+    let machine = procheiro.Machine.new(move config)
+    let session = Session {
+        handle,
+        machine,
+        outcomes: Vec.new<procheiro.Outcome>(),
+        capture_fds: Map.new<u64, i32>(),
+        closed: false,
+        last_error: .None,
+    }
+    let clock: Vec<procheiro.Input> = Vec.new<procheiro.Input>()
+    clock.push(procheiro.Input.Tick {
+        now_ms: procheiro.Shim.now_ms(),
+    })
+    run_inputs(mut session, move clock)
+    drain_shim_queue(mut session)
+    let drained: Vec<procheiro.Input> = Vec.new<procheiro.Input>()
+    drained.push(procheiro.Input.SnapshotDrained)
+    run_inputs(mut session, move drained)
+    session
+}
+
+/// Selected protocol constant (`wayland.PROTO_EXT` or `PROTO_WLR`).
+pub fn Session.protocol(s: Session) -> i32 needs { procheiro.Shim } {
+    procheiro.Shim.protocol(s.handle)
+}
+
+/// Bound wlr manager version, or `0` on the ext path.
+pub fn Session.wlr_version(s: Session) -> i32 needs { procheiro.Shim } {
+    procheiro.Shim.wlr_version(s.handle)
+}
+
+/// Number of bound seats.
+pub fn Session.seat_count(s: Session) -> i32 needs { procheiro.Shim } {
+    procheiro.Shim.seat_count(s.handle)
+}
+
+/// Seat name label for diagnostics.
+pub fn Session.seat_label(s: Session, seat: i32) -> str needs { procheiro.Shim } {
+    procheiro.seat_label(s.handle, seat)
+}
+
+/// Last backend error text, or `.None` if no backend error has occurred.
+pub fn Session.last_error(s: Session) -> Option<str> {
+    s.last_error.clone()
+}
+
+/// True after `close` ran.
+pub fn Session.is_closed(s: Session) -> bool {
+    s.closed
+}
+
+/// Drains pending shim events first, then requests a fresh-source restore.
+pub fn Session.restore(mut s: Session, seat: i32, move offers: Vec<procheiro.RestoreOffer>) needs { procheiro.Shim } {
+    if s.closed {
+        return
+    }
+    drain_shim_queue(mut s)
+    let queue: Vec<procheiro.Input> = Vec.new<procheiro.Input>()
+    queue.push(procheiro.Input.Restore { seat, offers })
+    run_inputs(mut s, move queue)
+}
+
+/// Pumps one event loop turn: timeouts, captures, async send retries, Wayland
+/// events, and nonblocking capture reads. Returns false when the backend fails.
+pub fn Session.poll(mut s: Session, timeout_ms: i32) -> bool needs { procheiro.Shim } {
+    if s.closed {
+        return false
+    }
+    let wait_budget: i32 = if timeout_ms < 0i32 { 0i32 } else { timeout_ms }
+
+    let tick_inputs: Vec<procheiro.Input> = Vec.new<procheiro.Input>()
+    tick_inputs.push(procheiro.Input.Tick {
+        now_ms: procheiro.Shim.now_ms(),
+    })
+    run_inputs(mut s, move tick_inputs)
+
+    if procheiro.Machine.has_pending_sends(s.machine) {
+        let pump_inputs: Vec<procheiro.Input> = Vec.new<procheiro.Input>()
+        pump_inputs.push(procheiro.Input.Pump)
+        run_inputs(mut s, move pump_inputs)
+    }
+    read_captures(mut s)
+
+    let base_wait: i32 = if procheiro.Machine.has_pending_sends(s.machine) && wait_budget > 10i32 {
+        10i32
+    } else {
+        wait_budget
+    }
+    let capture_fds = s.capture_fds.len()
+    let wait_for: i32 = if capture_fds > 0u64 && base_wait > 50i32 { 50i32 } else { base_wait }
+    let watch_fd = first_capture_fd(s)
+    let ready = procheiro.wait_for(s.handle, wait_for, watch_fd)
+    if ready < 0i32 {
+        s.last_error = .Some(procheiro.error_message(s.handle))
+        return false
+    }
+    if (ready & procheiro.READY_WAYLAND) != 0i32 {
+        drain_shim_queue(mut s)
+    }
+    read_captures(mut s)
+    if procheiro.Machine.has_pending_sends(s.machine) {
+        let pump_inputs: Vec<procheiro.Input> = Vec.new<procheiro.Input>()
+        pump_inputs.push(procheiro.Input.Pump)
+        run_inputs(mut s, move pump_inputs)
+    }
+    true
+}
+
+/// Pauses or resumes clipboard capture at the state machine boundary. Pausing
+/// cancels in-flight captures and destroys pending offers without requesting or
+/// reading payloads; resuming discards events queued while paused first.
+pub fn Session.set_paused(mut s: Session, paused: bool) needs { procheiro.Shim } {
+    if s.closed {
+        return
+    }
+    if paused {
+        let queue: Vec<procheiro.Input> = Vec.new<procheiro.Input>()
+        queue.push(procheiro.Input.Pause)
+        run_inputs(mut s, move queue)
+        drain_shim_queue(mut s)
+    } else {
+        drain_shim_queue(mut s)
+        let queue: Vec<procheiro.Input> = Vec.new<procheiro.Input>()
+        queue.push(procheiro.Input.Resume)
+        run_inputs(mut s, move queue)
+    }
+}
+
+/// True while a capture pipe or async restore send still needs pumping.
+pub fn Session.has_pending_work(s: Session) -> bool {
+    !s.capture_fds.is_empty() || procheiro.Machine.has_pending_sends(s.machine)
+}
+
+/// Clears the regular selection on every seat where the daemon owns a live source,
+/// drops the owned source records and echo expectations, and answers whether a clear
+/// was issued successfully.
+pub fn Session.clear_owned_selection(mut s: Session) -> bool needs { procheiro.Shim } {
+    if s.closed {
+        return false
+    }
+    drain_shim_queue(mut s)
+    let seats: Vec<i32> = procheiro.Machine.owned_regular_seats(s.machine)
+    if seats.is_empty() {
+        return false
+    }
+    let all_ok = true
+    for seat in seats {
+        let rc = procheiro.Shim.clear_selection(s.handle, seat, procheiro.KIND_REGULAR)
+        if rc < 0i32 {
+            all_ok = false
+        }
+    }
+    let queue: Vec<procheiro.Input> = Vec.new<procheiro.Input>()
+    queue.push(procheiro.Input.ClearOwnedSelection)
+    run_inputs(mut s, move queue)
+    all_ok
+}
+
+/// Returns and clears outcomes produced since the last call.
+pub fn Session.take_outcomes(mut s: Session) -> Vec<procheiro.Outcome> {
+    std.mem.replace(mut s.outcomes, Vec.new<procheiro.Outcome>())
+}
+
+/// Runs machine shutdown cleanup and destroys the shim connection.
+pub fn Session.close(mut s: Session) needs { procheiro.Shim } {
+    if s.closed {
+        return
+    }
+    let queue: Vec<procheiro.Input> = Vec.new<procheiro.Input>()
+    queue.push(procheiro.Input.Shutdown)
+    run_inputs(mut s, move queue)
+    let jobs = s.capture_fds.keys()
+    for job in jobs {
+        let mapped = s.capture_fds.remove(job)
+        if mapped is .Some(fd) {
+            procheiro.Shim.close_fd(fd)
+        }
+    }
+    procheiro.Shim.destroy(s.handle)
+    s.handle = 0u64
+    s.closed = true
+}

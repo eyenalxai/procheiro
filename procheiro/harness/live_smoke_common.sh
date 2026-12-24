@@ -1,0 +1,213 @@
+#!/bin/sh
+# Shared setup and assertions for the live Hyprland Procheiro smoke scripts.
+# Source this file after defining ROOT; it uses POSIX sh only.
+
+BLOOD_SRC="${BLOOD_SRC:-/home/ulezot/Projects/other/blood}"
+BLOOD_CC="${BLOOD_CC:-$HOME/.local/bin/wgpu-cc}"
+PROCHEIRO_BIN="${PROCHEIRO_BIN:-}"
+
+live_require_prerequisites() {
+    if [ -z "${WAYLAND_DISPLAY:-}" ] || [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+        echo "live smoke prerequisite missing: WAYLAND_DISPLAY/XDG_RUNTIME_DIR is not set" >&2
+        exit 2
+    fi
+    if ! command -v hyprctl >/dev/null 2>&1 || ! hyprctl version >/dev/null 2>&1; then
+        echo "live smoke prerequisite missing: no reachable Hyprland session" >&2
+        exit 2
+    fi
+    for tool in "$@"; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+            echo "live smoke prerequisite missing: $tool unavailable" >&2
+            exit 2
+        fi
+    done
+}
+
+live_require_build_prerequisites() {
+    label="${1:-live smoke}"
+    if [ -z "${PROCHEIRO_BIN:-}" ]; then
+        command -v blood >/dev/null 2>&1 || {
+            echo "$label prerequisite missing: blood unavailable" >&2
+            exit 2
+        }
+        [ -x "$BLOOD_CC" ] || {
+            echo "$label prerequisite missing: BLOOD_CC wrapper $BLOOD_CC" >&2
+            exit 2
+        }
+        [ -d "$BLOOD_SRC/pkg/ui" ] || {
+            echo "$label prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/ui" >&2
+            exit 2
+        }
+        [ -d "$BLOOD_SRC/pkg/abi" ] || {
+            echo "$label prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/abi" >&2
+            exit 2
+        }
+        [ -d "$BLOOD_SRC/pkg/toml" ] || {
+            echo "$label prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/toml" >&2
+            exit 2
+        }
+    fi
+}
+
+# POSIX-safe random payload suffix; scripts that source this file require python3.
+live_nonce() {
+    python3 -c 'import os; print(os.urandom(6).hex())'
+}
+
+snapshot_host_config() {
+    {
+        find "$HOME/.config/hypr" "$HOME/.config/omarchy" "$HOME/.config/systemd/user" \
+            -type f -printf '%p %s %T@\n' 2>/dev/null || true
+        find "$HOME/.local/state/procheiro" \
+            -printf '%p %s %T@\n' 2>/dev/null || true
+    } | sort
+}
+
+live_init_work() {
+    prefix="$1"
+    live_work_base="${PROCHEIRO_LIVE_TMP:-/tmp/opencode}"
+    mkdir -p "$live_work_base"
+    WORK=$(mktemp -d "$live_work_base/$prefix.XXXXXX")
+    RUN="$WORK/run"
+    STATE="$WORK/state"
+    CONFIG="$WORK/config"
+    HOME_TMP="$WORK/home"
+    mkdir -p "$RUN" "$STATE" "$CONFIG" "$HOME_TMP"
+    chmod 700 "$RUN" "$STATE" "$CONFIG" "$HOME_TMP"
+    case "$WAYLAND_DISPLAY" in
+        /*) WAYLAND_ABS="$WAYLAND_DISPLAY" ;;
+        *) WAYLAND_ABS="${XDG_RUNTIME_DIR}/$WAYLAND_DISPLAY" ;;
+    esac
+    snapshot_host_config >"$WORK/config.before"
+}
+
+live_build_binaries() {
+    if [ -z "$PROCHEIRO_BIN" ]; then
+        PROCHEIRO_BIN="$WORK/procheiro"
+        BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="$BLOOD_CC" PROCHEIRO_BUILD_TMP="${PROCHEIRO_BUILD_TMP:-$WORK}" \
+            "$ROOT/procheiro/build.sh" -o "$PROCHEIRO_BIN" >/dev/null
+    fi
+    if [ ! -x "$PROCHEIRO_BIN" ]; then
+        echo "procheiro binary is not executable: $PROCHEIRO_BIN" >&2
+        exit 2
+    fi
+}
+
+# Builds the single binary for harnesses that run its test-only shim harness mode.
+live_build_harness_binary() {
+    label="$1"
+    fallback="$2"
+    BIN="${HARNESS_BIN:-${PROCHEIRO_BIN:-}}"
+    if [ -z "$BIN" ]; then
+        live_require_build_prerequisites "$label"
+        BIN="$fallback"
+        BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="$BLOOD_CC" \
+            PROCHEIRO_BUILD_TMP="${PROCHEIRO_BUILD_TMP:-${TMP:-$WORK}}" \
+            "$ROOT/procheiro/build.sh" -o "$BIN" >/dev/null
+    fi
+}
+
+run_harness() {
+    PROCHEIRO_HARNESS_MODE=1 "$BIN" "$@"
+}
+
+cli() {
+    env XDG_RUNTIME_DIR="$RUN" XDG_STATE_HOME="$STATE" XDG_CONFIG_HOME="$CONFIG" HOME="$HOME_TMP" \
+        "$PROCHEIRO_BIN" "$@"
+}
+
+live_terminate() {
+    pid="$1"
+    if [ "$pid" != 0 ]; then
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    fi
+}
+
+live_cleanup() {
+    if [ "${TOUCHED:-0}" = 1 ]; then
+        wl-copy --clear >/dev/null 2>&1 || true
+    fi
+    if [ -n "${WORK:-}" ]; then
+        rm -rf "$WORK"
+    fi
+}
+
+live_clear_selection() {
+    wl-copy --clear >/dev/null 2>&1 || true
+    i=0
+    while [ "$i" -lt 40 ]; do
+        if ! wl-paste --list-types >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 0.05
+        i=$((i + 1))
+    done
+}
+
+live_start_server() {
+    # Start from an empty selection so the server's initial snapshot cannot seed state.
+    TOUCHED=1
+    live_clear_selection
+    env XDG_RUNTIME_DIR="$RUN" XDG_STATE_HOME="$STATE" XDG_CONFIG_HOME="$CONFIG" HOME="$HOME_TMP" \
+        XDG_CACHE_HOME="$WORK/cache" WAYLAND_DISPLAY="$WAYLAND_ABS" \
+        "$PROCHEIRO_BIN" serve >"$WORK/server.out" 2>"$WORK/server.err" &
+    SERVER_PID=$!
+    i=0
+    while [ ! -S "$RUN/procheiro/procheiro.sock" ] && [ "$i" -lt 100 ]; do
+        if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+            cat "$WORK/server.err" >&2
+            echo "server exited before socket bind" >&2
+            exit 1
+        fi
+        sleep 0.05
+        i=$((i + 1))
+    done
+    if [ ! -S "$RUN/procheiro/procheiro.sock" ]; then
+        cat "$WORK/server.err" >&2
+        echo "server socket missing" >&2
+        exit 1
+    fi
+    if [ "$(stat -c '%a' "$RUN/procheiro/procheiro.sock" 2>/dev/null || true)" != "600" ]; then
+        echo "server socket is not 0600" >&2
+        exit 1
+    fi
+}
+
+live_stop_server() {
+    kill -TERM "$SERVER_PID"
+    i=0
+    while kill -0 "$SERVER_PID" 2>/dev/null && [ "$i" -lt 100 ]; do
+        sleep 0.05
+        i=$((i + 1))
+    done
+    wait_rc=0
+    wait "$SERVER_PID" || wait_rc=$?
+    SERVER_PID=0
+    if [ "$wait_rc" -ne 0 ]; then
+        cat "$WORK/server.err" >&2
+        echo "server exit status $wait_rc" >&2
+        exit 1
+    fi
+    if [ -e "$RUN/procheiro/procheiro.sock" ]; then
+        echo "socket remained after shutdown" >&2
+        exit 1
+    fi
+    if [ -e "$RUN/procheiro/procheiro.lock" ]; then
+        echo "lock remained after shutdown" >&2
+        exit 1
+    fi
+}
+
+live_assert_host_config_unchanged() {
+    label="$1"
+    snapshot_host_config >"$WORK/config.after"
+    if ! cmp -s "$WORK/config.before" "$WORK/config.after"; then
+        echo "host configuration changed during $label" >&2
+        diff -u "$WORK/config.before" "$WORK/config.after" >&2 || true
+        exit 1
+    fi
+    if [ -s "$WORK/server.err" ]; then
+        cat "$WORK/server.err" >&2
+    fi
+}

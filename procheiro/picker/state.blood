@@ -1,0 +1,763 @@
+/// Picker state machine and message handling. Pure Blood: `on_picker` updates the
+/// model and records pending search/action requests for the loop to execute over
+/// the shared client transport.
+namespace procheiro
+
+pub const WINDOW_WIDTH: f32 = 720.0
+pub const WINDOW_HEIGHT: f32 = 480.0
+priv const SEARCH_BAR_HEIGHT: f32 = 52.0
+priv const FILTER_BAR_HEIGHT: f32 = 32.0
+priv const FOOTER_HEIGHT: f32 = 34.0
+priv const LIST_PANE_WIDTH: f32 = 300.0
+priv const LIST_VIEW_HEIGHT: f32 = 354.0
+priv const PREVIEW_IMAGE_WIDTH: u32 = 340u32
+priv const PREVIEW_IMAGE_HEIGHT: u32 = 200u32
+priv const SEARCH_LIMIT: u64 = 50u64
+
+priv const ROW_HEIGHT: f32 = 44.0
+priv const LIST_OVERSCAN: f32 = 0.0
+priv const PAGE_ROWS: u64 = 8u64
+priv const PREVIEW_TEXT_LIMIT: u64 = 8192u64
+priv const NO_THUMBNAIL: str = "No thumbnail available"
+priv const PREVIEW_UNAVAILABLE: str = "Preview unavailable"
+priv const IMAGE_UNAVAILABLE: str = "Image preview unavailable"
+
+@derive(Copy, Eq, Show)
+pub enum FilterKind {
+    All,
+    Pinned,
+    Text,
+    Url,
+    Image,
+    File,
+}
+
+priv struct FilterSpec {
+    label: str
+    token: str
+    key: str
+}
+
+priv fn FilterKind.spec(f: FilterKind) -> FilterSpec {
+    match f {
+        .All => FilterSpec { label: "All", token: "", key: "chip_all" }
+        .Pinned => FilterSpec { label: "Pinned", token: "is:pinned", key: "chip_pinned" }
+        .Text => FilterSpec { label: "Text", token: "type:text", key: "chip_text" }
+        .Url => FilterSpec { label: "Links", token: "type:url", key: "chip_url" }
+        .Image => FilterSpec { label: "Images", token: "type:image", key: "chip_image" }
+        .File => FilterSpec { label: "Files", token: "type:file", key: "chip_file" }
+    }
+}
+
+pub fn FilterKind.label(f: FilterKind) -> str {
+    FilterKind.spec(f).label
+}
+
+pub fn FilterKind.token(f: FilterKind) -> str {
+    FilterKind.spec(f).token
+}
+
+pub fn FilterKind.key(f: FilterKind) -> str {
+    FilterKind.spec(f).key
+}
+
+priv fn FilterKind.matches(f: FilterKind, e: procheiro_core.Entry) -> bool {
+    match f {
+        .All => true,
+        .Pinned => e.pinned,
+        .Text => e.kind is .Text,
+        .Url => e.kind is .Url,
+        .Image => e.kind is .Image,
+        .File => e.kind is .File,
+    }
+}
+
+priv fn toggle_pattern(mode: procheiro_core.SearchPatternMode) -> procheiro_core.SearchPatternMode {
+    match mode {
+        .Fuzzy => .Regex,
+        .Regex => .Fuzzy,
+    }
+}
+
+pub fn pattern_label(mode: procheiro_core.SearchPatternMode) -> str {
+    match mode {
+        .Fuzzy => "Fuzzy",
+        .Regex => "Regex",
+    }
+}
+
+priv fn next_case(c: procheiro_core.SearchCaseMode) -> procheiro_core.SearchCaseMode {
+    match c {
+        .Smart => .Sensitive
+        .Sensitive => .Insensitive
+        .Insensitive => .Smart
+    }
+}
+
+pub fn case_label(c: procheiro_core.SearchCaseMode) -> str {
+    match c {
+        .Smart => "Smart"
+        .Sensitive => "Sensitive"
+        .Insensitive => "Insensitive"
+    }
+}
+
+pub fn kind_label(k: procheiro_core.EntryKind) -> str {
+    match k {
+        .Text => "TXT"
+        .Url => "URL"
+        .Image => "IMG"
+        .File => "FILE"
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum PreviewVisibility {
+    Shown,
+    Hidden,
+}
+
+@derive(Copy, Eq, Show)
+pub enum SelectionPolicy {
+    First,
+    KeepEntry,
+}
+
+@derive(Copy, Eq, Show)
+pub enum RunState {
+    Running,
+    Closing,
+}
+
+@derive(Copy, Eq, Show)
+pub enum PickerAction {
+    Copy { id: u64 }
+    Pin { id: u64, pinned: bool }
+    Delete { id: u64 }
+}
+
+pub enum DaemonState {
+    Connected
+    Unavailable { message: str }
+}
+
+@derive(Copy, Show)
+pub enum PreviewStage {
+    Idle
+    NeedFetch
+    Fetching
+    TextReady
+    ImageNeedDecode
+    ImageDecoding { job_id: u64 }
+    ImageReady { image_id: ui.ImageId, width: f32, height: f32 }
+    Failed
+}
+
+pub struct PreviewState {
+    priv entry_id: Option<u64>
+    priv stage: PreviewStage
+    priv text: Option<str>
+    priv thumbnail_base64: Option<str>
+    priv error: Option<str>
+}
+
+priv fn PreviewState.idle() -> PreviewState {
+    PreviewState {
+        entry_id: .None
+        stage: .Idle
+        text: .None
+        thumbnail_base64: .None
+        error: .None
+    }
+}
+
+priv fn PreviewState.for_entry(entry_id: u64) -> PreviewState {
+    PreviewState {
+        entry_id: .Some(entry_id)
+        stage: .NeedFetch
+        text: .None
+        thumbnail_base64: .None
+        error: .None
+    }
+}
+
+pub fn PreviewState.stage(s: PreviewState) -> PreviewStage { s.stage }
+pub fn PreviewState.entry_id(s: PreviewState) -> Option<u64> { s.entry_id }
+pub fn PreviewState.text(s: PreviewState) -> Option<str> { s.text.clone() }
+pub fn PreviewState.error(s: PreviewState) -> Option<str> { s.error.clone() }
+
+pub fn PreviewState.image_id(s: PreviewState) -> Option<ui.ImageId> {
+    match s.stage {
+        .ImageReady { image_id, .. } => .Some(image_id),
+        .Idle | .NeedFetch | .Fetching | .TextReady | .ImageNeedDecode | .ImageDecoding { .. } | .Failed => .None,
+    }
+}
+
+pub enum Msg {
+    Query(str)
+    Select(u64)
+    Filter(FilterKind)
+    Up
+    Down
+    PageUp
+    PageDown
+    Home
+    End
+    ToggleRegex
+    CycleCase
+    TogglePreview
+    Pin
+    Delete
+    Confirm
+    Esc
+}
+
+pub struct PickerState {
+    pub palette: Palette
+    pub query: str
+    pub filter: FilterKind
+    pub search_mode: procheiro_core.SearchPatternMode
+    pub case_mode: procheiro_core.SearchCaseMode
+    pub preview_visibility: PreviewVisibility
+    pub entries: Vec<procheiro_core.Entry>
+    pub regex_error: Option<str>
+    pub visible: Vec<u64>
+    pub selected: u64
+    pub list: ui.VList
+    pub preview: PreviewState
+    pub pending_search: Option<SelectionPolicy>
+    pub pending_actions: Vec<PickerAction>
+    pub run_state: RunState
+    pub daemon: DaemonState
+    pub status: Option<str>
+    pub last_action: Option<str>
+    pub key_events: u64
+    pub query_edits: u64
+    priv stale_images: Vec<ui.ImageId>
+}
+
+priv fn empty_list() -> ui.VList {
+    ui.VList.from(64u64, 0u64, Vec.new<i64>(), Vec.new<bool>(), LIST_VIEW_HEIGHT, LIST_OVERSCAN)
+}
+
+pub fn PickerState.new(pal: Palette) -> PickerState {
+    PickerState {
+        palette: pal.clone()
+        query: ""
+        filter: .All
+        search_mode: procheiro_core.SearchPatternMode.Fuzzy
+        case_mode: .Smart
+        preview_visibility: .Shown
+        entries: Vec.new<procheiro_core.Entry>()
+        regex_error: .None
+        visible: Vec.new<u64>()
+        selected: 0u64
+        list: empty_list()
+        preview: PreviewState.idle()
+        pending_search: .Some(.First)
+        pending_actions: Vec.new<PickerAction>()
+        run_state: .Running
+        daemon: .Connected
+        status: .None
+        last_action: .None
+        key_events: 0u64
+        query_edits: 0u64
+        stale_images: Vec.new<ui.ImageId>()
+    }
+}
+
+pub fn search_id() -> ui.Id {
+    ui.key("root").child("searchbar").child("search")
+}
+
+pub fn PickerState.effective_query(s: PickerState) -> str {
+    let token = FilterKind.token(s.filter)
+    let trimmed = s.query.trim()
+    if token.is_empty() { return s.query.clone() }
+    if trimmed.is_empty() { return token }
+    "${token} ${s.query}"
+}
+
+pub fn PickerState.search_command(s: PickerState) -> procheiro_core.Command {
+    procheiro_core.Command.Search {
+        query: s.effective_query()
+        limit: SEARCH_LIMIT
+        pattern_mode: s.search_mode
+        case_mode: s.case_mode
+    }
+}
+
+pub fn PickerState.selected_slot(s: PickerState) -> Option<u64> {
+    if s.visible.is_empty() { return .None }
+    let at = if s.selected >= s.visible.len() { s.visible.len() - 1u64 } else { s.selected }
+    .Some(s.visible[at])
+}
+
+pub fn PickerState.selected_id(s: PickerState) -> Option<u64> {
+    match s.selected_slot() {
+        .Some(ix) => .Some(s.entries[ix].id),
+        .None => .None,
+    }
+}
+
+pub fn PickerState.take_stale_images(mut s: PickerState) -> Vec<ui.ImageId> {
+    let out = move s.stale_images
+    s.stale_images = Vec.new<ui.ImageId>()
+    out
+}
+
+priv fn note_stale_image(mut s: PickerState, image_id: ui.ImageId) {
+    if !image_id.is_none() { s.stale_images.push(image_id) }
+}
+
+priv fn reset_preview_for(mut s: PickerState, entry_id: Option<u64>) {
+    match s.preview.stage {
+        .ImageReady { image_id, .. } => note_stale_image(mut s, image_id),
+        .Idle | .NeedFetch | .Fetching | .TextReady | .ImageNeedDecode | .ImageDecoding { .. } | .Failed => (),
+    }
+    s.preview = match entry_id {
+        .Some(id) => PreviewState.for_entry(id),
+        .None => PreviewState.idle(),
+    }
+}
+
+priv fn PickerState.rebuild_visible(mut s: PickerState) {
+    let next: Vec<u64> = Vec.with_capacity(s.entries.len())
+    let n = s.entries.len()
+    for i in 0..n {
+        if FilterKind.matches(s.filter, s.entries[i]) { next.push(i) }
+    }
+    s.visible = move next
+    let count = s.visible.len()
+    if count == 0u64 {
+        s.list = empty_list()
+        s.selected = 0u64
+        return
+    }
+    let heights: Vec<i64> = Vec.with_capacity(count)
+    let heads: Vec<bool> = Vec.with_capacity(count)
+    let unit_height = ui.engine.units(ROW_HEIGHT)
+    for _ in 0..count {
+        heights.push(unit_height)
+        heads.push(false)
+    }
+    s.list = ui.VList.from(count + 64u64, 0u64, heights, heads, LIST_VIEW_HEIGHT, LIST_OVERSCAN)
+    if s.selected >= count { s.selected = count - 1u64 }
+}
+
+priv fn PickerState.ensure_selected_visible(mut s: PickerState) {
+    if s.visible.is_empty() { return }
+    let row_units = ui.engine.units(ROW_HEIGHT)
+    let view_units = ui.engine.height_units(LIST_VIEW_HEIGHT)
+    let top = s.selected.to_i64() * row_units
+    let bottom = top + row_units
+    let off = s.list.offset()
+    if top < off {
+        if !s.list.scroll_to(top) { return }
+    } else if bottom > off + view_units {
+        if !s.list.scroll_to(bottom - view_units) { return }
+    }
+}
+
+pub fn PickerState.sync_preview_for_selection(mut s: PickerState) {
+    match s.selected_id() {
+        .Some(id) => if s.preview.entry_id != .Some(id) { reset_preview_for(mut s, .Some(id)) },
+        .None => if !(s.preview.stage is .Idle) { reset_preview_for(mut s, .None) },
+    }
+}
+
+priv fn restore_selected_entry(mut s: PickerState, prev_id: Option<u64>, policy: SelectionPolicy) {
+    if s.visible.is_empty() {
+        s.selected = 0u64
+        return
+    }
+    if policy is .First {
+        s.selected = 0u64
+        return
+    }
+    if prev_id is .Some(want) {
+        for i in 0..s.visible.len() {
+            if s.entries[s.visible[i]].id == want {
+                s.selected = i
+                return
+            }
+        }
+    }
+    if s.selected >= s.visible.len() { s.selected = s.visible.len() - 1u64 }
+}
+
+priv fn select_slot(mut s: PickerState, target: u64) {
+    if s.visible.is_empty() {
+        s.selected = 0u64
+        return
+    }
+    let count = s.visible.len()
+    s.selected = if target >= count { count - 1u64 } else { target }
+    s.ensure_selected_visible()
+    s.sync_preview_for_selection()
+}
+
+pub fn PickerState.request_search(mut s: PickerState, policy: SelectionPolicy) {
+    match s.pending_search {
+        .Some(.First) => (),
+        .Some(.KeepEntry) | .None => s.pending_search = .Some(policy),
+    }
+    if policy is .First {
+        s.selected = 0u64
+        s.regex_error = .None
+    }
+}
+
+priv fn PickerState.refresh_after_update(mut s: PickerState, prev_id: Option<u64>, policy: SelectionPolicy) {
+    s.rebuild_visible()
+    restore_selected_entry(mut s, prev_id, policy)
+    s.ensure_selected_visible()
+    s.sync_preview_for_selection()
+}
+
+pub fn PickerState.apply_search(mut s: PickerState, move results: procheiro_core.SearchResults, policy: SelectionPolicy) {
+    let prev_id = s.selected_id()
+    s.entries = move results.entries
+    s.regex_error = move results.regex_error
+    s.refresh_after_update(prev_id, policy)
+}
+
+priv fn PickerState.preview_should_fetch(s: PickerState) -> bool {
+    s.preview_visibility is .Shown && s.preview.stage is .NeedFetch
+}
+
+pub fn PickerState.mark_preview_fetching(mut s: PickerState) -> bool {
+    if !s.preview_should_fetch() { return false }
+    s.preview.stage = .Fetching
+    true
+}
+
+pub fn PickerState.preview_request_failed(mut s: PickerState, message: str) {
+    match s.preview.stage {
+        .NeedFetch | .Fetching => {
+            s.preview.stage = .Failed
+            s.preview.error = .Some(message.clone())
+        }
+        .Idle | .TextReady | .ImageNeedDecode | .ImageDecoding { .. } | .ImageReady { .. } | .Failed => (),
+    }
+}
+
+pub fn PickerState.apply_preview(mut s: PickerState, move info: procheiro_core.PreviewInfo) {
+    let id = info.entry.id
+    if s.preview.entry_id != .Some(id) { return }
+    match s.preview.stage {
+        .NeedFetch | .Fetching => (),
+        .Idle | .TextReady | .ImageNeedDecode | .ImageDecoding { .. } | .ImageReady { .. } | .Failed => return,
+    }
+    let is_image = info.entry.kind is .Image
+    s.preview.text = move info.text
+    s.preview.thumbnail_base64 = move info.thumbnail_base64
+    s.preview.error = .None
+    let has_thumbnail = match s.preview.thumbnail_base64 {
+        .Some(b64) => !b64.trim().is_empty(),
+        .None => false,
+    }
+    if has_thumbnail {
+        s.preview.stage = .ImageNeedDecode
+    } else if is_image {
+        s.preview.stage = .Failed
+        s.preview.error = .Some(NO_THUMBNAIL)
+    } else {
+        s.preview.stage = .TextReady
+    }
+}
+
+pub fn PickerState.preview_decode_job(s: PickerState, job_id: u64) -> Option<DecodeJob> {
+    if !(s.preview_visibility is .Shown) { return .None }
+    if !(s.preview.stage is .ImageNeedDecode) { return .None }
+    let .Some(entry_id) = s.preview.entry_id else { return .None }
+    let encoded = match s.preview.thumbnail_base64 {
+        .Some(value) => value.clone(),
+        .None => return .None,
+    }
+    .Some(DecodeJob {
+        job_id
+        entry_id
+        thumbnail_base64: encoded
+        box_width: PREVIEW_IMAGE_WIDTH
+        box_height: PREVIEW_IMAGE_HEIGHT
+    })
+}
+
+pub fn PickerState.mark_decode_started(mut s: PickerState, job_id: u64) -> bool {
+    if !(s.preview_visibility is .Shown) { return false }
+    if !(s.preview.stage is .ImageNeedDecode) { return false }
+    s.preview.stage = .ImageDecoding { job_id }
+    true
+}
+
+pub enum DecodeAccept {
+    Stale
+    Failed
+    Image(DecodedPreview)
+}
+
+pub fn PickerState.accept_decode_outcome(mut s: PickerState, move outcome: DecodeOutcome) -> DecodeAccept {
+    let expected = match s.preview.stage {
+        .ImageDecoding { job_id } => job_id,
+        .Idle | .NeedFetch | .Fetching | .TextReady | .ImageNeedDecode | .ImageReady { .. } | .Failed => return .Stale,
+    }
+    if expected != outcome.job_id || s.preview.entry_id != .Some(outcome.entry_id) { return .Stale }
+    match outcome.image {
+        .Some(image) => .Image(image),
+        .None => {
+            s.preview.stage = .Failed
+            s.preview.error = .Some(IMAGE_UNAVAILABLE)
+            .Failed
+        }
+    }
+}
+
+pub fn PickerState.complete_image_upload(mut s: PickerState, image_id: ui.ImageId, width: f32, height: f32) {
+    if image_id.is_none() {
+        s.preview.stage = .Failed
+        s.preview.error = .Some(IMAGE_UNAVAILABLE)
+    } else {
+        s.preview.stage = .ImageReady { image_id, width, height }
+        s.preview.error = .None
+    }
+}
+
+pub fn PickerState.apply_copy_result(mut s: PickerState, copied: bool) {
+    if copied {
+        s.status = .Some("Copied")
+        s.last_action = .Some("copied")
+        s.run_state = .Closing
+    } else {
+        s.status = .Some("Copy failed")
+        s.last_action = .Some("copy_failed")
+    }
+}
+
+pub fn PickerState.apply_pin_result(mut s: PickerState, move entry: procheiro_core.Entry) {
+    let id = entry.id
+    let pinned = entry.pinned
+    let prev_id = s.selected_id()
+    let idx = 0u64
+    let placed = for i in 0..s.entries.len() {
+        if s.entries[i].id == id {
+            idx = i
+            break true
+        }
+    } else { false }
+    if !placed { return }
+    let old = s.entries.replace(idx, move entry) catch { NotFound {} => return }
+    let _ = old
+    s.refresh_after_update(prev_id, .KeepEntry)
+    s.status = .Some(if pinned { "Pinned" } else { "Unpinned" })
+    s.last_action = .Some(if pinned { "pinned" } else { "unpinned" })
+}
+
+pub fn PickerState.apply_delete_result(mut s: PickerState, id: u64, deleted: bool) {
+    if !deleted {
+        s.status = .Some("Delete failed")
+        s.last_action = .Some("delete_failed")
+        return
+    }
+    let prev_id = s.selected_id()
+    let idx = 0u64
+    let found = for i in 0..s.entries.len() {
+        if s.entries[i].id == id {
+            idx = i
+            break true
+        }
+    } else { false }
+    if found {
+        let removed: Option<procheiro_core.Entry> = try { .Some(s.entries.remove(idx)?) } catch { NotFound {} => .None }
+        let _ = removed
+    }
+    s.refresh_after_update(prev_id, .KeepEntry)
+    s.status = .Some("Deleted")
+    s.last_action = .Some("deleted")
+}
+
+pub fn PickerState.mark_daemon_unavailable(mut s: PickerState, message: str) {
+    s.daemon = .Unavailable { message: message.clone() }
+    s.pending_search = .None
+    match s.preview.stage {
+        .NeedFetch | .Fetching => s.preview.stage = .Failed,
+        .Idle | .TextReady | .ImageNeedDecode | .ImageDecoding { .. } | .ImageReady { .. } | .Failed => (),
+    }
+}
+
+priv fn set_preview_shown(mut s: PickerState, shown: bool) {
+    s.preview_visibility = if shown { .Shown } else { .Hidden }
+    if shown { return }
+    match s.preview.stage {
+        .ImageReady { image_id, .. } => {
+            note_stale_image(mut s, image_id)
+            s.preview.stage = .ImageNeedDecode
+        }
+        .ImageDecoding { .. } => s.preview.stage = .ImageNeedDecode,
+        .Fetching => s.preview.stage = .NeedFetch,
+        .Idle | .NeedFetch | .TextReady | .ImageNeedDecode | .Failed => (),
+    }
+}
+
+priv fn on_query(mut s: PickerState, next: str) {
+    s.query = next.clone()
+    s.query_edits += 1u64
+    s.last_action = .Some("query")
+    s.status = .None
+    s.request_search(.First)
+}
+
+priv fn on_filter(mut s: PickerState, f: FilterKind) {
+    if s.filter == f { return }
+    s.filter = f
+    s.last_action = .Some("filter")
+    s.status = .None
+    s.selected = 0u64
+    s.rebuild_visible()
+    s.request_search(.First)
+    s.sync_preview_for_selection()
+}
+
+priv fn on_move(mut s: PickerState, delta: i64, label: str) {
+    s.last_action = .Some(label.clone())
+    s.key_events += 1u64
+    if s.visible.is_empty() { return }
+    let cur = s.selected.to_i64()
+    let last = s.visible.len().to_i64() - 1i64
+    let next = std.num.clamp<i64>(cur + delta, 0i64, last)
+    select_slot(mut s, next.to_u64())
+}
+
+priv fn on_page(mut s: PickerState, direction: i64, label: str) {
+    s.last_action = .Some(label.clone())
+    s.key_events += 1u64
+    if s.visible.is_empty() { return }
+    let cur = s.selected.to_i64()
+    let last = s.visible.len().to_i64() - 1i64
+    let next = std.num.clamp<i64>(cur + direction * PAGE_ROWS.to_i64(), 0i64, last)
+    select_slot(mut s, next.to_u64())
+}
+
+priv fn on_endpoint(mut s: PickerState, end: bool, label: str) {
+    s.last_action = .Some(label.clone())
+    s.key_events += 1u64
+    if s.visible.is_empty() { return }
+    select_slot(mut s, if end { s.visible.len() - 1u64 } else { 0u64 })
+}
+
+priv fn on_toggle_search_mode(mut s: PickerState) {
+    s.search_mode = toggle_pattern(s.search_mode)
+    s.last_action = .Some("regex")
+    s.key_events += 1u64
+    s.request_search(.First)
+}
+
+priv fn on_cycle_case(mut s: PickerState) {
+    s.case_mode = next_case(s.case_mode)
+    s.last_action = .Some("case")
+    s.key_events += 1u64
+    s.request_search(.First)
+}
+
+priv fn on_toggle_preview(mut s: PickerState) {
+    set_preview_shown(mut s, s.preview_visibility is .Hidden)
+    s.last_action = .Some("preview")
+    s.key_events += 1u64
+}
+
+priv fn on_pin(mut s: PickerState) {
+    s.key_events += 1u64
+    match s.selected_slot() {
+        .Some(ix) => {
+            let entry = s.entries[ix]
+            s.pending_actions.push(PickerAction.Pin { id: entry.id, pinned: !entry.pinned })
+            s.last_action = .Some("pin")
+            s.status = .None
+        }
+        .None => {
+            s.last_action = .Some("pin_empty")
+            s.status = .Some("No selection")
+        }
+    }
+}
+
+priv fn on_delete(mut s: PickerState) {
+    s.key_events += 1u64
+    match s.selected_slot() {
+        .Some(ix) => {
+            s.pending_actions.push(PickerAction.Delete { id: s.entries[ix].id })
+            s.last_action = .Some("delete")
+            s.status = .None
+        }
+        .None => {
+            s.last_action = .Some("delete_empty")
+            s.status = .Some("No selection")
+        }
+    }
+}
+
+priv fn on_confirm(mut s: PickerState) {
+    s.key_events += 1u64
+    match s.selected_slot() {
+        .Some(ix) => {
+            s.pending_actions.push(PickerAction.Copy { id: s.entries[ix].id })
+            s.last_action = .Some("copy")
+            s.status = .None
+        }
+        .None => {
+            s.last_action = .Some("copy_empty")
+            s.status = .Some("No selection")
+        }
+    }
+}
+
+priv fn on_escape(mut s: PickerState) -> bool {
+    s.key_events += 1u64
+    let active = !s.query.is_empty() || s.filter != .All || s.search_mode is .Regex || !(s.case_mode is .Smart) || s.regex_error is .Some(_)
+    if active {
+        s.query = ""
+        s.filter = .All
+        s.search_mode = procheiro_core.SearchPatternMode.Fuzzy
+        s.case_mode = .Smart
+        s.regex_error = .None
+        s.last_action = .Some("clear")
+        s.status = .None
+        s.request_search(.First)
+        return true
+    }
+    s.last_action = .Some("close")
+    s.run_state = .Closing
+    false
+}
+
+pub fn on_picker(mut s: PickerState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Query(next) => on_query(mut s, next),
+        .Select(row) => {
+            if row < s.visible.len() {
+                s.last_action = .Some("select")
+                s.key_events += 1u64
+                select_slot(mut s, row)
+            }
+            cmds.focus(search_id())
+        }
+        .Filter(f) => {
+            on_filter(mut s, f)
+            cmds.focus(search_id())
+        }
+        .Up => on_move(mut s, -1i64, "up"),
+        .Down => on_move(mut s, 1i64, "down"),
+        .PageUp => on_page(mut s, -1i64, "pageup"),
+        .PageDown => on_page(mut s, 1i64, "pagedown"),
+        .Home => on_endpoint(mut s, false, "home"),
+        .End => on_endpoint(mut s, true, "end"),
+        .ToggleRegex => on_toggle_search_mode(mut s),
+        .CycleCase => on_cycle_case(mut s),
+        .TogglePreview => on_toggle_preview(mut s),
+        .Pin => on_pin(mut s),
+        .Delete => on_delete(mut s),
+        .Confirm => on_confirm(mut s),
+        .Esc => if on_escape(mut s) { cmds.focus(search_id()) },
+    }
+    cmds
+}

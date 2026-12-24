@@ -1,0 +1,149 @@
+/// Derived command-line schema, version, output modes, and stable exit codes.
+namespace procheiro
+
+/// Client and daemon package version.
+pub const CLIENT_VERSION: str = "0.1.0"
+/// Expected daemon app version for compatibility.
+pub const EXPECTED_DAEMON_VERSION: str = CLIENT_VERSION
+pub const EXIT_OK: u8 = 0u8
+pub const EXIT_INTERNAL: u8 = 1u8
+pub const EXIT_USAGE: u8 = 2u8
+pub const EXIT_DAEMON_UNAVAILABLE: u8 = 3u8
+pub const EXIT_DAEMON_ERROR: u8 = 4u8
+pub const EXIT_DOCTOR_FAILED: u8 = 5u8
+/// Default and maximum search result limits (`--limit`).
+pub const DEFAULT_SEARCH_LIMIT: u64 = 50u64
+pub const MAX_SEARCH_LIMIT: u64 = 1000u64
+/// Program name used in usage and version text.
+pub const PROGRAM_NAME: str = "procheiro"
+
+/// Output format selected by `--json` or `--human`.
+@derive(cli.Command, Copy, std.Eq, std.Show)
+pub enum OutputMode {
+    @cli.Command(flag: true, long: "human", help: "Emit human-readable output (default)")
+    Human,
+    @cli.Command(flag: true, long: "json", help: "Emit JSON output")
+    Json,
+}
+
+@derive(cli.Command, Copy)
+pub struct GlobalOptions {
+    pub output: OutputMode = .Human,
+}
+
+/// One parsed client subcommand.
+@derive(cli.Command)
+pub enum Subcommand {
+    @cli.Command(help: "Show daemon status")
+    Status,
+    @cli.Command(help: "Search history with a fuzzy query")
+    Search {
+        @cli.Command(positional: true, value_name: "QUERY", allow_hyphen_values: true, help: "Search query words")
+        query: Vec<str>,
+        @cli.Command(long: "limit", value_name: "N", help: "Maximum results (1..=1000)")
+        limit: u64 = DEFAULT_SEARCH_LIMIT,
+    },
+    @cli.Command(help: "List recent entries (empty search)")
+    List {
+        @cli.Command(long: "limit", value_name: "N", help: "Maximum results (1..=1000)")
+        limit: u64 = DEFAULT_SEARCH_LIMIT,
+    },
+    @cli.Command(help: "Restore an entry to the clipboard")
+    Copy {
+        @cli.Command(positional: true, value_name: "ID", help: "Entry id")
+        id: u64,
+    },
+    @cli.Command(help: "Pin an entry, or unpin it with --unpin")
+    Pin {
+        @cli.Command(positional: true, value_name: "ID", help: "Entry id")
+        id: u64,
+        @cli.Command(long: "unpin", help: "Unpin instead of pin")
+        unpin: bool,
+    },
+    @cli.Command(help: "Delete an entry")
+    Delete {
+        @cli.Command(positional: true, value_name: "ID", help: "Entry id")
+        id: u64,
+    },
+    @cli.Command(help: "Pause capture")
+    Pause,
+    @cli.Command(help: "Resume capture")
+    Resume,
+    @cli.Command(help: "Clear history, blobs, thumbnails, caches, and owned selection")
+    Clear,
+    @cli.Command(help: "Run diagnostics and report every check")
+    Doctor,
+    @cli.Command(help: "Run the clipboard server in the foreground")
+    Serve,
+}
+
+/// Clipboard history CLI for Procheiro.
+@derive(cli.Command)
+pub struct Cli {
+    pub options: GlobalOptions,
+    pub command: Subcommand,
+}
+
+/// Footer shown on root help: exit codes and privacy/erasure contract.
+priv fn after_help() -> str {
+    let out: str = ""
+    out.push("Exit codes:\n")
+    out.push("  ${EXIT_OK} success\n")
+    out.push("  ${EXIT_INTERNAL} internal error\n")
+    out.push("  ${EXIT_USAGE} usage or query error\n")
+    out.push("  ${EXIT_DAEMON_UNAVAILABLE} daemon unavailable or communication failure\n")
+    out.push("  ${EXIT_DAEMON_ERROR} daemon request rejected\n")
+    out.push("  ${EXIT_DOCTOR_FAILED} doctor reported failed checks\n\n")
+    out.push("Output never includes clipboard payloads, previews, credentials, or window titles.\n")
+    out.push("Deletion and clear are logical removal, not guaranteed physical erasure.")
+    out
+}
+
+/// Pre-reads only the two output flags so a refused parse can pick JSON vs human error rendering.
+/// Full option parsing and validation stay in `cli.parse_spec`; this narrow scan neither accepts
+/// nor rejects arguments, and exists because a refused parse has no decoded `OutputMode`.
+priv fn requested_output(args: [str]) -> OutputMode {
+    let mode: OutputMode = .Human
+    let end_opts = false
+    for token in args {
+        if end_opts {
+            continue
+        }
+        if token == "--" {
+            end_opts = true
+            continue
+        }
+        if token == "--json" {
+            mode = .Json
+        } else if token == "--human" {
+            mode = .Human
+        }
+    }
+    mode
+}
+
+/// Stable, token-free category for a refused command line.
+priv fn usage_category(error: cli.ParseError) -> str {
+    match error {
+        .UnknownFlag { .. } => "unknown option",
+        .UnknownSubcommand { .. } => "unknown command",
+        .UnexpectedArgument { .. } => "unexpected argument",
+        .UnexpectedValue { .. } => "unexpected value",
+        .MissingValue { .. } => "missing option value",
+        .InvalidValue { .. } => "invalid option value",
+        .Duplicate { .. } => "duplicate option",
+        .MissingRequired { .. } => "missing required argument",
+        .MissingSubcommand { .. } => "missing command",
+        .Conflict { .. } => "conflicting options",
+        .MissingDependency { .. } => "missing required option",
+        .Custom { .. } => "invalid command line",
+    }
+}
+
+priv fn parse_args(args: [str]) -> Cli fails { cli.Usage } {
+    let spec: cli.Spec = cli.with_after_help(
+        cli.with_version(cli.describe<Cli>(PROGRAM_NAME), "${PROGRAM_NAME} ${CLIENT_VERSION}"),
+        after_help(),
+    )
+    cli.parse_spec<Cli>(move spec, args)?
+}

@@ -1,0 +1,32 @@
+/// Procheiro single binary: CLI, picker, and foreground server modes.
+/// The package links the UI/wgpu-native stack and the Wayland data-control shim;
+/// build it in the isolated workspace via `procheiro/build.sh`, which supplies
+/// pkg/ui, pkg/ui/tokens, and pkg/toml as workspace members.
+Package {
+    name: "procheiro"
+    version: "0.1.0"
+    src: "."
+    entry: "procheiro.main"
+    deps: [
+        Dep { name: "procheiro-core", source: .Path { path: "../procheiro-core" }, caps: [.Clock, .Fs, .Stdio], allow_ffi: true }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "toml" }
+        Dep { name: "ui.tokens" }
+    ]
+    ffi: Ffi {
+        symbols: ["proch_wl_*"]
+        linux: Link {
+            c_sources: [
+                "daemon/shim.c",
+                "daemon/ext-data-control-v1-protocol.c",
+                "daemon/wlr-data-control-unstable-v1-protocol.c",
+            ]
+            include_dirs: ["daemon"]
+            c_flags: ["-std=c23"]
+            libs: ["wayland-client"]
+        }
+    }
+}

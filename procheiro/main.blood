@@ -1,0 +1,59 @@
+/// Procheiro single-binary entry: no arguments opens the picker, `serve` runs the
+/// foreground server, and every other invocation uses the CLI command surface.
+/// `PROCHEIRO_HARNESS_MODE=1` selects the shim test harness used by the Wayland
+/// compositor harness scripts.
+namespace procheiro
+
+priv fn harness_mode() -> bool needs { std.sys.Env } {
+    match std.sys.Env.var("PROCHEIRO_HARNESS_MODE") {
+        .Some(value) => value == "1",
+        .None => false,
+    }
+}
+
+pub fn main() -> u8 needs {
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Fs,
+    std.sys.Unix,
+    std.sys.Net,
+    std.sys.Process,
+} {
+    if harness_mode() {
+        provide {
+            procheiro.Shim,
+            std.sys.SystemStdio,
+            std.sys.SystemEnv,
+            std.sys.SystemFs,
+        } {
+            procheiro.run_harness()
+        }
+    } else {
+        let args = std.os.args()
+        if args.is_empty() {
+            provide { std.tasks.PoolTasks, ui.WindowHost, ui.WaylandHost } {
+                procheiro.run_picker()
+            }
+        } else {
+            std.sys.Process.ignore_sigpipe()
+            match procheiro.dispatch(args.view_of()) {
+                .Serve => provide {
+                    std.sys.SystemFs,
+                    std.sys.SystemEnv,
+                    std.sys.SystemStdio,
+                    std.sys.Clock.Live,
+                    std.sys.Net.Live,
+                    std.sys.Unix.Live,
+                    std.sys.Poll.Live,
+                    std.sys.Signals.Live,
+                    std.mem.Arena,
+                    procheiro_core.FilePermissions.Live,
+                    procheiro.Shim,
+                } {
+                    procheiro.serve_entry()
+                },
+                .Exit { code } => code,
+            }
+        }
+    }
+}

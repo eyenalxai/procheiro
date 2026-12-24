@@ -1,0 +1,59 @@
+/// Background image decode worker: jobs and fitted outcomes cross `std.sync.Channel`s;
+/// the picker loop only does nonblocking `try_send`/`try_recv`, and uploads on the main
+/// thread after a result arrives.
+namespace procheiro
+
+pub struct DecodeJob {
+    pub job_id: u64
+    pub entry_id: u64
+    pub thumbnail_base64: str
+    pub box_width: u32
+    pub box_height: u32
+}
+
+pub struct DecodeOutcome {
+    pub job_id: u64
+    pub entry_id: u64
+    pub image: Option<DecodedPreview>
+}
+
+@derive(Copy, Eq, Show)
+pub enum DecodeSubmit {
+    Idle
+    Queued
+    Busy
+    Failed
+}
+
+pub fn PickerState.try_enqueue_decode(mut s: PickerState, jobs: std.sync.Channel<DecodeJob>, job_seq: u64) -> DecodeSubmit {
+    let .Some(job) = s.preview_decode_job(job_seq) else { return .Idle }
+    match jobs.try_send(move job) {
+        .Ok(_) => if s.mark_decode_started(job_seq) { .Queued } else { .Idle },
+        .Err(.Full { item }) => {
+            let _ = item
+            .Busy
+        }
+        .Err(.Closed { item }) => {
+            let _ = item
+            s.preview_request_failed(IMAGE_UNAVAILABLE)
+            .Failed
+        }
+    }
+}
+
+pub fn decode_worker_loop(jobs: std.sync.Channel<DecodeJob>, outcomes: std.sync.Channel<DecodeOutcome>) {
+    loop {
+        let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
+        let image = decode_image_preview(job.thumbnail_base64, job.box_width, job.box_height)
+        let outcome = DecodeOutcome {
+            job_id: job.job_id
+            entry_id: job.entry_id
+            image: move image
+        }
+        match outcomes.send(move outcome) {
+            .Ok(_) => (),
+            .Err(.Closed { .. }) => break,
+            .Err(.Full { .. }) => (),
+        }
+    }
+}

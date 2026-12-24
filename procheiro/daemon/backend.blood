@@ -1,0 +1,230 @@
+/// Clipboard backend seam and the Wayland-backed implementation. The daemon runtime
+/// depends only on `ClipboardBackend`; production wires `ClipboardBackend.Wayland`,
+/// while tests can provide `ClipboardBackend.Fake`.
+namespace procheiro
+
+/// One captured payload delivered by the clipboard backend.
+@derive(std.Eq, std.Show)
+pub struct CapturedOffer {
+    pub mime: str,
+    pub bytes: Vec<u8>,
+    pub app_id: Option<str> = .None,
+}
+
+/// Clipboard transport operations used by the daemon event loop and command handlers.
+pub service ClipboardBackend {
+    fn poll(timeout_ms: i32) -> bool;
+    fn take_captures() -> Vec<CapturedOffer>;
+    fn restore(move offers: Vec<procheiro.RestoreOffer>) -> bool;
+    fn clear_selection() -> bool;
+    fn set_paused(paused: bool) -> ();
+    fn busy() -> bool;
+    fn protocol() -> ProtocolState;
+    fn last_error() -> Option<str>;
+    fn shutdown() -> ();
+}
+
+/// Builds the Wayland capture rules from the content-policy allowlist and configured
+/// bounds. Sensitive offers are blocked fail-closed by the state machine before any
+/// payload is read, and policy `build_draft` checks them again before persistence.
+pub fn capture_config(config: procheiro_core.Config) -> procheiro.Config {
+    let rules: Vec<procheiro.CaptureRule> = Vec.new<procheiro.CaptureRule>()
+    let images: Vec<str> = procheiro_core.raster_image_mimes()
+    if !images.is_empty() {
+        rules.push(procheiro.CaptureRule {
+            mimes: images,
+            max_bytes: config.bounds.max_image_bytes,
+        })
+    }
+    let urls: Vec<str> = [procheiro_core.URI_LIST_MIME.clone(), procheiro_core.MOZ_URL_MIME.clone()]
+    rules.push(procheiro.CaptureRule {
+        mimes: urls,
+        max_bytes: config.bounds.max_url_bytes,
+    })
+    rules.push(procheiro.CaptureRule {
+        mimes: procheiro_core.text_mime_aliases(),
+        max_bytes: config.bounds.max_text_bytes,
+    })
+
+    let result = procheiro.Config.with_rules(move rules)
+    let blocked: Vec<str> = [procheiro_core.SENSITIVE_MIME.clone()]
+    result.blocked_mimes = move blocked
+    result.capture_primary = config.capture_primary
+    result
+}
+
+/// Fills missing source app ids on captured offers while preserving explicit ids.
+pub fn stamp_source_app_id(mut captures: Vec<CapturedOffer>, app_id: Option<str>) {
+    for offer in mut captures {
+        if offer.app_id is .None {
+            offer.app_id = app_id.clone()
+        }
+    }
+}
+
+priv fn collect_captures(mut session: procheiro.Session) -> Vec<CapturedOffer> {
+    let outcomes = procheiro.Session.take_outcomes(mut session)
+    let out: Vec<CapturedOffer> = Vec.new<CapturedOffer>()
+    for outcome in move outcomes {
+        if move outcome is .Captured { mime, bytes, .. } {
+            out.push(CapturedOffer { mime, bytes, app_id: .None })
+        }
+    }
+    out
+}
+
+priv fn session_restore(mut s: procheiro.Session, move offers: Vec<procheiro.RestoreOffer>) -> bool needs { procheiro.Shim } {
+    procheiro.Session.restore(mut s, 0i32, move offers)
+    let outcomes = procheiro.Session.take_outcomes(mut s)
+    let started = false
+    let failed = false
+    for outcome in move outcomes {
+        match move outcome {
+            .RestoreStarted { .. } => started = true,
+            .RestoreFailed { .. } => failed = true,
+            .SeatAdded { .. }
+            | .Captured { .. }
+            | .CaptureSkipped { .. }
+            | .CaptureCancelled { .. }
+            | .CaptureFailed { .. }
+            | .SelfEchoSuppressed { .. }
+            | .PrimaryIgnored { .. }
+            | .SelectionCleared { .. }
+            | .SendServed { .. }
+            | .SendFailed { .. }
+            | .SourceCancelled { .. }
+            | .DeviceRemoved { .. } => (),
+        }
+    }
+    started && !failed
+}
+
+/// Data-control protocol state reported by the clipboard backend.
+@derive(Copy, std.Eq, std.Show)
+pub enum ProtocolState {
+    Unavailable,
+    Ext,
+    Wlr { version: i32 },
+}
+
+/// Whether a data-control protocol is available for capture and restore.
+pub fn ProtocolState.available(state: ProtocolState) -> bool {
+    match state {
+        .Ext | .Wlr { .. } => true,
+        .Unavailable => false,
+    }
+}
+
+/// Human-readable protocol detail for status and doctor checks.
+pub fn ProtocolState.detail(state: ProtocolState) -> str {
+    match state {
+        .Unavailable => "no data-control protocol available",
+        .Ext => "ext-data-control-v1 available",
+        .Wlr { version } => "wlr-data-control-unstable-v1 v${version}",
+    }
+}
+
+priv fn session_protocol(s: procheiro.Session) -> ProtocolState needs { procheiro.Shim } {
+    if procheiro.Session.is_closed(s) {
+        return .Unavailable
+    }
+    let proto = procheiro.Session.protocol(s)
+    if proto == procheiro.PROTO_EXT {
+        return .Ext
+    }
+    if proto == procheiro.PROTO_WLR {
+        return .Wlr { version: procheiro.Session.wlr_version(s) }
+    }
+    .Unavailable
+}
+
+/// Live Wayland data-control backend wrapping an already connected `Session`.
+pub layer ClipboardBackend.Wayland(move live: procheiro.Session): ClipboardBackend needs {
+    procheiro.Shim,
+    procheiro.SourceAppId,
+} {
+    let session: std.sync.Mutex<procheiro.Session> = std.sync.Mutex.new(move live)
+
+    fn poll(timeout_ms: i32) -> bool {
+        std.sync.Mutex.with<procheiro.Session, bool>(
+            session,
+            |mut s: procheiro.Session| -> bool {
+                procheiro.Session.poll(mut s, timeout_ms)
+            },
+        )
+    }
+
+    fn take_captures() -> Vec<CapturedOffer> {
+        let captures = std.sync.Mutex.with<procheiro.Session, Vec<CapturedOffer>>(
+            session,
+            |mut s: procheiro.Session| -> Vec<CapturedOffer> {
+                collect_captures(mut s)
+            },
+        )
+        if captures.is_empty() {
+            return captures
+        }
+        let app_id = procheiro.SourceAppId.current()
+        stamp_source_app_id(mut captures, app_id)
+        captures
+    }
+
+    fn restore(move offers: Vec<procheiro.RestoreOffer>) -> bool {
+        std.sync.Mutex.with<procheiro.Session, bool>(
+            session,
+            |mut s: procheiro.Session| -> bool { session_restore(mut s, move offers) },
+        )
+    }
+
+    fn clear_selection() -> bool {
+        std.sync.Mutex.with<procheiro.Session, bool>(
+            session,
+            |mut s: procheiro.Session| -> bool {
+                procheiro.Session.clear_owned_selection(mut s)
+            },
+        )
+    }
+
+    fn set_paused(paused: bool) -> () {
+        std.sync.Mutex.with<procheiro.Session, ()>(
+            session,
+            |mut s: procheiro.Session| -> () {
+                procheiro.Session.set_paused(mut s, paused)
+            },
+        )
+    }
+
+    fn busy() -> bool {
+        std.sync.Mutex.with<procheiro.Session, bool>(
+            session,
+            |mut s: procheiro.Session| -> bool {
+                procheiro.Session.has_pending_work(s)
+            },
+        )
+    }
+
+    fn protocol() -> ProtocolState {
+        std.sync.Mutex.with<procheiro.Session, ProtocolState>(
+            session,
+            |mut s: procheiro.Session| -> ProtocolState { session_protocol(s) },
+        )
+    }
+
+    fn last_error() -> Option<str> {
+        std.sync.Mutex.with<procheiro.Session, Option<str>>(
+            session,
+            |mut s: procheiro.Session| -> Option<str> {
+                procheiro.Session.last_error(s)
+            },
+        )
+    }
+
+    fn shutdown() -> () {
+        std.sync.Mutex.with<procheiro.Session, ()>(
+            session,
+            |mut s: procheiro.Session| -> () {
+                procheiro.Session.close(mut s)
+            },
+        )
+    }
+}

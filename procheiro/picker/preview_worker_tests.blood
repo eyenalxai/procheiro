@@ -1,0 +1,126 @@
+namespace procheiro
+
+priv fn solid_png_b64(width: u32, height: u32) -> str fails { image.Error } {
+    let pixels: Vec<u8> = Vec.with_capacity(width.to_u64() * height.to_u64() * 4u64)
+    for _ in 0..(width.to_u64() * height.to_u64()) {
+        pixels.push(10u8)
+        pixels.push(20u8)
+        pixels.push(30u8)
+        pixels.push(255u8)
+    }
+    let png = image.png_encode(image.Image { w: width, h: height, pixels: move pixels })?
+    std.enc.base64_str(png.view_of(), .Standard)
+}
+
+priv fn image_entry(id: u64) -> procheiro_core.Entry {
+    procheiro_core.Entry {
+        id
+        kind: .Image
+        mime: "image/png"
+        preview: "image.png"
+        fingerprint: "fp-${id}"
+        byte_size: 100u64
+        created_at: 1u64
+        last_seen_at: 2u64
+        last_used_at: 0u64
+        seen_count: 1u64
+        use_count: 0u64
+        pinned: false
+    }
+}
+
+priv fn ready_image_state(b64: str) -> procheiro.PickerState {
+    let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
+    entries.push(image_entry(1u64))
+    let state = procheiro.PickerState.new(procheiro.Palette.fallback())
+    let results = procheiro_core.SearchResults { entries: move entries, regex_error: .None }
+    state.apply_search(move results, .First)
+    state.apply_preview(procheiro_core.PreviewInfo {
+        entry: image_entry(1u64)
+        text: .None
+        thumbnail_base64: .Some(b64.clone())
+        thumbnail_mime: .Some("image/png")
+    })
+    state
+}
+
+test "a full decode queue leaves the preview pending without blocking" {
+    let b64 = solid_png_b64(4u32, 2u32)?
+    let state = ready_image_state(b64)
+    let jobs: std.sync.Channel<procheiro.DecodeJob> = std.sync.Channel.new<procheiro.DecodeJob>(1u64)
+    defer std.sync.Channel.release(jobs)
+    let filler = jobs.try_send(procheiro.DecodeJob {
+        job_id: 1u64
+        entry_id: 99u64
+        thumbnail_base64: ""
+        box_width: 8u32
+        box_height: 8u32
+    })
+    assert filler is .Ok(_)
+    let submit = state.try_enqueue_decode(jobs, 2u64)
+    assert submit is .Busy
+    assert state.preview.stage() is .ImageNeedDecode
+    match jobs.try_recv() {
+        .Ok(item) => { let _ = item }
+        .Err(_) => assert false,
+    }
+    let retried = state.try_enqueue_decode(jobs, 2u64)
+    assert retried is .Queued
+    assert state.preview.stage() is .ImageDecoding { job_id: 2u64 }
+}
+
+test "keyboard messages update state while an image decode job is queued" {
+    let b64 = solid_png_b64(4u32, 2u32)?
+    let state = ready_image_state(b64)
+    let jobs: std.sync.Channel<procheiro.DecodeJob> = std.sync.Channel.new<procheiro.DecodeJob>(1u64)
+    defer std.sync.Channel.release(jobs)
+    assert state.try_enqueue_decode(jobs, 5u64) is .Queued
+    assert state.preview.stage() is .ImageDecoding { job_id: 5u64 }
+    let cmds = ui.Cmds.new<procheiro.Msg>()
+    let _ = procheiro.on_picker(mut state, procheiro.Msg.ToggleRegex, move cmds)
+    assert state.search_mode is .Regex
+    match jobs.try_recv() {
+        .Ok(job) => assert job.job_id == 5u64
+        .Err(_) => assert false,
+    }
+    assert state.preview.stage() is .ImageDecoding { job_id: 5u64 }
+}
+
+test "the decode worker returns fitted pixels over channels and joins cleanly" {
+    let b64 = solid_png_b64(4u32, 2u32)?
+    provide { std.tasks.PoolTasks } {
+        let jobs: std.sync.Channel<procheiro.DecodeJob> = std.sync.Channel.new<procheiro.DecodeJob>(1u64)
+        let outcomes: std.sync.Channel<procheiro.DecodeOutcome> = std.sync.Channel.new<procheiro.DecodeOutcome>(4u64)
+        let width: Option<u64> = scope {
+            let worker: std.tasks.Task<(), std.tasks.NoError> = fork {
+                procheiro.decode_worker_loop(jobs, outcomes)
+            }
+            let sent = jobs.try_send(procheiro.DecodeJob {
+                job_id: 11u64
+                entry_id: 1u64
+                thumbnail_base64: b64
+                box_width: 8u32
+                box_height: 8u32
+            })
+            assert sent is .Ok(_)
+            let outcome_res: Result<procheiro.DecodeOutcome, std.sync.ChannelClosed> = try { .Ok(outcomes.recv()?) } catch { e => .Err(e) }
+            std.sync.Channel.close(jobs)
+            let joined = std.tasks.Task.join(move worker)
+            assert joined is .Ok(_)
+            match outcome_res {
+                .Ok(outcome) => match outcome.image {
+                    .Some(image) => {
+                        assert image.width == 8u64
+                        assert image.height == 4u64
+                        .Some(image.width)
+                    }
+                    .None => .None,
+                }
+                .Err(_) => .None,
+            }
+        }
+        assert width is .Some(8u64)
+        std.sync.Channel.release(jobs)
+        std.sync.Channel.release(outcomes)
+    }
+}
