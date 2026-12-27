@@ -3,10 +3,18 @@
 # The picker uses the fake daemon fixtures over a private runtime directory and
 # never touches the live Hyprland session, clipboard, or user state.
 #
-# Usage: procheiro/harness/headless_picker_preview.sh [-o OUT] [--type TEXT] [--key KEY]
-#   -o OUT       output PNG path (default: <repo>/bin/picker-preview.png)
-#   --type TEXT  type text into the picker search field before capture
-#   --key KEY    send one wtype key name after optional text before capture
+# Usage: procheiro/harness/headless_picker_preview.sh [-o OUT]
+#            [--size WxH | --width W --height H] [--type TEXT] [--key KEY]
+#   -o OUT        output PNG path (default: <repo>/bin/picker-preview.png)
+#   --size WxH    logical picker size in positive integers (default: 720x480)
+#   --width W     logical picker width; requires --height H
+#   --height H    logical picker height; requires --width W
+#   --type TEXT   type text into the picker search field before capture
+#   --key KEY     send one wtype key name after optional text before capture
+#
+# A requested size sizes the headless output and capture crop to WxH and passes
+# PROCHEIRO_PICKER_SIZE to the picker. Without a size option the default 720x480
+# picker is centered in the default 1024x768 output.
 #
 # Environment: PROCHEIRO_BIN prebuilt binary; otherwise builds via build.sh.
 #               BLOOD_SRC, BLOOD_CC, PROCHEIRO_BUILD_TMP as for build.sh
@@ -23,9 +31,65 @@ TYPE_TEXT=""
 KEY=""
 HAS_TYPE=0
 HAS_KEY=0
+PICKER_W=720
+PICKER_H=480
+HAS_SIZE=0
+HAS_WIDTH=0
+HAS_HEIGHT=0
+WIDTH=""
+HEIGHT=""
 
 usage() {
-    echo "usage: $0 [-o OUT] [--type TEXT] [--key KEY]" >&2
+    cat >&2 <<EOF
+usage: $0 [-o OUT] [--size WxH | --width W --height H] [--type TEXT] [--key KEY]
+  -o OUT        output PNG path (default: <repo>/bin/picker-preview.png)
+  --size WxH    logical picker size in positive integers (default: 720x480)
+  --width W     logical picker width; requires --height H
+  --height H    logical picker height; requires --width W
+  --type TEXT   type text into the picker search field before capture
+  --key KEY     send one wtype key name after optional text before capture
+EOF
+}
+
+fail_usage() {
+    echo "$1" >&2
+    usage
+    exit 2
+}
+
+normalize_positive() {
+    _np_value="$1"
+    case "$_np_value" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    while [ "${#_np_value}" -gt 1 ] && [ "${_np_value#0}" != "$_np_value" ]; do
+        _np_value="${_np_value#0}"
+    done
+    [ "$_np_value" != "0" ] || return 1
+    # Cap positive sizes at 9 digits so shell arithmetic and Sway modes stay bounded.
+    [ "${#_np_value}" -le 9 ] || return 1
+    NORMALIZED="$_np_value"
+    return 0
+}
+
+parse_size_pair() {
+    _ps_value="$1"
+    case "$_ps_value" in
+        *x*) ;;
+        *) return 1 ;;
+    esac
+    _ps_w="${_ps_value%%x*}"
+    _ps_h="${_ps_value#*x}"
+    case "$_ps_h" in
+        *x*) return 1 ;;
+    esac
+    normalize_positive "$_ps_w" || return 1
+    _ps_w="$NORMALIZED"
+    normalize_positive "$_ps_h" || return 1
+    _ps_h="$NORMALIZED"
+    PARSED_W="$_ps_w"
+    PARSED_H="$_ps_h"
+    return 0
 }
 
 while [ $# -gt 0 ]; do
@@ -33,6 +97,28 @@ while [ $# -gt 0 ]; do
         -o)
             [ $# -ge 2 ] || { usage; exit 2; }
             OUT="$2"
+            shift 2
+            ;;
+        --size)
+            [ $# -ge 2 ] || { usage; exit 2; }
+            parse_size_pair "$2" || fail_usage "invalid size: $2 (expected WxH positive integers)"
+            PICKER_W="$PARSED_W"
+            PICKER_H="$PARSED_H"
+            HAS_SIZE=1
+            shift 2
+            ;;
+        --width)
+            [ $# -ge 2 ] || { usage; exit 2; }
+            normalize_positive "$2" || fail_usage "invalid width: $2 (expected positive integer)"
+            WIDTH="$NORMALIZED"
+            HAS_WIDTH=1
+            shift 2
+            ;;
+        --height)
+            [ $# -ge 2 ] || { usage; exit 2; }
+            normalize_positive "$2" || fail_usage "invalid height: $2 (expected positive integer)"
+            HEIGHT="$NORMALIZED"
+            HAS_HEIGHT=1
             shift 2
             ;;
         --type)
@@ -52,12 +138,21 @@ while [ $# -gt 0 ]; do
             exit 0
             ;;
         *)
-            echo "unknown argument: $1" >&2
-            usage
-            exit 2
+            fail_usage "unknown argument: $1"
             ;;
     esac
 done
+
+if [ "$HAS_SIZE" = 1 ] && { [ "$HAS_WIDTH" = 1 ] || [ "$HAS_HEIGHT" = 1 ]; }; then
+    fail_usage "--size cannot be combined with --width or --height"
+fi
+if [ "$HAS_WIDTH" != "$HAS_HEIGHT" ]; then
+    fail_usage "--width and --height must be provided together"
+fi
+if [ "$HAS_WIDTH" = 1 ]; then
+    PICKER_W="$WIDTH"
+    PICKER_H="$HEIGHT"
+fi
 
 case "$OUT" in
     /*) ;;
@@ -121,12 +216,17 @@ if [ -z "$PROCHEIRO_BIN" ]; then
 fi
 [ -x "$PROCHEIRO_BIN" ] || { echo "procheiro binary is not executable: $PROCHEIRO_BIN" >&2; exit 2; }
 
-OUTPUT_W=1024
-OUTPUT_H=768
-PICKER_W=720
-PICKER_H=480
-X=$(((OUTPUT_W - PICKER_W) / 2))
-Y=$(((OUTPUT_H - PICKER_H) / 2))
+if [ "$HAS_SIZE" = 1 ] || [ "$HAS_WIDTH" = 1 ]; then
+    OUTPUT_W="$PICKER_W"
+    OUTPUT_H="$PICKER_H"
+    X=0
+    Y=0
+else
+    OUTPUT_W=1024
+    OUTPUT_H=768
+    X=$(((OUTPUT_W - PICKER_W) / 2))
+    Y=$(((OUTPUT_H - PICKER_H) / 2))
+fi
 cat > "$WORK/sway.conf" <<EOF
 output HEADLESS-1 {
   mode ${OUTPUT_W}x${OUTPUT_H}
@@ -181,7 +281,7 @@ if [ "$READY" != 1 ]; then
 fi
 
 export WAYLAND_DISPLAY
-PROCHEIRO_PICKER_TRACE=1 "$PROCHEIRO_BIN" >"$WORK/picker.out" 2>"$WORK/picker.err" &
+PROCHEIRO_PICKER_SIZE="${PICKER_W}x${PICKER_H}" PROCHEIRO_PICKER_TRACE=1 "$PROCHEIRO_BIN" >"$WORK/picker.out" 2>"$WORK/picker.err" &
 PICKER_PID=$!
 i=0
 while [ "$i" -lt 60 ]; do
