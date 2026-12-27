@@ -145,8 +145,11 @@ test "picker type tokens apply the 14/13/12 scale for Geist and built-in sets" {
     assert b_preview.face == ui.FACE_MONO
 }
 
-test "visual tokens keep the settled radius scale" {
+test "visual tokens keep the settled radius scale and nested radius rule" {
     assert RADIUS_WINDOW == 16.0
     assert RADIUS_PLATE == 12.0
     assert RADIUS_CONTROL == 8.0
+    assert nested_radius(16.0, 4.0) == 12.0
+    assert nested_radius(12.0, 4.0) == 8.0
+    assert nested_radius(8.0, 12.0) == 0.0
 }

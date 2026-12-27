@@ -529,16 +529,14 @@ pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
         origin: .Omarchy
     }
     let surfaces: [Rgba; 5] = [draft.base, draft.surface, draft.raised, draft.hover, draft.pressed]
-    let focus_text_surfaces: [Rgba; 5] = [draft.base, draft.raised, draft.raised, draft.base, draft.raised]
-    let danger_text_surfaces: [Rgba; 5] = [draft.base, draft.surface, draft.base, draft.surface, draft.base]
-    let accent_mark_surfaces: [Rgba; 5] = [draft.raised, draft.hover, draft.pressed, draft.raised, draft.hover]
+    let focus_surfaces: [Rgba; 5] = [draft.base, draft.raised, draft.selected, draft.base, draft.raised]
     let text_direction: RepairDirection = if light { .Down } else { .Up }
     let .Some(text_fixed) = repair_oklch(text_ok, surfaces, 5u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
     let .Some(muted_fixed) = repair_oklch(muted_ok, surfaces, 5u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
-    let .Some(focus_fixed) = repair_oklch(focus_ok, focus_text_surfaces, 3u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
-    let .Some(danger_fixed) = repair_oklch(danger_ok, danger_text_surfaces, 2u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
-    let .Some(success_fixed) = repair_oklch(success_ok, surfaces, 1u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
-    let .Some(accent_fixed) = repair_oklch(accent_ok, accent_mark_surfaces, 3u64, CONTRAST_MARK_MIN, text_direction) else { return fallback }
+    let .Some(accent_fixed) = repair_oklch(accent_ok, surfaces, 5u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
+    let .Some(danger_fixed) = repair_oklch(danger_ok, surfaces, 5u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
+    let .Some(success_fixed) = repair_oklch(success_ok, surfaces, 5u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
+    let .Some(focus_fixed) = repair_oklch(focus_ok, focus_surfaces, 3u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
 
     let out = Palette {
         base: draft.base
@@ -578,17 +576,13 @@ pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
     out
 }
 
-/// Rendered-pair contract. Only pairs painted by the picker are validated:
-/// - text and muted: base, surface, raised, selected, hover, pressed >= 4.5:1
-/// - focus as text/glyph input or control ink: base, raised, selected >= 4.5:1;
-///   focus markers on those surfaces >= 3:1 (implied by the text floor)
-/// - danger text: base (status/mode) and surface (preview error) >= 4.5:1
-/// - success text: base (positive status) >= 4.5:1
-/// - accent state marks: raised, selected, hover, pressed >= 3:1
-/// - on_accent text on accent (active filter chip) >= 4.5:1
+/// Rendered-pair contract (PROCH-42):
+/// - text, muted, accent, danger, and success on base, surface, raised, hover, and
+///   pressed >= 4.5:1
+/// - focus glyph/input text on base, raised, and selected >= 4.5:1
+/// - focus and state markers on rendered surfaces >= 3:1
+/// - on_accent text on accent >= 4.5:1
 /// - all surfaces opaque
-/// Success is never painted on the other surfaces, danger never on raised/hover/
-/// pressed, and accent is only a state mark on the surfaces listed above.
 pub fn Palette.contrast_ok(p: Palette) -> bool {
     if p.base.alpha < 0.999 { return false }
     if p.surface.alpha < 0.999 { return false }
@@ -596,21 +590,20 @@ pub fn Palette.contrast_ok(p: Palette) -> bool {
     if p.selected.alpha < 0.999 { return false }
     if p.hover.alpha < 0.999 { return false }
     if p.pressed.alpha < 0.999 { return false }
-    let text_surfaces: [Rgba; 6] = [p.base, p.surface, p.raised, p.selected, p.hover, p.pressed]
-    for fg in [p.text, p.muted] {
+    let text_surfaces: [Rgba; 5] = [p.base, p.surface, p.raised, p.hover, p.pressed]
+    for fg in [p.text, p.muted, p.accent, p.danger, p.success] {
         for bg in text_surfaces {
             if contrast_ratio(fg, bg) < CONTRAST_TEXT_MIN { return false }
         }
     }
+    // Focus glyph/input text rendered on base, raised, and selected surfaces.
     if contrast_ratio(p.focus, p.base) < CONTRAST_TEXT_MIN { return false }
     if contrast_ratio(p.focus, p.raised) < CONTRAST_TEXT_MIN { return false }
     if contrast_ratio(p.focus, p.selected) < CONTRAST_TEXT_MIN { return false }
+    // Focus and state markers meet the 3:1 non-text floor where painted.
     if contrast_ratio(p.focus, p.base) < CONTRAST_MARK_MIN { return false }
     if contrast_ratio(p.focus, p.raised) < CONTRAST_MARK_MIN { return false }
     if contrast_ratio(p.focus, p.selected) < CONTRAST_MARK_MIN { return false }
-    if contrast_ratio(p.danger, p.base) < CONTRAST_TEXT_MIN { return false }
-    if contrast_ratio(p.danger, p.surface) < CONTRAST_TEXT_MIN { return false }
-    if contrast_ratio(p.success, p.base) < CONTRAST_TEXT_MIN { return false }
     if contrast_ratio(p.accent, p.raised) < CONTRAST_MARK_MIN { return false }
     if contrast_ratio(p.accent, p.selected) < CONTRAST_MARK_MIN { return false }
     if contrast_ratio(p.accent, p.hover) < CONTRAST_MARK_MIN { return false }

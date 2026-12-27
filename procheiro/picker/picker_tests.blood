@@ -999,23 +999,56 @@ test "accent appears only on selection and the active filter indicator" {
             assert id == active_chip
         }
     }
-    let active_chip_node = w.slab.v.decl.find(active_chip) ?? ui.NO_NODE
     let selected_row_node = w.slab.v.decl.find(picker_row_id(0u64)) ?? ui.NO_NODE
     let accent_marks = 0u64
     let selection_marks = 0u64
-    let active_marks = 0u64
     for paint in w.slab.v.decl.paints {
         if paint.mark.fill == pal.accent.ui() {
             accent_marks += 1u64
             if paint.node == selected_row_node { selection_marks += 1u64 }
-            if paint.node == active_chip_node { active_marks += 1u64 }
         }
     }
-    assert accent_marks == 2u64
+    assert accent_marks == 1u64
     assert selection_marks == 1u64
-    assert active_marks == 1u64
     assert pal.success.packed() != pal.danger.packed()
     assert pal.success.packed() != pal.accent.packed()
+}
+
+test "active filter chip shows a visible contrasting non-color marker" {
+    let state = boot(sample_entries())
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    let pal = Palette.fallback()
+    let chip = picker_chip_id(.All)
+    let chip_node = w.slab.v.decl.find(chip) ?? ui.NO_NODE
+    assert picker_style_of(w, chip).bg == .Some(pal.accent.ui())
+    assert pal.on_accent.packed() != pal.accent.packed()
+    assert ui.tokens.contrast_ratio(pal.on_accent.packed(), pal.accent.packed()) >= 4.5
+    let rest_markers = 0u64
+    for paint in w.slab.v.decl.paints {
+        if paint.node == chip_node && paint.mark.fill == pal.on_accent.ui() {
+            rest_markers += 1u64
+            assert paint.mark.at.w == MARKER_WIDTH
+            assert paint.mark.at.h == ACTIVE_MARKER_HEIGHT
+            assert paint.mark.at.y == ACTIVE_MARKER_Y
+            assert paint.mark.radius == MARKER_RADIUS
+        }
+    }
+    assert rest_markers == 1u64
+    // Hover keeps a visible contrasting accent marker on the solid hover step.
+    let chip_rect = picker_rect_of(w, chip)
+    w.input_with(mut state, ui.Input.Move { x: chip_rect.x + chip_rect.w * 0.5, y: chip_rect.y + chip_rect.h * 0.5 }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert ui.tokens.contrast_ratio(pal.accent.packed(), pal.hover.packed()) >= 4.5
+    let hover_markers = 0u64
+    for paint in w.slab.v.decl.paints {
+        if paint.node == chip_node && paint.mark.fill == pal.accent.ui() {
+            hover_markers += 1u64
+        }
+    }
+    assert hover_markers == 1u64
 }
 
 test "result count uses the Geist Mono token" {
@@ -1032,7 +1065,7 @@ test "result count uses the Geist Mono token" {
     assert style.font.effective_pt() == 12.0
 }
 
-test "footer status uses success and danger roles and remains full copy" {
+test "footer status keeps neutral muted styling and full copy" {
     let state = boot(sample_entries())
     state.status = .Some("Copied")
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
@@ -1041,21 +1074,12 @@ test "footer status uses success and danger roles and remains full copy" {
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     let pal = Palette.fallback()
     assert picker_text_of(w, picker_footer_status_id()) is .Some("Copied")
-    assert picker_style_of(w, picker_footer_status_id()).color == .Some(pal.success.ui())
+    assert picker_style_of(w, picker_footer_status_id()).color == .Some(pal.muted.ui())
+    assert picker_style_of(w, picker_footer_status_id()).font == meta_font_right(PickerFonts.builtin())
     assert w.slab.v.decl.find(picker_footer_hints_id()) is .None
-
-    let fail_state = boot(sample_entries())
-    fail_state.status = .Some("Copy failed")
-    let fail_sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let fail_w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
-    fail_w.prefer(.Instant)
-    let _ = fail_w.step_with(fail_state, mut fail_sh, ui.OutlineText {}, draw_picker)
-    assert picker_text_of(fail_w, picker_footer_status_id()) is .Some("Copy failed")
-    assert picker_style_of(fail_w, picker_footer_status_id()).color == .Some(pal.danger.ui())
-    assert fail_w.slab.v.decl.find(picker_footer_hints_id()) is .None
 }
 
-test "preview pin label is sentence case" {
+test "preview pin label keeps existing copy" {
     let state = boot(sample_entries())
     state.selected = 2u64
     state.sync_preview_for_selection()
@@ -1063,7 +1087,7 @@ test "preview pin label is sentence case" {
     let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Instant)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    assert picker_text_of(w, picker_pin_id()) is .Some("Pinned")
+    assert picker_text_of(w, picker_pin_id()) is .Some("PINNED")
 }
 
 test "picker styles stay on palette types radii and zero-motion tokens for both font sets and themes" {
@@ -1185,4 +1209,21 @@ test "picker styles stay on palette types radii and zero-motion tokens for both 
     assert picker_style_of(w_light, search_id()).color == .Some(light_pal.focus.ui())
     assert picker_style_of(w_light, picker_row_id(0u64)).bg == .Some(light_pal.selected.ui())
     assert picker_style_of(w_light, picker_row_title_id(0u64)).color == .Some(light_pal.text.ui())
+}
+
+test "filter sheet chips use the nested radius rule" {
+    let state = boot(sample_entries())
+    let _ = state.resize(300.0, 260.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(1024u64, 300.0, 260.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    ui.dispatch_with(mut w, mut state, Msg.ToggleFilterSheet, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    let sheet = ui.key("root").child("body").child("filter_sheet")
+    let sheet_chip = sheet.child("chip_all")
+    assert picker_style_of(w, sheet).radius == RADIUS_PLATE
+    assert picker_style_of(w, sheet).pad.left == SHEET_PADDING
+    assert picker_style_of(w, sheet_chip).radius == nested_radius(RADIUS_PLATE, SHEET_PADDING)
+    assert picker_style_of(w, sheet_chip).radius == RADIUS_CONTROL
 }

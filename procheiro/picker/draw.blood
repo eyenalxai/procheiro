@@ -61,6 +61,7 @@ priv fn draw_chip(s: PickerState, mut v: ui.View<Msg>, filter: FilterKind, pal: 
     let bg_style = if focused { st.control_focus } else if active { st.chip_active } else { st.chip_idle }
     let label_style = if focused { st.chip_label_focus } else if active { st.chip_label_active } else { st.chip_label_idle }
     v.stack(FilterKind.key(filter), ui.Box { w: width, h: .Fixed(PICKER_TARGET), style: bg_style }) { v =>
+        let hovered = v.is_hovered(v.scope_id())
         if focused {
             let _ = v.paint_rect(ui.PaintRect {
                 at: ui.Rect.new(CONTROL_FOCUS_MARKER_X, MARKER_Y, MARKER_WIDTH, MARKER_HEIGHT)
@@ -69,14 +70,15 @@ priv fn draw_chip(s: PickerState, mut v: ui.View<Msg>, filter: FilterKind, pal: 
             })
         }
         if active {
+            let marker_ink = if focused || hovered { pal.accent.ui() } else { pal.on_accent.ui() }
             let _ = v.paint_rect(ui.PaintRect {
-                at: ui.Rect.new(-CONTROL_ACTIVE_MARKER_INSET, MARKER_Y, MARKER_WIDTH, MARKER_HEIGHT)
-                fill: pal.accent.ui()
+                at: ui.Rect.new(-CONTROL_ACTIVE_MARKER_INSET, ACTIVE_MARKER_Y, MARKER_WIDTH, ACTIVE_MARKER_HEIGHT)
+                fill: marker_ink
                 radius: MARKER_RADIUS
                 pin_x: .End
             })
         }
-        if v.is_hovered(v.scope_id()) {
+        if hovered {
             let _ = v.paint_rect(ui.PaintRect {
                 at: ui.Rect.new(CONTROL_CUE_X, STATE_CUE_Y, STATE_CUE_WIDTH, STATE_CUE_HEIGHT)
                 fill: pal.text.ui()
@@ -102,6 +104,7 @@ priv fn draw_trigger(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayout, 
     let bg_style = if focused { st.control_focus } else { st.trigger }
     let label_style = if focused { st.trigger_label_focus } else { st.trigger_label }
     v.stack("filter_trigger", ui.Box { w: .Fixed { pt: width }, h: .Fixed(PICKER_TARGET), style: bg_style }) { v =>
+        let hovered = v.is_hovered(v.scope_id())
         if focused {
             let _ = v.paint_rect(ui.PaintRect {
                 at: ui.Rect.new(CONTROL_FOCUS_MARKER_X, MARKER_Y, MARKER_WIDTH, MARKER_HEIGHT)
@@ -109,7 +112,7 @@ priv fn draw_trigger(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayout, 
                 radius: MARKER_RADIUS
             })
         }
-        if v.is_hovered(v.scope_id()) {
+        if hovered {
             let _ = v.paint_rect(ui.PaintRect {
                 at: ui.Rect.new(CONTROL_CUE_X, STATE_CUE_Y, STATE_CUE_WIDTH, STATE_CUE_HEIGHT)
                 fill: pal.text.ui()
@@ -221,7 +224,7 @@ priv fn draw_preview(s: PickerState, mut v: ui.View<Msg>, st: PickerStyles) {
             let entry = s.entries[ix]
             v.row("phead", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: PREVIEW_GAP }) { v =>
                 v.text("pkind", kind_label(entry.kind), st.detail)
-                if entry.pinned { v.text("ppin", "Pinned", st.detail) }
+                if entry.pinned { v.text("ppin", "PINNED", st.detail) }
                 v.space()
                 v.text("poffline", "offline preview", st.detail)
             }
@@ -367,18 +370,18 @@ priv fn draw_body(s: PickerState, mut v: ui.View<Msg>, pal: Palette, layout: Pic
 
 priv fn draw_footer(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayout, st: PickerStyles) {
     let status = footer_status(s)
+    let measure_font = meta_font(s.fonts)
     v.row("footer", ui.Box { w: .Fill, h: .Fixed(FOOTER_HEIGHT), align: .Center, gap: FOOTER_GAP }) { v =>
         if status.is_empty() {
-            v.text_box("hints", FOOTER_HINTS_COPY, .Fill, .Fixed(FOOTER_HEIGHT), st.hint)
-        } else {
-            let status_style = if status == "Copied" || status == "Pinned" || status == "Unpinned" || status == "Deleted" {
-                st.status_success
-            } else if status.contains("failed") || status.contains("lost") || status.contains("unavailable") || status.contains("Unexpected") || status.contains("Empty") {
-                st.status_danger
-            } else {
-                st.status
+            let width = v.measure_text(FOOTER_HINTS_COPY, measure_font)
+            if width <= layout.content_width {
+                v.text_box("hints", FOOTER_HINTS_COPY, .Fill, .Fixed(FOOTER_HEIGHT), st.hint)
             }
-            v.text_box("status", status, .Fill, .Fixed(FOOTER_HEIGHT), status_style)
+        } else {
+            let width = v.measure_text(status, measure_font)
+            if width <= layout.content_width {
+                v.text_box("status", status, .Fill, .Fixed(FOOTER_HEIGHT), st.status)
+            }
         }
     }
 }
@@ -412,8 +415,6 @@ priv struct PickerStyles {
     hint: ui.StyleId
     danger: ui.StyleId
     status: ui.StyleId
-    status_success: ui.StyleId
-    status_danger: ui.StyleId
     count: ui.StyleId
     preview_mono: ui.StyleId
     empty: ui.StyleId
@@ -427,6 +428,7 @@ priv fn build_styles(mut v: ui.View<Msg>, pal: Palette, fonts: PickerFonts) -> P
     let count_token = count_font(fonts)
     let preview = preview_font(fonts)
     let search_token = search_font(fonts)
+    let nested_control_radius = nested_radius(RADIUS_PLATE, SHEET_PADDING)
     PickerStyles {
         root: v.style(ui.Style {
             bg: .Some(pal.base.ui())
@@ -468,14 +470,14 @@ priv fn build_styles(mut v: ui.View<Msg>, pal: Palette, fonts: PickerFonts) -> P
             bg: .Some(pal.accent.ui())
             hover_bg: .Some(pal.hover.ui())
             pressed_bg: .Some(pal.pressed.ui())
-            radius: RADIUS_CONTROL
+            radius: nested_control_radius
             font: ui_medium
         })
         chip_idle: v.style(ui.Style {
             bg: .Some(pal.surface.ui())
             hover_bg: .Some(pal.hover.ui())
             pressed_bg: .Some(pal.pressed.ui())
-            radius: RADIUS_CONTROL
+            radius: nested_control_radius
             font: ui_medium
         })
         chip_label_idle: v.style(ui.Style {
@@ -566,8 +568,6 @@ priv fn build_styles(mut v: ui.View<Msg>, pal: Palette, fonts: PickerFonts) -> P
         hint: v.style(ui.Style { color: .Some(pal.muted.ui()), font: meta })
         danger: v.style(ui.Style { color: .Some(pal.danger.ui()), font: meta })
         status: v.style(ui.Style { color: .Some(pal.muted.ui()), font: meta_right })
-        status_success: v.style(ui.Style { color: .Some(pal.success.ui()), font: meta_right })
-        status_danger: v.style(ui.Style { color: .Some(pal.danger.ui()), font: meta_right })
         count: v.style(ui.Style { color: .Some(pal.muted.ui()), font: count_token })
         preview_mono: v.style(ui.Style { color: .Some(pal.text.ui()), font: preview })
         empty: v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui_regular, pad: ui.Insets.all(EMPTY_STATE_PADDING) })

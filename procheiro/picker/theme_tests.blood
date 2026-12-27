@@ -54,6 +54,9 @@ priv fn assert_text_surfaces(p: Palette, fg: Rgba) {
 priv fn assert_rendered_pairs(p: Palette) {
     assert_text_surfaces(p, p.text)
     assert_text_surfaces(p, p.muted)
+    assert_text_surfaces(p, p.accent)
+    assert_text_surfaces(p, p.danger)
+    assert_text_surfaces(p, p.success)
     // Focus is input/caret/control glyph text on base, raised, and selected.
     assert ratio(p.focus, p.base) >= 4.5
     assert ratio(p.focus, p.raised) >= 4.5
@@ -62,12 +65,7 @@ priv fn assert_rendered_pairs(p: Palette) {
     assert ratio(p.focus, p.base) >= 3.0
     assert ratio(p.focus, p.raised) >= 3.0
     assert ratio(p.focus, p.selected) >= 3.0
-    // Danger renders as text on base (mode/status) and surface (preview error).
-    assert ratio(p.danger, p.base) >= 4.5
-    assert ratio(p.danger, p.surface) >= 4.5
-    // Success renders as text on base (positive status).
-    assert ratio(p.success, p.base) >= 4.5
-    // Accent renders as selection/active marks on raised, selected, hover, pressed.
+    // State marks on raised, selected, hover, and pressed surfaces.
     assert ratio(p.accent, p.raised) >= 3.0
     assert ratio(p.accent, p.selected) >= 3.0
     assert ratio(p.accent, p.hover) >= 3.0
@@ -165,14 +163,14 @@ test "built-in dark and light palettes match the exact ladder and rendered-pair 
     assert procheiro.Palette.contrast_ok(light)
 }
 
-test "rendered-pair validation ignores unrendered success surfaces" {
+test "rendered-pair validation rejects failing success contrast" {
     let p = procheiro.Palette {
         success: Rgba { red: 0x80u8, green: 0x80u8, blue: 0x80u8, alpha: 1.0 }
         ..procheiro.Palette.fallback()
     }
     assert ratio(p.success, p.base) >= 4.5
     assert ratio(p.success, p.surface) < 4.5
-    assert procheiro.Palette.contrast_ok(p)
+    assert !procheiro.Palette.contrast_ok(p)
 }
 
 test "Omarchy dark tokens anchor roles and derive a validated OKLCH ladder" {

@@ -188,7 +188,7 @@ pub fn PreviewState.image_id(s: PreviewState) -> Option<ui.ImageId> {
 
 @derive(Copy, Eq, Show)
 pub enum FocusTarget {
-    None,
+    Unfocused,
     Search,
     Row(u64),
     Chip(FilterKind),
@@ -897,7 +897,7 @@ pub fn on_picker(mut s: PickerState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> 
         .Confirm => on_confirm(mut s),
         .Esc => if on_escape(mut s) { cmds.focus(search_id()) },
         .FocusEnter(target) => s.focus_target = target,
-        .FocusLeave(target) => if s.focus_target == target { s.focus_target = .None },
+        FocusLeave(target) => if s.focus_target == target { s.focus_target = .Unfocused },
     }
     cmds
 }
