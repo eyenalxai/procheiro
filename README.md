@@ -529,8 +529,8 @@ The acceptance script:
 5. Opens the picker layer by launching `procheiro` with no arguments on
    Hyprland, verifies the `procheiro` namespace and startup trace fields
    (`layer_shell=true`, `theme=fallback|omarchy`, `contrast_ok=true`,
-   `rendered_pairs=ok`, `font_set=geist|builtin`, `motion=full`, and logical and
-   physical width/height), asserts the picker holds no INET sockets, types the
+   `rendered_pairs=ok`, `font_set=geist|builtin`, the resolved
+   `motion=full|reduced|instant`, and logical and physical width/height), asserts the picker holds no INET sockets, types the
    unique target with `wtype`, presses Enter, verifies the picker trace reports
    focused search and `action=copied`, the layer and process exit cleanly, and
    the clipboard contains the target rather than the decoy.

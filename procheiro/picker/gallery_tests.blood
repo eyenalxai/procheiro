@@ -167,7 +167,8 @@ priv fn gallery_assert_filter_bounds(w: ui.Scene<Msg>, s: PickerState, capture: 
             let have_y = false
             for filter in FILTER_KINDS {
                 let rect = gallery_node_rect(w, gallery_chip_id(filter), name, "filter chip ${FilterKind.key(filter)}")
-                gallery_require(rect.h >= PICKER_TARGET - 0.01 && rect.w >= PICKER_TARGET - 0.01, name, "row chip below 40pt target")
+                gallery_require(rect.h >= PICKER_TARGET - 0.01, name, "row chip below 40pt target height")
+                gallery_require(rect.w >= PICKER_TARGET - 0.01, name, "row chip below 40pt target width")
                 gallery_require(gallery_rect_inside(filters, rect), name, "row chip outside filter bar")
                 if !have_y {
                     first_y = rect.y
@@ -182,20 +183,26 @@ priv fn gallery_assert_filter_bounds(w: ui.Scene<Msg>, s: PickerState, capture: 
             let rows = Vec.with_capacity<f32>(6u64)
             for filter in FILTER_KINDS {
                 let rect = gallery_node_rect(w, gallery_chip_id(filter), name, "grid chip ${FilterKind.key(filter)}")
-                gallery_require(rect.h >= PICKER_TARGET - 0.01 && rect.w >= PICKER_TARGET - 0.01, name, "grid chip below 40pt target")
+                gallery_require(rect.h >= PICKER_TARGET - 0.01, name, "grid chip below 40pt target height")
+                gallery_require(rect.w >= PICKER_TARGET - 0.01, name, "grid chip below 40pt target width")
                 gallery_require(gallery_rect_inside(filters, rect), name, "grid chip outside filter grid")
                 cols.push(rect.x)
                 rows.push(rect.y)
             }
             gallery_require(cols.len() == 6u64, name, "grid did not render six chips")
-            gallery_require(cols[0u64] == cols[3u64] && cols[1u64] == cols[4u64] && cols[2u64] == cols[5u64], name, "grid columns do not align")
-            gallery_require(rows[0u64] == rows[1u64] && rows[1u64] == rows[2u64], name, "first grid row does not align")
-            gallery_require(rows[3u64] == rows[4u64] && rows[4u64] == rows[5u64], name, "second grid row does not align")
+            gallery_require(cols[0u64] == cols[3u64], name, "grid column 0 does not align")
+            gallery_require(cols[1u64] == cols[4u64], name, "grid column 1 does not align")
+            gallery_require(cols[2u64] == cols[5u64], name, "grid column 2 does not align")
+            gallery_require(rows[0u64] == rows[1u64], name, "first grid row slots 0 and 1 do not align")
+            gallery_require(rows[1u64] == rows[2u64], name, "first grid row slots 1 and 2 do not align")
+            gallery_require(rows[3u64] == rows[4u64], name, "second grid row slots 0 and 1 do not align")
+            gallery_require(rows[4u64] == rows[5u64], name, "second grid row slots 1 and 2 do not align")
             gallery_require(rows[3u64] > rows[0u64] + PICKER_TARGET - 0.01, name, "grid is not 3x2")
         },
         .Trigger => {
             let trigger = gallery_node_rect(w, gallery_trigger_id(), name, "filter trigger")
-            gallery_require(trigger.h >= PICKER_TARGET - 0.01 && trigger.w >= PICKER_TARGET - 0.01, name, "filter trigger below 40pt target")
+            gallery_require(trigger.h >= PICKER_TARGET - 0.01, name, "filter trigger below 40pt target height")
+            gallery_require(trigger.w >= PICKER_TARGET - 0.01, name, "filter trigger below 40pt target width")
             gallery_require(gallery_rect_inside(filters, trigger), name, "filter trigger outside filter bar")
             for filter in FILTER_KINDS {
                 gallery_require(w.slab.v.decl.find(gallery_chip_id(filter)) is .None, name, "filter chip should be replaced by trigger")
@@ -240,17 +247,21 @@ priv fn gallery_assert_bounds_and_states(w: ui.Scene<Msg>, s: PickerState, captu
     let layout = s.layout
     let pal = s.palette
     let root = gallery_node_rect(w, gallery_root_id(), name, "root")
-    gallery_require(root.x == 0.0 && root.y == 0.0, name, "root origin is not at viewport origin")
-    gallery_require(root.w == viewport.w && root.h == viewport.h, name, "root does not fill the viewport")
+    gallery_require(root.x == 0.0, name, "root x origin is not at viewport origin")
+    gallery_require(root.y == 0.0, name, "root y origin is not at viewport origin")
+    gallery_require(root.w == viewport.w, name, "root width does not fill the viewport")
+    gallery_require(root.h == viewport.h, name, "root height does not fill the viewport")
     let searchbar = gallery_node_rect(w, gallery_searchbar_id(), name, "searchbar")
     gallery_require(searchbar.h == SEARCH_ROW_HEIGHT, name, "search row height changed")
-    gallery_require(searchbar.x == layout.inset_x && searchbar.w == layout.content_width, name, "search row inset/width mismatch")
+    gallery_require(searchbar.x == layout.inset_x, name, "search row x inset mismatch")
+    gallery_require(searchbar.w == layout.content_width, name, "search row width mismatch")
     gallery_require(gallery_rect_inside(viewport, searchbar), name, "search row outside viewport")
     let search = gallery_node_rect(w, search_id(), name, "search field")
     gallery_require(search.h >= PICKER_TARGET - 0.01, name, "search field below 40pt target")
     gallery_require(gallery_rect_inside(searchbar, search), name, "search field outside search row")
     let focus_mark = gallery_node_rect(w, gallery_search_mark_id(), name, "search focus marker")
-    gallery_require(focus_mark.w == MARKER_WIDTH && focus_mark.h == MARKER_HEIGHT, name, "focus marker geometry changed")
+    gallery_require(focus_mark.w == MARKER_WIDTH, name, "focus marker width changed")
+    gallery_require(focus_mark.h == MARKER_HEIGHT, name, "focus marker height changed")
     gallery_require(gallery_style_of(w, gallery_search_mark_id()).bg == .Some(pal.focus.ui()), name, "focus marker does not use focus role")
     gallery_require(w.focused() == search_id(), name, "search field is not focused")
     gallery_require(s.focus_target is .Search, name, "focus target is not search")
@@ -312,7 +323,8 @@ priv fn gallery_assert_bounds_and_states(w: ui.Scene<Msg>, s: PickerState, captu
             if preview_rendered {
                 let preview = gallery_node_rect(w, gallery_preview_id(), name, "preview pane")
                 gallery_require(list_rect.w == layout.list_width, name, "side list width mismatch")
-                gallery_require(preview.w == layout.preview_width && preview.h == layout.preview_height, name, "side preview bounds mismatch")
+                gallery_require(preview.w == layout.preview_width, name, "side preview width mismatch")
+                gallery_require(preview.h == layout.preview_height, name, "side preview height mismatch")
                 gallery_require(gallery_rect_inside(body, preview), name, "side preview outside body")
                 gallery_require(!gallery_rect_overlap(list_rect, preview), name, "side list and preview overlap")
                 gallery_require(list_rect.x + list_rect.w + PANE_GAP == preview.x, name, "side pane gap mismatch")
@@ -328,7 +340,8 @@ priv fn gallery_assert_bounds_and_states(w: ui.Scene<Msg>, s: PickerState, captu
             if preview_rendered {
                 let preview = gallery_node_rect(w, gallery_preview_id(), name, "preview pane")
                 gallery_require(list_rect.h == layout.list_height, name, "stacked list height mismatch")
-                gallery_require(preview.w == layout.content_width && preview.h == layout.preview_height, name, "stacked preview bounds mismatch")
+                gallery_require(preview.w == layout.content_width, name, "stacked preview width mismatch")
+                gallery_require(preview.h == layout.preview_height, name, "stacked preview height mismatch")
                 gallery_require(gallery_rect_inside(body, preview), name, "stacked preview outside body")
                 gallery_require(!gallery_rect_overlap(list_rect, preview), name, "stacked list and preview overlap")
                 gallery_require(list_rect.y + list_rect.h + PANE_GAP == preview.y, name, "stacked pane gap mismatch")
@@ -339,7 +352,8 @@ priv fn gallery_assert_bounds_and_states(w: ui.Scene<Msg>, s: PickerState, captu
         },
         .Collapsed => {
             let list_rect = gallery_node_rect(w, gallery_listpane_id(), name, "list pane")
-            gallery_require(list_rect.w == layout.content_width && list_rect.h == layout.body_height, name, "collapsed list bounds mismatch")
+            gallery_require(list_rect.w == layout.content_width, name, "collapsed list width mismatch")
+            gallery_require(list_rect.h == layout.body_height, name, "collapsed list height mismatch")
             gallery_require(gallery_rect_inside(body, list_rect), name, "collapsed list outside body")
             gallery_require(w.slab.v.decl.find(gallery_preview_id()) is .None, name, "collapsed layout unexpectedly renders preview pane")
         },
@@ -358,7 +372,9 @@ priv fn gallery_assert_zero_borders(w: ui.Scene<Msg>, capture: GalleryCapture) n
             .Some(_) => gallery_require(false, name, "style has a border color"),
             .None => (),
         }
-        gallery_require(st.shadow_blur == 0.0 && st.shadow_dy == 0.0 && st.shadow_alpha == 0.0, name, "style has a shadow")
+        gallery_require(st.shadow_blur == 0.0, name, "style has a shadow blur")
+        gallery_require(st.shadow_dy == 0.0, name, "style has a shadow dy")
+        gallery_require(st.shadow_alpha == 0.0, name, "style has a shadow alpha")
         gallery_require(st.glass is ui.Glass.Flat, name, "style uses glass")
         gallery_require(st.glass_rim is .None, name, "style uses a glass rim")
         match st.gradient {
@@ -404,7 +420,10 @@ priv fn gallery_capture(
         let border = std.simd.f16x4.to_array(q.border)
         let shadow = std.simd.f16x4.to_array(q.shadow)
         gallery_require(border[0u64].to_f32() == 0.0, name, "rendered quad has a border")
-        gallery_require(shadow[0u64].to_f32() == 0.0 && shadow[1u64].to_f32() == 0.0 && shadow[2u64].to_f32() == 0.0 && shadow[3u64].to_f32() == 0.0, name, "rendered quad has a shadow")
+        gallery_require(shadow[0u64].to_f32() == 0.0, name, "rendered quad shadow x is nonzero")
+        gallery_require(shadow[1u64].to_f32() == 0.0, name, "rendered quad shadow y is nonzero")
+        gallery_require(shadow[2u64].to_f32() == 0.0, name, "rendered quad shadow blur is nonzero")
+        gallery_require(shadow[3u64].to_f32() == 0.0, name, "rendered quad shadow spread is nonzero")
     }
     let path = std.path.join(out_dir, "${name}.png")
     if !sh.screenshot(path) {
@@ -414,8 +433,10 @@ priv fn gallery_capture(
     let expected_h = capture.height * capture.scale
     match gallery_png_dimensions(path) {
         .Some(dimensions) => {
-            gallery_require(dimensions.0 == expected_w && dimensions.1 == expected_h, name,
-                "screenshot PNG is ${dimensions.0}x${dimensions.1}, expected ${expected_w}x${expected_h} for ${capture.width}x${capture.height} Scale${capture.scale}x")
+            gallery_require(dimensions.0 == expected_w, name,
+                "screenshot PNG width is ${dimensions.0}, expected ${expected_w} for ${capture.width}x${capture.height} Scale${capture.scale}x")
+            gallery_require(dimensions.1 == expected_h, name,
+                "screenshot PNG height is ${dimensions.1}, expected ${expected_h} for ${capture.width}x${capture.height} Scale${capture.scale}x")
         },
         .None => std.r#test.fail_msg("gallery: ${name}: screenshot is not a readable PNG: ${path}"),
     }
@@ -467,8 +488,10 @@ test "gallery: renders manifest picker states headlessly to PNGs" {
             let expected_w = capture.width * capture.scale
             let expected_h = capture.height * capture.scale
             let size = sh.pixel_size()
-            gallery_require(size.w == expected_w && size.h == expected_h, name,
-                "pixel target ${size.w}x${size.h}, expected ${expected_w}x${expected_h} for ${capture.width}x${capture.height} Scale${capture.scale}x")
+            gallery_require(size.w == expected_w, name,
+                "pixel target width ${size.w}, expected ${expected_w} for ${capture.width}x${capture.height} Scale${capture.scale}x")
+            gallery_require(size.h == expected_h, name,
+                "pixel target height ${size.h}, expected ${expected_h} for ${capture.width}x${capture.height} Scale${capture.scale}x")
             let fonts = register_picker_fonts(mut sh)
             let image_pixels = gallery_image_pixels()
             let image_id = sh.upload_image(image_pixels.view_of(), 160u64, 100u64)

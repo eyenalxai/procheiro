@@ -371,21 +371,18 @@ test "gallery manifest lists unique captures with positive sizes and supported s
             },
         }
         assert manifest.len() > 0u64
-        let seen: Vec<str> = Vec.with_capacity(manifest.len())
-        let fixtures = 0u64
+        let capture_names: Vec<str> = Vec.with_capacity(manifest.len())
         for capture in manifest {
             assert capture.name.len() > 0u64
             assert capture.width > 0u32
             assert capture.height > 0u32
             assert capture.scale == 1u32 || capture.scale == 2u32
             assert !capture.fixture.is_empty()
-            for existing in seen {
+            for existing in capture_names {
                 assert existing != capture.name
             }
-            seen.push(capture.name.clone())
-            fixtures += 1u64
+            capture_names.push(capture.name.clone())
         }
-        assert fixtures == seen.len()
     }
 }
 

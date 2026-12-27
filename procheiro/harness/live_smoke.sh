@@ -145,7 +145,7 @@ wtype -k Return
 wait_picker_exit copy
 
 grep -q '"copy": {"id": 1' "$LOG" || { cat "$LOG" >&2; echo "Copy command did not target the selected entry" >&2; exit 1; }
-grep -Eq 'picker: layer_shell=true theme=omarchy contrast_ok=true font_set=(geist|builtin) motion=full rendered_pairs=ok logical_w=[1-9][0-9]* logical_h=[1-9][0-9]* physical_w=[1-9][0-9]* physical_h=[1-9][0-9]*' "$WORK/copy.err" || { cat "$WORK/copy.err" >&2; echo "layer-shell, Omarchy theme, contrast, font, motion, or logical/physical size trace not active" >&2; exit 1; }
+grep -Eq 'picker: layer_shell=true theme=omarchy contrast_ok=true font_set=(geist|builtin) motion=(full|reduced|instant) rendered_pairs=ok logical_w=[1-9][0-9]* logical_h=[1-9][0-9]* physical_w=[1-9][0-9]* physical_h=[1-9][0-9]*' "$WORK/copy.err" || { cat "$WORK/copy.err" >&2; echo "layer-shell, Omarchy theme, contrast, font, motion, or logical/physical size trace not active" >&2; exit 1; }
 grep -q 'action=copied' "$WORK/copy.err" || { cat "$WORK/copy.err" >&2; echo "picker did not finish copy action" >&2; exit 1; }
 assert_layer_gone
 

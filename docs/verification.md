@@ -27,11 +27,11 @@ Observed on NixOS 26.11 (Blood 0.0.24, Clang 21.1.8, nixpkgs rev
 
 - `nix flake check` -> both `checks.x86_64-linux.core` and
   `checks.x86_64-linux.procheiro` built and passed in the sandbox: core 83
-  passed, package 221 passed, `0 lint findings`.
+  passed, package 222 passed, `0 lint findings`.
 - `nix build` -> built `procheiro 0.2.1`; `nix run .# -- --version` printed
   `procheiro 0.2.1`.
 - `./procheiro/verify.sh` (default `check`) -> core `ok: check`, 83/83 tests,
-  `0 lint findings`; package `ok: check`, 221/221 tests, `0 lint findings`;
+  `0 lint findings`; package `ok: check`, 222/222 tests, `0 lint findings`;
   `verify ok: core and procheiro checks`.
 - `./procheiro/verify.sh gallery -o /tmp/...` -> 25 manifest captures at their
   requested logical sizes and scales: 17 baseline `720x480` Scale1x PNGs
@@ -81,10 +81,10 @@ modes, and silent JSON reuse. It also checks `/proc/<pid>/fd` against
 `/proc/<pid>/net/{tcp,tcp6,udp,udp6,raw,raw6}` while the auto-started server and
 picker are running to assert neither process holds an INET socket. Its picker
 startup trace check requires layer-shell, theme source, `contrast_ok=true`,
-`font_set=geist|builtin`, `motion=full`, `rendered_pairs=ok`, and nonzero
-logical and physical width/height fields. Live acceptance and smoke runs keep
-their visible-layer/focus intent and were not run by the headless gallery/docs
-sweep.
+`font_set=geist|builtin`, the resolved `motion=full|reduced|instant`,
+`rendered_pairs=ok`, and nonzero logical and physical width/height fields.
+Live acceptance and smoke harnesses keep their visible-layer/focus intent and
+remain opt-in checks.
 
 Missing prerequisites exit non-zero; for example `BLOOD_CC=/nonexistent/wgpu-cc
 ./scripts/acceptance.sh` exits 2 with
@@ -93,7 +93,7 @@ before starting any server or temporary work.
 
 ## Auto-start lifecycle verification
 
-Automated Blood tests (221 total in the single package) cover reuse without
+Automated Blood tests (222 total in the single package) cover reuse without
 spawn, detached spawn with bounded Status polling, concurrent fresh starts
 converging on one server, early lock-loss race tolerance, bounded failure
 reasons from early exit/stderr, timeout without hanging, human notice vs JSON

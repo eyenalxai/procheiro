@@ -293,7 +293,7 @@ wait_picker_exit() {
 
 wait_layer || { echo "picker layer did not appear on Hyprland" >&2; exit 1; }
 wait_trace 'picker: layer_shell=true' || { echo "picker did not use layer-shell" >&2; exit 1; }
-if ! grep -Eq 'picker: layer_shell=true theme=(fallback|omarchy) contrast_ok=true font_set=(geist|builtin) motion=full rendered_pairs=ok logical_w=[1-9][0-9]* logical_h=[1-9][0-9]* physical_w=[1-9][0-9]* physical_h=[1-9][0-9]*' "$WORK/picker.err"; then
+if ! grep -Eq 'picker: layer_shell=true theme=(fallback|omarchy) contrast_ok=true font_set=(geist|builtin) motion=(full|reduced|instant) rendered_pairs=ok logical_w=[1-9][0-9]* logical_h=[1-9][0-9]* physical_w=[1-9][0-9]* physical_h=[1-9][0-9]*' "$WORK/picker.err"; then
     cat "$WORK/picker.err" >&2
     echo "picker theme/contrast/font/motion/size trace was not valid" >&2
     exit 1
