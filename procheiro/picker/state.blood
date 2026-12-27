@@ -839,10 +839,14 @@ pub fn PickerState.request_search(mut s: PickerState, policy: SelectionPolicy) {
     }
 }
 
-priv fn PickerState.refresh_after_update(mut s: PickerState, prev_id: Option<u64>, policy: SelectionPolicy) {
+priv fn PickerState.refresh_list_selection(mut s: PickerState, prev_id: Option<u64>, policy: SelectionPolicy) {
     s.rebuild_visible()
     restore_selected_entry(mut s, prev_id, policy)
     s.ensure_selected_visible()
+}
+
+priv fn PickerState.refresh_after_update(mut s: PickerState, prev_id: Option<u64>, policy: SelectionPolicy) {
+    s.refresh_list_selection(prev_id, policy)
     s.sync_preview_for_selection()
 }
 
@@ -1050,16 +1054,23 @@ pub fn PickerState.apply_delete_result(mut s: PickerState, id: u64, deleted: boo
         let removed_entry: Option<procheiro_core.Entry> = try { .Some(s.entries.remove(idx)?) } catch { NotFound {} => .None }
         removed = move removed_entry
     }
-    if !found || !slot_found {
+    if found && slot_found {
+        s.refresh_after_update(prev_id, .KeepEntry)
+        match removed {
+            .Some(entry) => {
+                let row_y = old_slot.to_f32() * PICKER_ROW_HEIGHT - offset_pts
+                s.motion.record_removed_row(old_slot, move entry, row_y)
+            },
+            .None => (),
+        }
+    } else {
+        // Hidden or already-gone entries must not spawn a row-0 ghost/reflow
+        // or resync the visible selection/preview. Re-index the visible list
+        // only when the entry was actually removed from the model.
         s.motion.cancel_row_motion()
-    }
-    s.refresh_after_update(prev_id, .KeepEntry)
-    match removed {
-        .Some(entry) => {
-            let row_y = old_slot.to_f32() * PICKER_ROW_HEIGHT - offset_pts
-            s.motion.record_removed_row(old_slot, move entry, row_y)
-        },
-        .None => (),
+        if found {
+            s.refresh_list_selection(prev_id, .KeepEntry)
+        }
     }
     s.status = .Some(STATUS_DELETED)
     s.last_action = .Some("deleted")

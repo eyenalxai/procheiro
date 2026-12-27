@@ -306,7 +306,7 @@ priv fn draw_list_row_body(
     let pin_style = if focused && !selected { st.detail_focus } else { st.detail }
     let title = row_title_for(entry, list_width, mut v, s.fonts)
     let motion_st = if reflow {
-        if s.motion.reflow_exit_for_row(row) { st.row_motion_exit } else { st.row_motion_enter }
+        if s.motion.row_moved_up_by_removal(row) { st.row_motion_exit } else { st.row_motion_enter }
     } else {
         st.row_motion_snap
     }
@@ -357,7 +357,7 @@ priv fn draw_list_row(
     let focused = s.focus_target == FocusTarget.Row(row)
     let row_id = v.scope_id().index(entry.id).child("surface")
     let hovered = v.is_hovered(row_id)
-    let reflow_exit = reflow && s.motion.reflow_exit_for_row(row)
+    let reflow_exit = reflow && s.motion.row_moved_up_by_removal(row)
     let h = std.hash.mix64(entry.id ^ (entry_kind_code(entry.kind) << 8u64))
     let h = std.hash.mix64(h ^ str_checksum(entry.preview))
     let h = std.hash.mix64(h ^ (if entry.pinned { 1u64 } else { 0u64 }))
@@ -1223,7 +1223,11 @@ priv fn draw_root_contents(
 }
 
 priv fn image_reveal_token(s: PickerState) -> Option<u64> {
-    if !(s.preview_presentation() is .ImageReady) || !preview_pane_rendered(s) { return .None }
+    // Keep the reveal keyed by the selected entry and displayed upload even
+    // while the pane is hidden (help/sheet/resize). Hiding and restoring the
+    // same image must not reset the run or replay the reveal; a new decode or
+    // upload produces a new image id and therefore a new key.
+    if !(s.preview_presentation() is .ImageReady) { return .None }
     let .Some(image) = s.preview.display_image() else { return .None }
     match s.selected_id() {
         .Some(id) => .Some(std.hash.mix64(id ^ (image.image_id.raw.to_u64() << 8u64))),
@@ -1238,7 +1242,7 @@ pub fn draw_picker(s: PickerState, mut v: ui.View<Msg>) {
     let layout = s.layout
     let now = v.now_ns
     let pref = v.springs.pref
-    s.motion.begin_frame(now)
+    s.motion.begin_frame()
     let theme_changed = s.motion.note_palette(pal)
     let layout_changed = s.motion.note_layout(layout)
     let snap_theme = theme_changed || layout_changed

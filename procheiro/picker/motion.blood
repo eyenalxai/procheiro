@@ -173,7 +173,7 @@ pub fn palette_signature(pal: Palette) -> u64 {
 
 /// A removed row snapshot kept for the SWIFT exit ghost and reflow targeting.
 pub struct RemovedRow {
-    pub token: Option<u64>
+    pub token: u64
     pub slot: u64
     pub entry: procheiro_core.Entry
     pub row_y: f32
@@ -181,7 +181,7 @@ pub struct RemovedRow {
 
 /// One outgoing preview snapshot faded by the picker motion runtime.
 pub struct PreviewGhost {
-    pub token: Option<u64>
+    pub token: u64
     pub entry: procheiro_core.Entry
     pub presentation: PreviewPresentation
     pub body_text: str
@@ -320,8 +320,20 @@ struct MiscMeta {
     needs_frame: bool
 }
 
-/// Picker motion state owned by `PickerState`. Small Copy cells keep the
-/// runtime lint-clean and avoid copying a whole track table per draw.
+/// Picker motion state owned by `PickerState`.
+///
+/// Draw-time mutations (`panel_pose`, `selection_pose`, `focus_pose`,
+/// `error_pose`, `loading_pose`, `removal_pose`, `preview_ghost_pose`,
+/// `image_reveal_pose`, `note_palette`, `note_layout`, `begin_frame`) run
+/// inside `draw_picker`, which `ui.Scene.step_with`/`step_host_with` call with
+/// a shared borrow of `PickerState`; Blood has no interior mutability on a
+/// read-borrowed struct, and moving these frame advances to update code would
+/// either skip frames or couple animation to input. The private `std.cell`
+/// fields below are therefore the single, module-confined interior-mutability
+/// boundary for frame runtime tracks/timers. Update/lifecycle fields above
+/// (`panel_phase`, `removed_row`, `preview_ghost`, sequence counters) stay
+/// plain values mutated only by explicit `mut` receivers. Keep this boundary
+/// private to `motion.blood`.
 pub struct PickerMotion {
     pub panel_phase: PanelPhase
     pub removed_row: Option<RemovedRow>
@@ -433,14 +445,14 @@ pub fn PickerMotion.snap_entrance(mut m: PickerMotion) {
 }
 
 /// Requests a key-repeat selection snap without an outgoing preview ghost.
-pub fn PickerMotion.request_repeat_snap(m: PickerMotion) {
+pub fn PickerMotion.request_repeat_snap(mut m: PickerMotion) {
     let targets = m.selection_targets.get()
     targets.request = .Repeat
     m.selection_targets.set(targets)
 }
 
 /// Requests that the next selection marker update snaps instead of trailing.
-pub fn PickerMotion.request_selection_snap(m: PickerMotion) {
+pub fn PickerMotion.request_selection_snap(mut m: PickerMotion) {
     let targets = m.selection_targets.get()
     if !(targets.request is .Repeat) {
         targets.request = .Snap
@@ -451,7 +463,7 @@ pub fn PickerMotion.request_selection_snap(m: PickerMotion) {
 /// Records a removed row for the exit ghost and reflow window.
 pub fn PickerMotion.record_removed_row(mut m: PickerMotion, slot: u64, move entry: procheiro_core.Entry, row_y: f32) {
     m.removal_seq += 1u64
-    m.removed_row = .Some(RemovedRow { token: .Some(m.removal_seq), slot, entry, row_y })
+    m.removed_row = .Some(RemovedRow { token: m.removal_seq, slot, entry, row_y })
 }
 
 /// Cancels row exit/reflow motion when query/filter/search/resize replaces the
@@ -464,10 +476,10 @@ pub fn PickerMotion.cancel_row_motion(mut m: PickerMotion) {
     m.removal_opacity.set(opacity)
 }
 
-/// Which REFLOW curve applies to a row during a removal. Rows at or below the
-/// removed slot close upward from a positive offset, using REFLOW.exit (0.32 s);
-/// rows above it stay put and carry REFLOW.enter (0.40 s).
-pub fn PickerMotion.reflow_exit_for_row(m: PickerMotion, row: u64) -> bool {
+/// Whether `row` shifted upward to close the removed row's gap. Draw maps
+/// shifted rows to REFLOW.exit (0.32 s) and stationary rows to REFLOW.enter
+/// (0.40 s); both settle inside the 400 ms reflow horizon.
+pub fn PickerMotion.row_moved_up_by_removal(m: PickerMotion, row: u64) -> bool {
     match m.removed_row {
         .Some(removed) => row >= removed.slot,
         .None => false,
@@ -810,12 +822,8 @@ pub fn PickerMotion.loading_pose(
 /// Row removal ghost and reflow window: SWIFT exit ghost 150 ms and REFLOW
 /// neighbor motion settled at 400 ms.
 pub fn PickerMotion.removal_pose(m: PickerMotion, now: u64, pref: ui.MotionPref) -> RemovalPose {
-    let current_token: Option<u64> = match m.removed_row {
+    let token = match m.removed_row {
         .Some(row) => row.token,
-        .None => .None,
-    }
-    let token = match current_token {
-        .Some(value) => value,
         .None => {
             let run = m.removal_run.get()
             if !(run is .Idle) {
@@ -906,7 +914,7 @@ pub fn PickerMotion.capture_preview_ghost(
         .Idle | .Pending { image: .None, .. } | .Active { image: .None, .. } | .Done { .. } => Option<ui.ImageId>.None,
     }
     m.ghost_seq += 1u64
-    let token: Option<u64> = .Some(m.ghost_seq)
+    let token = m.ghost_seq
     let owned: Option<ui.ImageId> = if presentation is .ImageReady && !image_id.is_none() { Option<ui.ImageId>.Some(image_id) } else { Option<ui.ImageId>.None }
     m.preview_ghost = .Some(PreviewGhost {
         token
@@ -917,7 +925,7 @@ pub fn PickerMotion.capture_preview_ghost(
         image_w
         image_h
     })
-    m.ghost_run.set(GhostRun.Pending { token, image: owned })
+    m.ghost_run.set(GhostRun.Pending { token: .Some(token), image: owned })
     if old_image == owned { .None } else { old_image }
 }
 
@@ -938,12 +946,12 @@ pub fn PickerMotion.clear_preview_ghost(mut m: PickerMotion) -> Option<ui.ImageI
 
 pub fn PickerMotion.preview_ghost_token(m: PickerMotion) -> Option<u64> {
     match m.preview_ghost {
-        .Some(g) => g.token,
+        .Some(g) => .Some(g.token),
         .None => .None,
     }
 }
 
-pub fn PickerMotion.take_expired_ghost_image(m: PickerMotion) -> Option<ui.ImageId> {
+pub fn PickerMotion.take_expired_ghost_image(mut m: PickerMotion) -> Option<ui.ImageId> {
     let image = m.expired_ghost_image.get()
     m.expired_ghost_image.set(Option<ui.ImageId>.None)
     image
@@ -1209,8 +1217,7 @@ pub fn PickerMotion.note_layout(m: PickerMotion, layout: PickerLayout) -> bool {
 }
 
 /// Resets per-frame "did I request work" accumulators before the draw pass.
-pub fn PickerMotion.begin_frame(m: PickerMotion, now: u64) {
-    let _ = now
+pub fn PickerMotion.begin_frame(m: PickerMotion) {
     let misc = m.misc.get()
     misc.needs_frame = false
     m.misc.set(misc)
@@ -1218,7 +1225,7 @@ pub fn PickerMotion.begin_frame(m: PickerMotion, now: u64) {
 
 /// Consumes the key-repeat preview-ghost suppression request, keeping the marker
 /// snap request for the next draw.
-pub fn PickerMotion.consume_ghost_suppression(m: PickerMotion) -> bool {
+pub fn PickerMotion.consume_ghost_suppression(mut m: PickerMotion) -> bool {
     let targets = m.selection_targets.get()
     if targets.request is .Repeat {
         targets.request = .Snap

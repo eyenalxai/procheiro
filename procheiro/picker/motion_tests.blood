@@ -1434,7 +1434,7 @@ test "rapid interruptions preserve focus and regex error pose without snapping" 
     assert error_up != error_reenter
     assert error_up > 0.0
     assert error_up < 1.0
-    em.begin_frame(400_000_000u64)
+    em.begin_frame()
     assert em.error_pose(400_000_000u64, .Full, true) == 1.0
     assert !em.needs_frame()
 }
@@ -1623,11 +1623,160 @@ test "reduced motion caps opacity and color fades to 120-180 ms and drops moveme
     let em = PickerMotion.new()
     assert em.error_pose(0u64, .Reduced, false) == 0.0
     assert em.error_pose(0u64, .Reduced, true) == 0.0
-    em.begin_frame(60_000_000u64)
+    em.begin_frame()
     let error_mid = em.error_pose(60_000_000u64, .Reduced, true)
     assert error_mid > 0.0
     assert error_mid < 1.0
-    em.begin_frame(180_000_000u64)
+    em.begin_frame()
     assert em.error_pose(180_000_000u64, .Reduced, true) == 1.0
     assert !em.needs_frame()
+}
+
+test "image reveal does not replay when the preview pane hides and shows or resizes" {
+    let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
+    entries.push(motion_image_entry(10u64))
+    let s = motion_boot(move entries)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Full)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
+    let _ = s.mark_preview_fetching()
+    s.apply_preview(procheiro_core.PreviewInfo {
+        entry: motion_image_entry(10u64)
+        text: .None
+        thumbnail_base64: .Some("AA==")
+        thumbnail_mime: .Some("image/png")
+    })
+    assert s.mark_decode_started(1u64)
+    s.complete_image_upload(ui.ImageId { raw: 7u32 }, 160.0, 100.0)
+    w.invalidate()
+    let _ = motion_step(mut w, s, mut sh)
+    let reveal = motion_preview_stage_id().child("image_reveal").index(10u64)
+    assert motion_style_of(w, reveal).opacity == 0.0
+    assert motion_style_of(w, reveal).scale == IMAGE_SCALE_FROM
+    let _ = motion_tick(mut w, mut s, mut sh, 90_000_000u64)
+    let mid_alpha = motion_style_of(w, reveal).opacity
+    let mid_scale = motion_style_of(w, reveal).scale
+    assert mid_alpha > 0.0
+    assert mid_alpha < 1.0
+    assert mid_scale > IMAGE_SCALE_FROM
+    assert mid_scale < 1.0
+
+    // Hiding the pane (help) mid-reveal and showing it again preserves pose.
+    ui.dispatch_with(mut w, mut s, Msg.ToggleHelp, draw_picker, on_picker)
+    w.invalidate()
+    let _ = motion_step(mut w, s, mut sh)
+    assert w.slab.v.decl.find(motion_preview_stage_id()) is .None
+    ui.dispatch_with(mut w, mut s, Msg.ToggleHelp, draw_picker, on_picker)
+    w.invalidate()
+    let _ = motion_step(mut w, s, mut sh)
+    let resumed_alpha = motion_style_of(w, reveal).opacity
+    let resumed_scale = motion_style_of(w, reveal).scale
+    assert (resumed_alpha - mid_alpha).abs() < 0.001
+    assert (resumed_scale - mid_scale).abs() < 0.001
+    assert s.motion.needs_frame()
+    let _ = motion_tick(mut w, mut s, mut sh, 260_000_000u64)
+    assert motion_style_of(w, reveal).opacity == 1.0
+    assert motion_style_of(w, reveal).scale == 1.0
+    assert !s.motion.needs_frame()
+    assert !w.wants_frame()
+
+    // Once settled, hide/show and collapse/restore must not replay it.
+    ui.dispatch_with(mut w, mut s, Msg.ToggleHelp, draw_picker, on_picker)
+    w.invalidate()
+    let _ = motion_step(mut w, s, mut sh)
+    ui.dispatch_with(mut w, mut s, Msg.ToggleHelp, draw_picker, on_picker)
+    w.invalidate()
+    let _ = motion_step(mut w, s, mut sh)
+    assert motion_style_of(w, reveal).opacity == 1.0
+    assert motion_style_of(w, reveal).scale == 1.0
+    assert !s.motion.needs_frame()
+
+    let _ = s.resize(320.0, 280.0)
+    w.input_with(mut s, ui.Input.Resize { width: 320.0, height: 280.0 }, draw_picker, on_picker)
+    w.invalidate()
+    let _ = motion_step(mut w, s, mut sh)
+    assert s.layout.preview_mode is .Collapsed
+    assert w.slab.v.decl.find(motion_preview_stage_id()) is .None
+    assert s.preview_presentation() is .ImageReady
+    assert !s.motion.needs_frame()
+    let _ = s.resize(WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.input_with(mut s, ui.Input.Resize { width: WINDOW_WIDTH, height: WINDOW_HEIGHT }, draw_picker, on_picker)
+    w.invalidate()
+    let _ = motion_step(mut w, s, mut sh)
+    assert s.layout.preview_mode is .Side
+    assert w.slab.v.decl.find(reveal) is .Some(_)
+    assert motion_style_of(w, reveal).opacity == 1.0
+    assert motion_style_of(w, reveal).scale == 1.0
+    assert !s.motion.needs_frame()
+    assert !w.wants_frame()
+
+    // A replacement decode/upload is a new image arrival and does replay it.
+    assert s.mark_decode_started(2u64)
+    s.complete_image_upload(ui.ImageId { raw: 8u32 }, 160.0, 100.0)
+    w.invalidate()
+    let _ = motion_step(mut w, s, mut sh)
+    assert motion_style_of(w, reveal).opacity == 0.0
+    assert motion_style_of(w, reveal).scale == IMAGE_SCALE_FROM
+    assert s.motion.needs_frame()
+    let _ = motion_tick(mut w, mut s, mut sh, 520_000_000u64)
+    assert motion_style_of(w, reveal).opacity == 1.0
+    assert motion_style_of(w, reveal).scale == 1.0
+    assert !s.motion.needs_frame()
+}
+
+test "deleting a filtered-out or pending entry spawns no ghost or reflow and preserves selection and preview" {
+    let s = motion_boot(motion_entries())
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Full)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
+    ui.dispatch_with(mut w, mut s, Msg.Filter(.Text), draw_picker, on_picker)
+    w.invalidate()
+    let _ = motion_step(mut w, s, mut sh)
+    assert s.selected_id() == .Some(1u64)
+    let _ = s.mark_preview_fetching()
+    s.apply_preview(procheiro_core.PreviewInfo {
+        entry: motion_entry(1u64, .Text, "git status", false)
+        text: .Some("git status preview")
+        thumbnail_base64: .None
+        thumbnail_mime: .None
+    })
+    w.invalidate()
+    let _ = motion_step(mut w, s, mut sh)
+    let _ = motion_tick(mut w, mut s, mut sh, 500_000_000u64)
+    let preview_before = motion_node_text(w, motion_preview_text_id()) ?? ""
+    assert preview_before == "git status preview"
+    assert !w.wants_frame()
+    let pal = Palette.fallback()
+
+    // Entry id 2 is URL-filtered out of the .Text list.
+    s.apply_delete_result(2u64, true)
+    assert s.entries.len() == 5u64
+    assert s.status_text() == STATUS_DELETED
+    assert s.selected_id() == .Some(1u64)
+    assert s.preview.entry_id() == .Some(1u64)
+    w.invalidate()
+    let _ = motion_step(mut w, s, mut sh)
+    assert w.slab.v.decl.find(motion_row_ghost_layer_id()) is .None
+    assert motion_style_of(w, motion_row_slot_id(1u64)).transition == .Snap
+    assert motion_style_of(w, motion_row_slot_id(5u64)).transition == .Snap
+    assert motion_style_of(w, picker_row_id(1u64)).bg == .Some(pal.selected.ui())
+    assert (motion_node_text(w, motion_preview_text_id()) ?? "") == preview_before
+    assert (motion_node_text(w, ui.key("root").child("footer").child("status")) ?? "") == STATUS_DELETED
+    assert !s.motion.needs_frame()
+
+    // Entry id 999 is pending / no longer present at all.
+    s.apply_delete_result(999u64, true)
+    assert s.entries.len() == 5u64
+    assert s.status_text() == STATUS_DELETED
+    assert s.selected_id() == .Some(1u64)
+    assert s.preview.entry_id() == .Some(1u64)
+    w.invalidate()
+    let _ = motion_step(mut w, s, mut sh)
+    assert w.slab.v.decl.find(motion_row_ghost_layer_id()) is .None
+    assert motion_style_of(w, motion_row_slot_id(1u64)).transition == .Snap
+    assert motion_style_of(w, picker_row_id(1u64)).bg == .Some(pal.selected.ui())
+    assert (motion_node_text(w, motion_preview_text_id()) ?? "") == preview_before
+    assert !s.motion.needs_frame()
 }
