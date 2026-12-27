@@ -2,7 +2,7 @@
 
 Procheiro is a standalone clipboard history manager for Hyprland on Wayland: a
 single `procheiro` binary provides the clipboard server, the keyboard-first
-720×480 layer-shell picker, and the CLI over an owner-only Unix socket. The
+responsive layer-shell picker, and the CLI over an owner-only Unix socket. The
 server captures recent text, links, file lists, and images and stores them
 locally.
 
@@ -14,7 +14,7 @@ at runtime.
 
 | Binary | Blood entry | Roles |
 | --- | --- | --- |
-| `procheiro` | `procheiro.main` | Single binary with three modes. With no arguments it opens the layer-shell picker (720×480) with search, filters, virtualized results, offline preview, pin/delete, and copy-on-Enter. `procheiro serve` runs the foreground server, which owns one Wayland data-control connection, captures and restores clipboard selections, stores history in `$XDG_STATE_HOME/procheiro`, enforces content/privacy policy and bounds, and serves the Unix-socket API. Other `procheiro <subcommand>` invocations run the CLI for status, search, list, copy, pin, delete, pause/resume, clear, and diagnostics (`doctor`). Every client invocation, including `doctor` and the picker, reuses a running server or auto-starts `procheiro serve` detached in the background. |
+| `procheiro` | `procheiro.main` | Single binary with three modes. With no arguments it opens the responsive layer-shell picker (720×480 default seed) with viewport-driven Side/Stacked/Collapsed layout, filter row/3×2 grid/trigger fallback, 40 pt single-line rows, search, offline preview, Shortcuts sheet, full/reduced/instant motion, pin/delete, and copy-on-Enter. `procheiro serve` runs the foreground server, which owns one Wayland data-control connection, captures and restores clipboard selections, stores history in `$XDG_STATE_HOME/procheiro`, enforces content/privacy policy and bounds, and serves the Unix-socket API. Other `procheiro <subcommand>` invocations run the CLI for status, search, list, copy, pin, delete, pause/resume, clear, and diagnostics (`doctor`). Every client invocation, including `doctor` and the picker, reuses a running server or auto-starts `procheiro serve` detached in the background. |
 
 Paths:
 
@@ -26,7 +26,9 @@ Paths:
   to start a second instance; concurrent first-use clients converge on one
   server through this lock. The optional systemd unit creates the runtime
   directory and removes it on stop.
-- No config file is read or written in v1; `procheiro` uses built-in defaults.
+- No config file is read or written in v1; `procheiro` uses built-in defaults and
+  optional picker environment controls (`PROCHEIRO_PICKER_SIZE`,
+  `PROCHEIRO_PICKER_MOTION`, `PROCHEIRO_PICKER_TRACE`).
 
 ## Prerequisites
 
@@ -274,15 +276,26 @@ directory, or a supported data-control protocol is unavailable, and handles
 
 Launch `procheiro` with no arguments from your own Hyprland keybinding or
 terminal; it connects to the server socket in
-`$XDG_RUNTIME_DIR/procheiro/procheiro.sock` and opens a 720×480 overlay layer
-surface (namespace `procheiro`, exclusive keyboard focus, no open/close or list
-animation). If no server is reachable, the picker starts the same `procheiro`
-executable detached in `serve` mode, waits with bounded readiness polling for
-the Unix socket to answer a Status request, and then connects; it never prints
-the CLI startup notice. If startup fails, the picker still opens with its
-unavailable status and bounded failure reason rather than hanging. Procheiro
-does not install or modify keybindings for you. For example, in your own
-Hyprland Lua configuration (this file is not touched by Procheiro):
+`$XDG_RUNTIME_DIR/procheiro/procheiro.sock` and opens an opaque, borderless
+overlay layer surface (namespace `procheiro`, exclusive keyboard focus). The
+surface uses the 720×480 seed as its default logical size, clamped to the active
+output frame minus 32 pt when display metrics exist, or an explicit
+`PROCHEIRO_PICKER_SIZE=WxH`. Malformed size values fall back to the 720×480
+seed. The layout is viewport-driven and fills any compositor or programmatic
+size: Side preview when content space allows a list and preview side by side,
+Stacked when it is narrower or shorter, and Collapsed otherwise. In Collapsed,
+Ctrl+/ opens preview as a body sheet while keeping preview intent; resizing back
+to Side or Stacked restores the pane. Filters use a 40 pt row when labels fit, a
+3×2 grid below that, and a `Filter: <active>` trigger with a vertical sheet when
+the viewport is below 320×280 or a row cannot fit. The footer drops in fallback,
+the root scrolls vertically when needed, there is no horizontal scroll, and
+targets stay at least 40×40 pt. If no server is reachable, the picker starts the
+same `procheiro` executable detached in `serve` mode, waits with bounded
+readiness polling for the Unix socket to answer a Status request, and then
+connects; it never prints the CLI startup notice. If startup fails, the picker
+still opens with its unavailable status and bounded failure reason rather than
+hanging. Procheiro does not install or modify keybindings for you. For example,
+in your own Hyprland Lua configuration (this file is not touched by Procheiro):
 
 ```lua
 hl.bind("SUPER + CTRL + V", hl.dsp.exec_cmd("procheiro"))
@@ -293,34 +306,80 @@ If another clipboard manager already uses that key or runs its own watcher
 running programs; Procheiro does not disable, configure, or import from other
 clipboard managers.
 
-### Keybindings and filters
+### Picker environment controls
+
+| Variable | Contract |
+| --- | --- |
+| `PROCHEIRO_PICKER_SIZE=WxH` | Optional logical initial size in positive integers. Invalid values fall back to the 720×480 seed. The default when unset clamps to the active output frame minus 32 pt. Compositor configure and programmatic size changes are adopted immediately. |
+| `PROCHEIRO_PICKER_MOTION=full\|reduced\|instant` | Motion mode; default `full`. Invalid values fall back to `full`. `reduced` keeps 120–180 ms opacity/color fades and drops position, scale, shake, and stagger; `instant` snaps everything. |
+| `PROCHEIRO_PICKER_TRACE=1` | Prints non-payload startup and close diagnostics to stderr. The startup line records layer shell, theme source, contrast and rendered-pair validation, font set, motion mode, and logical and physical size; the close line records keys, edits, action, entries, missing-daemon state, and image state. |
+
+There is no picker config file. The binary does not write theme or host
+configuration files.
+
+### Keybindings, filters, and copy
 
 | Input | Action |
 | --- | --- |
 | Type | Edit the search field (initial focus is set after the first frame) |
 | Enter | Copy the selected entry to the clipboard and close (copy-only; no auto-paste) |
 | Up / Down / PageUp / PageDown / Home / End | Move the selection |
-| Esc | Clear the active query, filter, regex mode, and case mode; if already clear, close |
+| Esc | Close an open help/filter/preview sheet, or clear the active query, filter, regex mode, and case mode; if already clear, close |
 | Ctrl+R | Toggle fuzzy/regex search mode |
 | Ctrl+I | Cycle smart / case-sensitive / case-insensitive matching |
-| Ctrl+/ | Show or hide the preview pane |
+| Ctrl+/ | Toggle preview visibility in Side/Stacked, or the preview sheet in Collapsed |
 | Ctrl+P | Pin or unpin the selected entry |
 | Delete | Delete the selected entry (logical deletion) |
-| Click a row | Select that entry |
-| Filter chips | All, Pinned (`is:pinned`), Text (`type:text`), Links (`type:url`), Images (`type:image`), Files (`type:file`) |
+| F1 | Toggle the on-demand Shortcuts help sheet |
+| Click a row | Select that entry; hover never takes keyboard selection |
+| Filter chips | All, Pinned (`is:pinned`), Text (`type:text`), Links (`type:url`), Images (`type:image`), Files (`type:file`) in a row or 3×2 grid |
+| Filter trigger | `Filter: <active>` opens the vertical filter sheet in fallback layout |
+| Pointer controls | Clear search, help Close, chips, and buttons use reserved 40×40 pt targets, press feedback, and non-color hover/press cues |
 
 - Enter copies the selected entry through the server and closes the picker;
-  the previous window receives no automatic paste.
-- Image previews are decoded and aspect-fitted on a background worker; uploads
-  happen on the main thread. URL previews are offline cards with no metadata or
-  favicon fetch.
+  the previous window receives no automatic paste. Panel close snaps with no
+  exit animation.
+- Rows are single-line 40 pt targets showing the clipboard preview or filename
+  with measured width truncation (`…`; middle truncation for URLs, paths, and
+  filenames). Pinned entries get one trailing star with accessible label
+  `Pinned`, with no kind badge, detail line, or selection weight change.
+- Filters narrow the local list and inject only the settled search token into
+  the outgoing query; `Regex`, `Sensitive`, and `Insensitive` labels appear at
+  the trailing edge only when active. Empty, no-match, daemon, and regex-error
+  states render once with short copy; Clear search resets query, filter, and
+  modes and refocuses search. The footer shows a status of at most two words
+  only after a state change and stays empty when idle.
+- Preview has no header. Text and URLs use wrapped, vertically scrolling Geist
+  Mono content near 65 characters, breaking long unbroken tokens; URLs show
+  once with no offline note. A reserved 16 pt bottom metadata line joins only
+  present facts (source app, image dimensions, human-readable size) with a
+  middle dot and never prints `unknown`, MIME type, use count, or pin state.
+  Text previews cap at 8192 bytes and URLs at 1024 bytes. Image previews reserve
+  `min(preview_inner_w, 640) × min(preview_content_h, 480)`, aspect-fit without
+  upscaling, and show `Loading image...` or `Image preview unavailable` states.
+  Image decode/resampling runs off the main loop on a background worker;
+  resize work coalesces to the latest reserved box, stale outcomes are rejected,
+  the old image stays visible until the replacement decode lands, and uploads
+  happen on the main thread. URL previews are offline and fetch no metadata or
+  favicon.
+- The Shortcuts sheet opens on demand with `F1` and closes with `Esc` or its
+  Close control; it uses two columns at content width 420 pt or more and one
+  column below that.
 - The picker reads Omarchy theme tokens from
   `$XDG_STATE_HOME/omarchy/current/theme/colors.toml` and `shell.toml`
-  (`[menu]` tokens, resolving `hyprland.*` placeholders app-side), validates
-  WCAG contrast, and falls back to built-in dark/light palettes when tokens are
-  missing or unreadable. It never writes theme or config files.
+  (`[menu]` tokens, resolving `hyprland.*` placeholders app-side), composites
+  alpha over base, derives opaque roles in OKLCH, validates rendered contrast
+  pairs, repairs lightness without changing hue, and falls back to the built-in
+  validated dark/light palette when tokens are missing, unreadable, or fail
+  contrast. Border and selected menu tokens are ignored. Theme switching is
+  instant. It never writes theme or config files.
+- Geist Sans is registered in Blood user font slots 16/17/18 for weights 0/1/2
+  and Geist Mono in slot 19 weight 0 before first paint. If any family bind
+  fails, all UI and mono roles fall back together to the built-in sans/mono
+  faces so no screen mixes families; no font files are bundled.
 - Set `PROCHEIRO_PICKER_TRACE=1` to print non-payload diagnostics to stderr:
-  `picker: layer_shell=... theme=... contrast_ok=...` on open and
+  `picker: layer_shell=... theme=fallback|omarchy contrast_ok=... font_set=geist|builtin motion=full|reduced|instant rendered_pairs=ok|fail logical_w=... logical_h=... physical_w=... physical_h=...`
+  on open and
   `picker: keys=... edits=... action=... entries=... missing=... image=...` on
   close.
 
@@ -468,8 +527,10 @@ The acceptance script:
 4. Copies a unique target text entry and a decoy entry through the real
    clipboard, verifies both are captured and searchable through the CLI.
 5. Opens the picker layer by launching `procheiro` with no arguments on
-   Hyprland, verifies the `procheiro` namespace and `layer_shell=true` / valid
-   theme contrast trace, asserts the picker holds no INET sockets, types the
+   Hyprland, verifies the `procheiro` namespace and startup trace fields
+   (`layer_shell=true`, `theme=fallback|omarchy`, `contrast_ok=true`,
+   `rendered_pairs=ok`, `font_set=geist|builtin`, `motion=full`, and logical and
+   physical width/height), asserts the picker holds no INET sockets, types the
    unique target with `wtype`, presses Enter, verifies the picker trace reports
    focused search and `action=copied`, the layer and process exit cleanly, and
    the clipboard contains the target rather than the decoy.
@@ -536,43 +597,66 @@ workspaces in `procheiro/build.sh`, `procheiro/verify.sh`,
 ### Windowless UI previews
 
 These commands render picker PNGs without appearing on the live Hyprland
-session or modifying the live clipboard, daemon, or user state:
+session or modifying the live clipboard, daemon, or user state. Visual
+inspection stays windowless; never open the picker on the live session for
+visual review.
 
 ```sh
-# 16 gallery states -> bin/ui-gallery/*.png (default preview)
+# 25-capture manifest gallery -> bin/ui-gallery/*.png (default preview)
 ./procheiro/verify.sh gallery -o bin/ui-gallery
 ./procheiro/harness/render_ui_gallery.sh
 
 # Real picker + fake daemon in isolated headless Sway -> bin/picker-preview.png
 ./procheiro/verify.sh preview -o bin/picker-preview.png --type git
 ./procheiro/harness/headless_picker_preview.sh -o bin/picker-preview.png --type git
+
+# Sized headless previews: output and capture crop follow the requested logical size
+./procheiro/verify.sh preview --size 320x280 -o bin/picker-preview-320.png
+./procheiro/verify.sh preview --width 1024 --height 768 --key F1 -o bin/picker-preview-1024.png
 ```
 
-`render_ui_gallery.sh` delegates to `procheiro/build.sh --gallery`, which
-assembles the isolated workspace, clears old PNGs in the output directory,
-enables the opt-in gallery test with `PROCHEIRO_GALLERY_OUT`, runs `blood test
-procheiro -k gallery --show-output` with cached verdicts disabled, checks that
-16 PNGs were produced, and lists them. The test builds constructed `PickerState`
-screens through `ui.Window.open(..., .Headless)`, `present_offscreen`, and
-`Window.screenshot` using `Palette.fallback()` (and `Palette.fallback_for(.Light)`
-for the light-theme state), with no daemon, store, or host theme input. It
-requires the dev shell toolchain (wgpu-native v29/Vulkan and `BLOOD_SRC`/
-`BLOOD_CC`); no `WAYLAND_DISPLAY` or Hyprland session is needed. Normal `blood
-test procheiro` runs return immediately when `PROCHEIRO_GALLERY_OUT` is unset.
+`procheiro/picker/gallery_manifest.tsv` is the single source for gallery
+capture names, logical sizes, scales, and fixtures. It defines 25 captures: 17
+baseline 720×480 Scale1× states (the 16 existing categories updated for the
+shipped copy plus the Shortcuts overlay) and 8 responsive captures (320×280
+populated text with the 3×2 filter grid, 320×280 preview sheet, 360×600 stacked
+text, 480×320 collapsed short layout, 1024×768 side text, 1024×768 image,
+300×260 trigger fallback, and 720×480 Scale2× text). The opt-in
+`picker/gallery_tests.blood` test and the build/verify front doors read the same
+manifest; the front doors check the manifest capture count and verify each PNG
+exists at the requested logical size times scale (Scale2× is physical
+1440×960 for 720×480). The test opens a headless window per capture at the
+requested logical size and scale with `.prefer(.Instant)`, renders through
+`present_offscreen` and `Window.screenshot` with no Wayland/X11 surface or
+visible window, and asserts layout facts, node bounds, focus, selection, scroll
+preservation across resize, zero borders, copy inventory rows, and screenshot
+pixel dimensions. It uses no pixel goldens. `render_ui_gallery.sh` delegates to
+`procheiro/build.sh --gallery`, which assembles the isolated workspace, clears
+old PNGs in the output directory, enables the gallery test with
+`PROCHEIRO_GALLERY_OUT`, runs `blood test procheiro -k gallery --show-output`
+with cached verdicts disabled, verifies the manifest captures, and lists them.
+Normal `blood test procheiro` runs return immediately when
+`PROCHEIRO_GALLERY_OUT` is unset.
 
 `headless_picker_preview.sh` starts a private 0700 runtime/state/config/home/cache
 tree, runs Sway with `WLR_BACKENDS=headless`, `WLR_RENDERER=pixman` (override
 with `WLR_RENDERER`), `WLR_HEADLESS_OUTPUTS=1`, pinned scale 1, and
 `WLR_LIBINPUT_NO_DEVICES=1`, serves the fake daemon fixtures over the private
-socket, launches the real picker, waits for its initial search request, optionally
-types text (`--type TEXT`) and waits for the resulting search request, or sends
-one key (`--key KEY`) with `wtype`, and captures the centered 720x480 region
-with `grim`. It requires `sway`, `grim`, `wtype`, `python3`, and either
-`PROCHEIRO_BIN` or the build toolchain from `nix develop`; available Omarchy
-theme token files (`colors.toml`, `shell.toml`) are copied read-only into the
-private state directory so previews keep the current palette. The output
-defaults to `bin/picker-preview.png` and can be overridden with `-o OUT`.
-Temporary work directories are removed on exit.
+socket, launches the real picker, and waits for its initial search request and
+startup trace (checking theme, contrast, font set, motion mode, and requested
+logical and physical size). It accepts a requested size with `--size WxH` or
+`--width W --height H` in positive integers; invalid or mismatched size options
+fail usage with exit 2. A requested size sets the headless output and `grim`
+capture crop to that logical size; without a size option the default 720×480
+picker is centered in the default 1024×768 output. It optionally types text
+(`--type TEXT`) and waits for the resulting search request, or sends one key
+(`--key KEY`) with `wtype`, then captures with `grim`. It requires `sway`,
+`grim`, `wtype`, `python3`, and either `PROCHEIRO_BIN` or the build toolchain
+from `nix develop`; available Omarchy theme token files (`colors.toml`,
+`shell.toml`) are copied read-only into the private state directory so previews
+keep the current palette. The output defaults to `bin/picker-preview.png` and
+can be overridden with `-o OUT`. Temporary work directories are removed on
+exit.
 
 ### Verification commands and troubleshooting
 
@@ -586,6 +670,7 @@ test -x "$BLOOD_CC" && test -d "$BLOOD_SRC/pkg/ui" && echo "toolchain ok"
 ./procheiro/verify.sh
 ./procheiro/verify.sh gallery -o bin/ui-gallery
 ./procheiro/verify.sh preview -o bin/picker-preview.png --type git
+./procheiro/verify.sh preview --size 320x280 -o bin/picker-preview-320.png
 ./procheiro/verify.sh headless
 
 # Or from outside the shell
@@ -600,7 +685,7 @@ nix build
 systemd-analyze --user verify ~/.config/systemd/user/procheiro.service
 procheiro status --json
 procheiro doctor
-PROCHEIRO_PICKER_TRACE=1 procheiro
+PROCHEIRO_PICKER_SIZE=1024x768 PROCHEIRO_PICKER_MOTION=reduced PROCHEIRO_PICKER_TRACE=1 procheiro
 
 # Inspect runtime/socket permissions and picker layer
 stat -c '%a %n' "$XDG_RUNTIME_DIR/procheiro" "$XDG_RUNTIME_DIR/procheiro/procheiro.sock"

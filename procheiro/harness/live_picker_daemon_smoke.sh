@@ -166,7 +166,7 @@ sleep 0.4
 wtype image
 wait_for_trace preview 'picker: image ready'
 kill -0 "$PICKER_PID"
-grep -q 'picker: layer_shell=true' "$WORK/preview.err" || { cat "$WORK/preview.err" >&2; echo "layer-shell not active" >&2; exit 1; }
+grep -Eq 'picker: layer_shell=true theme=(fallback|omarchy) contrast_ok=true font_set=(geist|builtin) motion=full rendered_pairs=ok logical_w=[1-9][0-9]* logical_h=[1-9][0-9]* physical_w=[1-9][0-9]* physical_h=[1-9][0-9]*' "$WORK/preview.err" || { cat "$WORK/preview.err" >&2; echo "layer-shell, theme, contrast, font, motion, or logical/physical size trace not active" >&2; exit 1; }
 wtype -k Escape
 sleep 0.1
 wtype -k Escape

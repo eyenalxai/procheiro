@@ -1,0 +1,27 @@
+# Procheiro picker gallery manifest: single source for gallery tests and build/verify front doors.
+# Columns: name width height scale fixture
+01-empty 720 480 1 empty
+02-populated-text-preview 720 480 1 populated-text
+03-query-typed 720 480 1 query-typed
+04-filter-pinned 720 480 1 filter-pinned
+05-filter-images 720 480 1 filter-images
+06-regex-error 720 480 1 regex-error
+07-preview-failed 720 480 1 preview-failed
+08-preview-hidden 720 480 1 preview-hidden
+09-daemon-unavailable 720 480 1 daemon-unavailable
+10-image-loading 720 480 1 image-loading
+11-image-decoding 720 480 1 image-decoding
+12-image-failed 720 480 1 image-failed
+13-image-preview 720 480 1 image-preview
+14-long-list 720 480 1 long-list
+15-light-theme 720 480 1 light-theme
+16-status-copied 720 480 1 status-copied
+17-shortcuts 720 480 1 shortcuts
+18-320x280-grid-text 320 280 1 grid-text
+19-320x280-preview-sheet 320 280 1 preview-sheet
+20-360x600-stacked-text 360 600 1 stacked-text
+21-480x320-collapsed-short 480 320 1 collapsed-short
+22-1024x768-side-text 1024 768 1 side-text
+23-1024x768-side-image 1024 768 1 side-image
+24-300x260-trigger-fallback 300 260 1 trigger-fallback
+25-720x480-scale2x-text 720 480 2 scale2x-text
