@@ -1,15 +1,16 @@
 #!/bin/sh
 # Verifies the single Procheiro binary in an isolated workspace.
 #
-# The installed Blood 0.0.19 cannot compile the external fetched `ui` C sources
-# (inline assembly flags and header path confinement), so build.sh copies the
-# local Blood source packages into a temporary workspace, builds with BLOOD_CC
-# (default $HOME/.local/bin/wgpu-cc), and this script runs procheiro check, tests,
-# lint, build, and the live Hyprland layer-shell smoke against a fake daemon.
+# The installed Blood 0.0.24 UI packages resolve to local workspace packages, so
+# build.sh copies the matching local Blood source packages into a temporary
+# workspace, builds with BLOOD_CC (default $HOME/.local/bin/wgpu-cc), and this
+# script runs procheiro check, tests, lint, build, and the live Hyprland
+# layer-shell smoke against a fake daemon.
 #
 # Prerequisites:
-#   - Blood 0.0.19 on PATH
-#   - local Blood checkout with pkg/ui, pkg/abi, and pkg/toml at BLOOD_SRC
+#   - Blood 0.0.24 on PATH
+#   - local Blood 0.0.24 checkout with pkg/ui, pkg/abi, pkg/color, pkg/gpu,
+#     pkg/motion, and pkg/toml at BLOOD_SRC
 #     (default /home/ulezot/Projects/other/blood)
 #   - BLOOD_CC compiler wrapper at $HOME/.local/bin/wgpu-cc
 #   - Hyprland session with hyprctl and wtype, python3, and WAYLAND_DISPLAY for live smoke

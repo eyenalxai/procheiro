@@ -36,7 +36,7 @@ Paths:
   fallback to `wlr-data-control-unstable-v1` v2; both are advertised by
   Hyprland 0.57.2 (tested on Omarchy 4.6.2 / Hyprland 0.57.2). X11, GNOME, KDE,
   macOS, and Windows are out of scope.
-- **Blood v0.0.19** on `PATH` (`blood --version` prints `blood 0.0.19 ...`). The
+- **Blood v0.0.24** on `PATH` (`blood --version` prints `blood 0.0.24 ...`). The
   lockfile pins the Blood packages (`sql`, `sql.sqlite`, `bsqlite`, `fuzzy`,
   `regex`, `image`). The single binary also builds against the UI packages from
   a local Blood source checkout (see `BLOOD_SRC` below).
@@ -89,26 +89,23 @@ setting `LD_LIBRARY_PATH`.
 
 ### Local Blood source (`BLOOD_SRC`)
 
-The installed Blood 0.0.19 cannot compile the external fetched `pkg/ui` C
-sources inside the root workspace because of header path confinement and
-`-fno-gnu-inline-asm`. The root `workspace.blood` therefore contains only
-`procheiro-core`.
-
-`procheiro/build.sh` (used by `procheiro/verify.sh`, the live smoke harnesses,
-and the acceptance script) assembles a temporary isolated workspace from:
+The root `workspace.blood` contains only `procheiro-core`. `procheiro/build.sh`
+(used by `procheiro/verify.sh`, the live smoke harnesses, and the acceptance
+script) assembles a temporary isolated workspace from:
 
 - `procheiro-core/`, `procheiro/`, and `package.lock` from this repo;
-- the local Blood checkout's `pkg/abi`, `pkg/ui`, `pkg/toml`, and optional
-  `pkg/verify` (copied from `BLOOD_SRC`, default
-  `/home/ulezot/Projects/other/blood`).
+- the local Blood 0.0.24 checkout's `pkg/abi`, `pkg/color`, `pkg/gpu`,
+  `pkg/motion`, `pkg/ui`, `pkg/toml`, and optional `pkg/verify` (copied from
+  `BLOOD_SRC`, default `/home/ulezot/Projects/other/blood`).
 
-Set `BLOOD_SRC` to a local Blood source checkout that has those packages,
+Set `BLOOD_SRC` to a local Blood 0.0.24 source checkout that has those packages,
 together with `BLOOD_CC`:
 
 ```sh
 export BLOOD_SRC=/path/to/blood
 export BLOOD_CC="$HOME/.local/bin/wgpu-cc"
 test -d "$BLOOD_SRC/pkg/ui" && test -d "$BLOOD_SRC/pkg/toml" && test -d "$BLOOD_SRC/pkg/abi"
+test -d "$BLOOD_SRC/pkg/color" && test -d "$BLOOD_SRC/pkg/gpu" && test -d "$BLOOD_SRC/pkg/motion"
 ```
 
 The temporary workspace is created under `/tmp/opencode` (override with
@@ -590,7 +587,7 @@ Temporary work directories are removed on exit.
 blood --version
 clang --version
 test -x "$BLOOD_CC" && echo "BLOOD_CC ok"
-test -d "$BLOOD_SRC/pkg/ui" && test -d "$BLOOD_SRC/pkg/toml" && echo "BLOOD_SRC ok"
+test -d "$BLOOD_SRC/pkg/ui" && test -d "$BLOOD_SRC/pkg/abi" && test -d "$BLOOD_SRC/pkg/color" && test -d "$BLOOD_SRC/pkg/gpu" && test -d "$BLOOD_SRC/pkg/motion" && test -d "$BLOOD_SRC/pkg/toml" && echo "BLOOD_SRC ok"
 
 # Blood checks for the root workspace (core)
 blood check && blood test && blood lint
@@ -611,8 +608,8 @@ hyprctl layers -j | grep procheiro
 
 Common failures:
 
-- **`missing blood on PATH` / `missing BLOOD_CC wrapper` / `BLOOD_SRC=... has no pkg/ui`**: install Blood 0.0.19, create the `~/.local/bin/wgpu-cc` wrapper, and point `BLOOD_SRC` at a local Blood checkout with `pkg/ui`, `pkg/abi`, and `pkg/toml`.
-- **`blood: failed to compile ui C sources` or `-fno-gnu-inline-asm`/header confinement errors**: the installed Blood 0.0.19 limitation; use `procheiro/build.sh`/`procheiro/verify.sh` (isolated workspace with `BLOOD_SRC`) instead of adding the UI packages to the root workspace.
+- **`missing blood on PATH` / `missing BLOOD_CC wrapper` / `BLOOD_SRC=... has no pkg/ui`**: install Blood 0.0.24, create the `~/.local/bin/wgpu-cc` wrapper, and point `BLOOD_SRC` at a local Blood 0.0.24 checkout with `pkg/ui`, `pkg/abi`, `pkg/color`, `pkg/gpu`, `pkg/motion`, and `pkg/toml`.
+- **`BLOOD_SRC=... has no pkg/color|gpu|motion` or workspace dependency errors**: point `BLOOD_SRC` at a Blood 0.0.24 checkout matching the compiler; `procheiro/build.sh`/`procheiro/verify.sh` copy those UI dependency packages into the isolated workspace.
 - **`procheiro: failed to open layer surface`**: no Hyprland/Wayland layer-shell session (or `WAYLAND_DISPLAY` is wrong). Check `hyprctl version` and `WAYLAND_DISPLAY`.
 - **Picker shows a missing-renderer error**: built without wgpu-native v29 or without `BLOOD_CC`; verify `~/.local/wgpu-native/include/webgpu` and `~/.local/wgpu-native/lib/libwgpu_native.so`, and build through `BLOOD_CC`.
 - **`daemon: Wayland connection failed`**: start inside Hyprland with `WAYLAND_DISPLAY` pointing at the live compositor; verify the compositor advertises data-control (`hyprctl version`, `ext-data-control-v1`/`wlr-data-control`).

@@ -2,10 +2,8 @@
 # Live Hyprland layer-shell smoke for the Procheiro picker mode.
 #
 # Builds the single procheiro binary in a temporary isolated workspace from a local
-# Blood checkout when PROCHEIRO_BIN is not supplied (external fetched packages
-# cannot link C sources with inline assembly or headers outside their package root
-# under the installed Blood 0.0.19), opens a fake server socket in a temporary
-# runtime directory, launches `procheiro` with no arguments, verifies the layer
+# Blood checkout when PROCHEIRO_BIN is not supplied, opens a fake server socket in a
+# temporary runtime directory, launches `procheiro` with no arguments, verifies the layer
 # appears, types into the focused search field with wtype, verifies the search
 # query and Changed event, presses Enter to copy, then runs a second picker to
 # select the image entry and verify background decode/upload, and finally checks
@@ -25,7 +23,7 @@ command -v python3 >/dev/null 2>&1 || { echo "skip: python3 unavailable" >&2; ex
 
 WORK_BASE="${PROCHEIRO_LIVE_TMP:-/tmp/opencode}"
 mkdir -p "$WORK_BASE"
-WORK=$(mktemp -d "$WORK_BASE/proch19-live.XXXXXX")
+WORK=$(mktemp -d "$WORK_BASE/proch-live.XXXXXX")
 RUN="$WORK/run"
 PICKER_PID=0
 FAKE_PID=0

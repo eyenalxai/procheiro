@@ -42,6 +42,18 @@ live_require_build_prerequisites() {
             echo "$label prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/abi" >&2
             exit 2
         }
+        [ -d "$BLOOD_SRC/pkg/color" ] || {
+            echo "$label prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/color" >&2
+            exit 2
+        }
+        [ -d "$BLOOD_SRC/pkg/gpu" ] || {
+            echo "$label prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/gpu" >&2
+            exit 2
+        }
+        [ -d "$BLOOD_SRC/pkg/motion" ] || {
+            echo "$label prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/motion" >&2
+            exit 2
+        }
         [ -d "$BLOOD_SRC/pkg/toml" ] || {
             echo "$label prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/toml" >&2
             exit 2

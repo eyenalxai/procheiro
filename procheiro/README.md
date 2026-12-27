@@ -72,13 +72,11 @@ cycles smart/sensitive/insensitive case mode.
 
 ## Verification
 
-The installed Blood 0.0.19 cannot compile the external fetched `ui` package C sources
-because of `-fno-gnu-inline-asm` / header path confinement. The committed
-`build.sh` therefore assembles a temporary workspace from the repo's
-`procheiro-core`/`procheiro` plus a local Blood checkout's `pkg/ui`, `pkg/abi`, and
-`pkg/toml`, compiles with the `BLOOD_CC` wrapper (`$HOME/.local/bin/wgpu-cc`), links
-both the UI/wgpu-native stack and the Wayland data-control shim, and writes the
-requested output binary:
+The committed `build.sh` assembles a temporary workspace from the repo's
+`procheiro-core`/`procheiro` plus a local Blood 0.0.24 checkout's `pkg/abi`,
+`pkg/color`, `pkg/gpu`, `pkg/motion`, `pkg/ui`, and `pkg/toml`, compiles with the
+`BLOOD_CC` wrapper (`$HOME/.local/bin/wgpu-cc`), links both the UI/wgpu-native
+stack and the Wayland data-control shim, and writes the requested output binary:
 
 ```sh
 BLOOD_SRC=/home/ulezot/Projects/other/blood \
@@ -96,9 +94,9 @@ BLOOD_CC="$HOME/.local/bin/wgpu-cc" \
 ```
 
 Root workspace commands (`blood check`, `blood test`, `blood lint`) cover only
-`procheiro-core` because of this compiler limitation. See the repository root
-`README.md` for full build, packaging, systemd unit, acceptance, and operating
-documentation.
+`procheiro-core`; the single binary builds through `procheiro/build.sh`. See the
+repository root `README.md` for full build, packaging, systemd unit, acceptance,
+and operating documentation.
 
 `harness/live_smoke.sh` can also be run directly. It uses the same `BLOOD_SRC` default
 (`/home/ulezot/Projects/other/blood`; override `BLOOD_SRC` and `BLOOD_CC` for
