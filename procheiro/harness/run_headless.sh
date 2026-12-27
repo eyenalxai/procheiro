@@ -24,6 +24,8 @@ printf '0123456789%.0s' 1 2 3 4 5 6 7 8 9 10 > "$TMP/long.txt"
 
 live_build_harness_binary "headless harness" "$TMP/procheiro"
 
+# Keep Sway's Nix wrapper on its direct exec path so SWAY_PID is the compositor itself.
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$RUNTIME/bus"
 env XDG_RUNTIME_DIR="$RUNTIME" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
     sway -c "$TMP/sway.conf" >"$TMP/sway.log" 2>&1 &
 SWAY_PID=$!
