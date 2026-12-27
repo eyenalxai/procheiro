@@ -353,81 +353,126 @@ test "settled statuses stay within two words and status text never leaks diagnos
     assert s.status_text() == "Deleted"
 }
 
+test "gallery manifest lists unique captures with positive sizes and supported scales" {
+    assert parse_gallery_manifest("").is_some()
+    assert parse_gallery_manifest("# comment\n").is_some()
+    assert parse_gallery_manifest("01-empty 720 480 1 empty").is_some()
+    assert parse_gallery_manifest("01-empty 720 480 3 empty").is_none()
+    assert parse_gallery_manifest("01-empty 0 480 1 empty").is_none()
+    assert parse_gallery_manifest("01-empty 720 480").is_none()
+    assert parse_gallery_manifest("01-empty 720 480 1 empty extra").is_none()
+
+    provide { std.sys.FsSys, std.sys.SystemFs } {
+        let manifest = match load_gallery_manifest() {
+            .Some(value) => value,
+            .None => {
+                std.r#test.fail_msg("gallery manifest missing or malformed")
+                return
+            },
+        }
+        assert manifest.len() > 0u64
+        let capture_names: Vec<str> = Vec.with_capacity(manifest.len())
+        for capture in manifest {
+            assert capture.name.len() > 0u64
+            assert capture.width > 0u32
+            assert capture.height > 0u32
+            assert capture.scale == 1u32 || capture.scale == 2u32
+            assert !capture.fixture.is_empty()
+            for existing in capture_names {
+                assert existing != capture.name
+            }
+            capture_names.push(capture.name.clone())
+        }
+    }
+}
+
 test "every gallery state has an exact copy inventory and removed copy stays gone" {
-    let fonts = PickerFonts.geist()
-    let rows = inventory_rows()
-    assert rows.len() > 0u64
-    let fake_image = ui.ImageId { raw: 1u32 }
+    provide { std.sys.FsSys, std.sys.SystemFs } {
+        let fonts = PickerFonts.geist()
+        let rows = inventory_rows()
+        assert rows.len() > 0u64
+        let fake_image = ui.ImageId { raw: 1u32 }
 
-    let states: Vec<str> = Vec.with_capacity(17u64)
-    for name in GALLERY_CAPTURE_NAMES { states.push(name.clone()) }
-    states.push(GALLERY_SHORTCUTS_STATE.clone())
+        let manifest = match load_gallery_manifest() {
+            .Some(value) => value,
+            .None => {
+                std.r#test.fail_msg("copy: gallery manifest missing or malformed")
+                return
+            },
+        }
+        assert manifest.len() > 0u64
 
-    for state_name in states {
-        let state_rows = Vec.with_capacity<CopyInventoryRow>(40u64)
-        for row in rows {
-            if row.state == state_name {
-                state_rows.push(CopyInventoryRow {
-                    state: row.state.clone()
-                    node_key: row.node_key.clone()
-                    string: row.string.clone()
-                    job: row.job.clone()
-                    non_text_reason: row.non_text_reason.clone()
-                })
+        for capture in manifest {
+            let state_name = capture.name.clone()
+            let state_rows = Vec.with_capacity<CopyInventoryRow>(40u64)
+            for row in rows {
+                if row.state == state_name {
+                    state_rows.push(CopyInventoryRow {
+                        state: row.state.clone()
+                        node_key: row.node_key.clone()
+                        string: row.string.clone()
+                        job: row.job.clone()
+                        non_text_reason: row.non_text_reason.clone()
+                    })
+                }
             }
-        }
-        assert state_rows.len() > 0u64
-
-        let s = if state_name == GALLERY_SHORTCUTS_STATE {
-            gallery_shortcuts_state(fonts)
-        } else {
-            gallery_capture_state(state_name, fonts, fake_image)
-        }
-        let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-        let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
-        w.prefer(.Instant)
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
-
-        let expected_ids = Vec.with_capacity<ui.Id>(state_rows.len())
-        for row in state_rows {
-            let id = path_id(row.node_key)
-            let .Some(ix) = w.slab.v.decl.find(id) else {
-                std.r#test.fail_msg("copy: ${state_name}: missing inventory node ${row.node_key}")
+            if state_rows.is_empty() {
+                std.r#test.fail_msg("copy: ${state_name}: missing copy inventory rows")
                 return
             }
-            let text = match node_text(w, ix.to_u64()) {
-                .Some(value) => value,
-                .None => "",
-            }
-            if text != row.string {
-                std.r#test.fail_msg("copy: ${state_name}: ${row.node_key} expected '${row.string}' got '${text}'")
-                return
-            }
-            expected_ids.push(id)
-        }
 
-        let count = w.slab.v.decl.len()
-        for ix in 0..count {
-            let .Some(text) = node_text(w, ix) else { continue }
-            let id = w.slab.v.decl.id[ix]
-            if contains_id(expected_ids, id) { continue }
-            if is_user_content_node(w, s, id, text) { continue }
-            std.r#test.fail_msg("copy: ${state_name}: visible string not in inventory: '${text}'")
-            return
-        }
-
-        let count_id = ui.key("root").child("searchbar").child("count")
-        for ix in 0..count {
-            let .Some(text) = node_text(w, ix) else { continue }
-            let id = w.slab.v.decl.id[ix]
-            if id == count_id && text.contains("/") {
-                std.r#test.fail_msg("copy: ${state_name}: count fraction still visible: '${text}'")
+            let s = gallery_fixture_state(capture, fonts, fake_image)
+            let _ = gallery_prepare_state(mut s, state_name, capture.width, capture.height)
+            if state_name == "17-shortcuts" && !s.help_open {
+                std.r#test.fail_msg("copy: ${state_name}: shortcuts sheet is not open")
                 return
             }
-            if is_user_content_node(w, s, id, text) { continue }
-            if is_removed_string(text) {
-                std.r#test.fail_msg("copy: ${state_name}: removed string still visible: '${text}'")
+            let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+            let w = ui.Scene.open<Msg>(1024u64, capture.width.to_f32(), capture.height.to_f32())
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
+
+            let expected_ids = Vec.with_capacity<ui.Id>(state_rows.len())
+            for row in state_rows {
+                let id = path_id(row.node_key)
+                let .Some(ix) = w.slab.v.decl.find(id) else {
+                    std.r#test.fail_msg("copy: ${state_name}: missing inventory node ${row.node_key}")
+                    return
+                }
+                let text = match node_text(w, ix.to_u64()) {
+                    .Some(value) => value,
+                    .None => "",
+                }
+                if text != row.string {
+                    std.r#test.fail_msg("copy: ${state_name}: ${row.node_key} expected '${row.string}' got '${text}'")
+                    return
+                }
+                expected_ids.push(id)
+            }
+
+            let count = w.slab.v.decl.len()
+            for ix in 0..count {
+                let .Some(text) = node_text(w, ix) else { continue }
+                let id = w.slab.v.decl.id[ix]
+                if contains_id(expected_ids, id) { continue }
+                if is_user_content_node(w, s, id, text) { continue }
+                std.r#test.fail_msg("copy: ${state_name}: visible string not in inventory: '${text}'")
                 return
+            }
+
+            let count_id = ui.key("root").child("searchbar").child("count")
+            for ix in 0..count {
+                let .Some(text) = node_text(w, ix) else { continue }
+                let id = w.slab.v.decl.id[ix]
+                if id == count_id && text.contains("/") {
+                    std.r#test.fail_msg("copy: ${state_name}: count fraction still visible: '${text}'")
+                    return
+                }
+                if is_user_content_node(w, s, id, text) { continue }
+                if is_removed_string(text) {
+                    std.r#test.fail_msg("copy: ${state_name}: removed string still visible: '${text}'")
+                    return
+                }
             }
         }
     }

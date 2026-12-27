@@ -1,6 +1,7 @@
-/// Picker initial window sizing: `PROCHEIRO_PICKER_SIZE=WxH` with the 720x480 seed,
+/// Picker initial window sizing: `PROCHEIRO_PICKER_SIZE=WxH` or the 720x480 default seed,
 /// falling back to the seed on invalid input and clamping only the missing-env default
-/// to the active output frame minus 32 pt when display metrics exist.
+/// to the active output frame minus 32 pt when display metrics exist. The 720x480 seed is
+/// only the default; layout follows the actual viewport size.
 namespace procheiro
 
 @derive(Copy, Eq, Show)

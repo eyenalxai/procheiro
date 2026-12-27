@@ -4,7 +4,7 @@
 # Usage: procheiro/verify.sh [COMMAND] [ARGS...]
 #   check (default)       run core and procheiro check/test/lint without a window
 #   build [ARGS...]       build the single binary via build.sh
-#   gallery [-o DIR]      render the offscreen picker gallery PNGs
+#   gallery [-o DIR]      render every capture in picker/gallery_manifest.tsv headlessly
 #   headless              run the isolated Wayland shim harnesses
 #   preview [ARGS...]     capture the picker in isolated headless Sway
 #   live [ARGS...]        live Hyprland picker smoke (opens a visible layer)
@@ -18,13 +18,15 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$ROOT/.." && pwd)
+GALLERY_MANIFEST="$ROOT/picker/gallery_manifest.tsv"
+. "$ROOT/harness/gallery_manifest.sh"
 
 usage() {
     cat >&2 <<'EOF'
 usage: procheiro/verify.sh [check|build|gallery|headless|preview|live|acceptance] [args]
   check (default)       run core and procheiro check/test/lint without a window
   build [ARGS...]       build the single binary via build.sh
-  gallery [-o DIR]      render the offscreen picker gallery PNGs
+  gallery [-o DIR]      render every capture in picker/gallery_manifest.tsv headlessly
   headless              run the isolated Wayland shim harnesses
   preview [ARGS...]     capture the picker in isolated headless Sway
   live [ARGS...]        live Hyprland picker smoke (opens a visible layer)
@@ -78,10 +80,18 @@ case "$CMD" in
                 exit 2
             fi
         fi
+        manifest_validate || exit 1
+        gallery_out="$REPO_ROOT/bin/ui-gallery"
         if [ -n "$out" ]; then
-            PROCHEIRO_GALLERY_OUT="$out" exec "$ROOT/build.sh" --gallery
+            gallery_out="$out"
+            case "$gallery_out" in
+                /*) ;;
+                *) gallery_out="$PWD/$gallery_out" ;;
+            esac
         fi
-        exec "$ROOT/build.sh" --gallery
+        PROCHEIRO_GALLERY_OUT="$gallery_out" "$ROOT/build.sh" --gallery
+        gallery_verify_output "$gallery_out" || exit 1
+        exit 0
         ;;
     headless)
         [ $# -eq 0 ] || { echo "headless accepts no arguments" >&2; exit 2; }

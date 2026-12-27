@@ -635,7 +635,7 @@ priv fn draw_preview_stage(
     v.stack("preview_stage", ui.Box { w: .Fill, h: .Fill, style: st.preview_stage }) { v =>
         let stamp = preview_content_stamp(s, entry, presentation)
         if presentation is .ImageReady {
-            // Single fade/scale layer for the incoming image; the stage itself is static.
+            // Single fade/scale layer for the incoming image; the stage node itself does not animate.
             v.col_at("image_reveal", entry.id, ui.Box { w: .Fill, h: .Fill, style: st.image_reveal }) { v =>
                 if v.begin_memo("preview_content", stamp) is .Some(m) {
                     draw_preview_live_content(s, mut v, entry, presentation, st)

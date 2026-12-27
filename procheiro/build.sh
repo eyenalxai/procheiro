@@ -15,7 +15,7 @@
 #   -o OUT         output binary path (default: <repo>/bin/procheiro)
 #   --check        run blood check, test, and lint for procheiro
 #   --verify       run --check, then build the binary
-#   --gallery      render the headless picker gallery PNGs instead of building
+#   --gallery      render every capture in picker/gallery_manifest.tsv headlessly
 #                  (output dir: $PROCHEIRO_GALLERY_OUT or <repo>/bin/ui-gallery)
 #
 # Environment:
@@ -99,6 +99,8 @@ case "$GALLERY_OUT" in
     /*) ;;
     *) GALLERY_OUT="$PWD/$GALLERY_OUT" ;;
 esac
+GALLERY_MANIFEST="$ROOT/picker/gallery_manifest.tsv"
+. "$ROOT/harness/gallery_manifest.sh"
 
 command -v blood >/dev/null 2>&1 || { echo "missing blood on PATH (run inside 'nix develop')" >&2; exit 2; }
 [ -n "$BLOOD_CC" ] || { echo "missing BLOOD_CC; run inside 'nix develop' or set BLOOD_CC to an executable compiler wrapper" >&2; exit 2; }
@@ -143,17 +145,13 @@ WSF
 
 cd "$WS"
 if [ "$GALLERY" = 1 ]; then
+    manifest_validate || exit 1
     mkdir -p "$GALLERY_OUT"
     rm -f "$GALLERY_OUT"/*.png
     env -u WAYLAND_DISPLAY -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE \
         PROCHEIRO_GALLERY_OUT="$GALLERY_OUT" BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS=1 \
         BLOOD_CC="$BLOOD_CC" blood test procheiro -k gallery --show-output
-    count=0
-    for png in "$GALLERY_OUT"/*.png; do
-        [ -e "$png" ] || continue
-        count=$((count + 1))
-    done
-    [ "$count" -eq 16 ] || { echo "gallery produced $count PNGs, expected 16" >&2; exit 1; }
+    gallery_verify_output "$GALLERY_OUT" || exit 1
     ls -1 "$GALLERY_OUT"/*.png | sort
     exit 0
 fi

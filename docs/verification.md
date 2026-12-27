@@ -18,6 +18,7 @@ nix flake check
 ./procheiro/verify.sh
 ./procheiro/verify.sh gallery -o /tmp/proch-gallery
 ./procheiro/verify.sh preview -o /tmp/proch-picker-preview.png --type git
+./procheiro/verify.sh preview --size 320x280 -o /tmp/proch-picker-preview-320.png
 ./procheiro/verify.sh headless
 ```
 
@@ -26,25 +27,40 @@ Observed on NixOS 26.11 (Blood 0.0.24, Clang 21.1.8, nixpkgs rev
 
 - `nix flake check` -> both `checks.x86_64-linux.core` and
   `checks.x86_64-linux.procheiro` built and passed in the sandbox: core 83
-  passed, package 116 passed, `0 lint findings`.
+  passed, package 222 passed, `0 lint findings`.
 - `nix build` -> built `procheiro 0.2.1`; `nix run .# -- --version` printed
   `procheiro 0.2.1`.
 - `./procheiro/verify.sh` (default `check`) -> core `ok: check`, 83/83 tests,
-  `0 lint findings`; package `ok: check`, 116/116 tests, `0 lint findings`;
+  `0 lint findings`; package `ok: check`, 222/222 tests, `0 lint findings`;
   `verify ok: core and procheiro checks`.
-- `./procheiro/verify.sh gallery -o /tmp/...` -> 16 `720x480` PNGs `01-empty`
-  through `16-status-copied`, exit 0 (RADV warning only).
+- `./procheiro/verify.sh gallery -o /tmp/...` -> 25 manifest captures at their
+  requested logical sizes and scales: 17 baseline `720x480` Scale1x PNGs
+  (`01-empty` through `17-shortcuts`) plus 8 responsive PNGs (`320x280`,
+  `360x600`, `480x320`, `1024x768`, `300x260`) and
+  `25-720x480-scale2x-text.png` at physical `1440x960`, exit 0 (RADV warning
+  only).
 - `./procheiro/verify.sh preview -o /tmp/... --type git` -> `720x480` PNG,
-  exit 0.
+  exit 0; startup trace reports `font_set`, `motion=full`,
+  `rendered_pairs=ok`, `logical_w=720 logical_h=480 physical_w=720 physical_h=480`.
+  `--size 320x280` produced a `320x280` PNG; invalid sizes such as `0x480`,
+  `720X480`, or `--width` without `--height` failed usage with exit 2.
 - `./procheiro/verify.sh headless` -> `scripted compositor harness passed
   (dynamic seats, cancellation, device removal, MIME bounds on ext and wlr)`
   and `headless Wayland harness passed (ext and wlr protocol paths)`.
-- `procheiro/build.sh --gallery` clears old PNGs in the output directory and
-  requires exactly 16 outputs; normal `blood test procheiro` keeps the gallery
+- `procheiro/build.sh --gallery` and `procheiro/verify.sh gallery` read
+  `procheiro/picker/gallery_manifest.tsv`, require the manifest capture count
+  and each PNG's logical-size-times-scale pixel dimensions, and fail if a
+  manifest capture is missing. Normal `blood test procheiro` keeps the gallery
   test early-returning when `PROCHEIRO_GALLERY_OUT` is unset.
 - The package tests require a short `TMPDIR` (the dev shell sets `/tmp`);
   nested test Unix socket paths exceed the 108-byte `sun_path` limit under
   longer temp roots.
+
+Contract tests in the package cover responsive layout modes and resize state,
+all 25 manifest copy-inventory states, zero borders, rendered-pair contrast and
+theme fallback, Geist/built-in fonts, full/reduced/instant motion ticks and
+interruption, idle zero active ticks, warm-frame zero allocations, and image
+decode resize/coalescing/stale outcomes.
 
 ## End-to-end acceptance
 
@@ -63,7 +79,12 @@ through `procheiro doctor`: exactly one `Starting background server...` line on
 stderr, all doctor checks passing, owner-only runtime/state/socket/database
 modes, and silent JSON reuse. It also checks `/proc/<pid>/fd` against
 `/proc/<pid>/net/{tcp,tcp6,udp,udp6,raw,raw6}` while the auto-started server and
-picker are running to assert neither process holds an INET socket.
+picker are running to assert neither process holds an INET socket. Its picker
+startup trace check requires layer-shell, theme source, `contrast_ok=true`,
+`font_set=geist|builtin`, the resolved `motion=full|reduced|instant`,
+`rendered_pairs=ok`, and nonzero logical and physical width/height fields.
+Live acceptance and smoke harnesses keep their visible-layer/focus intent and
+remain opt-in checks.
 
 Missing prerequisites exit non-zero; for example `BLOOD_CC=/nonexistent/wgpu-cc
 ./scripts/acceptance.sh` exits 2 with
@@ -72,7 +93,7 @@ before starting any server or temporary work.
 
 ## Auto-start lifecycle verification
 
-Automated Blood tests (116 total in the single package) cover reuse without
+Automated Blood tests (222 total in the single package) cover reuse without
 spawn, detached spawn with bounded Status polling, concurrent fresh starts
 converging on one server, early lock-loss race tolerance, bounded failure
 reasons from early exit/stderr, timeout without hanging, human notice vs JSON
@@ -222,11 +243,15 @@ config file was left behind. The unit is `Type=simple` with no `.socket` unit;
 
 ## Invisible UI previews
 
-Render and inspect picker states without appearing on the live Hyprland session:
+Render and inspect picker states without appearing on the live Hyprland session.
+Visual inspection stays windowless; use the manifest gallery and isolated
+headless preview only:
 
 ```sh
 ./procheiro/verify.sh gallery -o /tmp/proch-gallery
 ./procheiro/verify.sh preview -o /tmp/proch-picker-preview.png --type git
+./procheiro/verify.sh preview --size 320x280 -o /tmp/proch-picker-preview-320.png
+./procheiro/verify.sh preview --width 1024 --height 768 --key F1 -o /tmp/proch-picker-preview-1024.png
 # or directly:
 ./procheiro/harness/render_ui_gallery.sh
 ./procheiro/harness/headless_picker_preview.sh -o /tmp/proch-picker-preview.png --type git
@@ -234,21 +259,31 @@ Render and inspect picker states without appearing on the live Hyprland session:
 
 Observed with NixOS 26.11 (Blood 0.0.24, Clang 21.1.8) in the dev shell:
 
-- `./procheiro/verify.sh gallery -o /tmp/proch-gallery` rendered 16 `720x480`
-  PNGs (`01-empty` through `16-status-copied`), including list, query, filter,
-  regex error, preview failure/hidden, unavailable daemon, image
-  loading/decoding/failed/ready, long-list, light-theme, and copied-status
-  states. Old PNGs in the output directory are cleared first and the script
-  requires exactly 16 PNGs. The gallery test runs with `WAYLAND_DISPLAY`,
-  `DISPLAY`, and `HYPRLAND_INSTANCE_SIGNATURE` unset and creates no layer on
-  Hyprland.
+- `./procheiro/verify.sh gallery -o /tmp/proch-gallery` rendered all 25 captures
+  from `procheiro/picker/gallery_manifest.tsv`: 17 baseline `720x480` Scale1x
+  PNGs (`01-empty` through `17-shortcuts`, including list, query, filters, regex
+  error, preview failure/hidden, unavailable daemon, image
+  loading/decoding/failed/ready, long-list, light-theme, copied-status, and the
+  Shortcuts sheet) plus 8 responsive captures at `320x280` (grid text and
+  preview sheet), `360x600` (stacked text), `480x320` (collapsed short),
+  `1024x768` (side text and image), `300x260` (trigger fallback), and
+  `720x480` Scale2x text (physical `1440x960`). The gallery test asserts layout
+  facts, node bounds, focus, selection, scroll preservation, zero borders, copy
+  inventory rows, and each PNG's requested logical-size-times-scale dimensions;
+  no pixel goldens are used. Old PNGs in the output directory are cleared
+  first, and both build/verify front doors read the manifest to require its
+  count and each capture's physical pixel dimensions. The gallery test runs with
+  `WAYLAND_DISPLAY`, `DISPLAY`, and `HYPRLAND_INSTANCE_SIGNATURE` unset and
+  creates no layer on Hyprland.
 - `./procheiro/verify.sh preview -o /tmp/proch-picker-preview.png --type git`
   -> `headless picker preview: ...` and a `720x480` PNG showing the filtered
-  picker with the fake daemon preview. It runs Sway with
-  `WLR_BACKENDS=headless`, `WLR_RENDERER=pixman`, `WLR_HEADLESS_OUTPUTS=1`,
-  scale 1, and `WLR_LIBINPUT_NO_DEVICES=1`, waits for the initial search request
-  and the post-typing search request, and leaves no `sway` or fake-daemon
-  process running.
+  picker with the fake daemon preview; the startup trace reports `font_set`,
+  `motion=full`, `rendered_pairs=ok`, and requested logical/physical size. It
+  runs Sway with `WLR_BACKENDS=headless`, `WLR_RENDERER=pixman`,
+  `WLR_HEADLESS_OUTPUTS=1`, scale 1, and `WLR_LIBINPUT_NO_DEVICES=1`, waits for
+  the initial search request and the post-typing search request, and leaves no
+  `sway` or fake-daemon process running. `--size 320x280` produced a `320x280`
+  PNG; invalid or mismatched size options exited 2 with usage.
 - `./procheiro/verify.sh headless` passed both the scripted compositor harness
   and the headless Wayland harness.
 - Hyprland layers/clients were unchanged during both preview paths; the live

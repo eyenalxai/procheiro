@@ -295,6 +295,11 @@ if ! grep -q 'picker: layer_shell=true' "$WORK/picker.err" 2>/dev/null; then
     echo "picker did not open in headless sway" >&2
     exit 1
 fi
+if ! grep -Eq "picker: layer_shell=true theme=(fallback|omarchy) contrast_ok=true font_set=(geist|builtin) motion=(full|reduced|instant) rendered_pairs=ok logical_w=${PICKER_W} logical_h=${PICKER_H} physical_w=${PICKER_W} physical_h=${PICKER_H}" "$WORK/picker.err"; then
+    cat "$WORK/picker.err" >&2
+    echo "picker trace did not report font set, motion mode, or ${PICKER_W}x${PICKER_H} logical/physical size" >&2
+    exit 1
+fi
 i=0
 while [ "$i" -lt 50 ]; do
     grep -q '"search"' "$WORK/fake.log" 2>/dev/null && break

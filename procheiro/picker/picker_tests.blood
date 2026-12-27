@@ -660,6 +660,25 @@ test "picker trace records font set theme origin contrast and rendered-pair stat
     assert omarchy_line.contains("logical_w=320 logical_h=280 physical_w=640 physical_h=560")
 }
 
+test "picker physical trace size uses reported pixels and falls back to display and ui scale" {
+    let logical = PickerSize { width: 720u32, height: 480u32 }
+    let reported = ui.PixelSize { w: 720u32, h: 480u32 }
+    let zero = ui.PixelSize { w: 0u32, h: 0u32 }
+    assert picker_physical_size(logical, reported, 2.0, 1.0) == reported
+    let fallback_one = picker_physical_size(logical, zero, 1.0, 1.0)
+    assert fallback_one.w == 720u32
+    assert fallback_one.h == 480u32
+    let fallback_two = picker_physical_size(logical, zero, 2.0, 1.0)
+    assert fallback_two.w == 1440u32
+    assert fallback_two.h == 960u32
+    let fallback_ui = picker_physical_size(logical, zero, 1.0, 1.5)
+    assert fallback_ui.w == 1080u32
+    assert fallback_ui.h == 720u32
+    let fallback_bad = picker_physical_size(logical, zero, 0.0, -1.0)
+    assert fallback_bad.w == 720u32
+    assert fallback_bad.h == 480u32
+}
+
 test "default populated frame has zero border strokes outlines edge shadows and gradients" {
     let state = boot(sample_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)

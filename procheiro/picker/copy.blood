@@ -177,10 +177,14 @@ priv fn record_pins(mut rows: Vec<CopyInventoryRow>, state: str, indices: [u64])
     }
 }
 
-priv fn record_preview_meta(mut rows: Vec<CopyInventoryRow>, state: str, text: str) {
-    record_inventory_row(mut rows, state, "root/body/preview/pmeta", text,
+priv fn record_preview_meta_at(mut rows: Vec<CopyInventoryRow>, state: str, key: str, text: str) {
+    record_inventory_row(mut rows, state, key, text,
         inventory_note("Reports only present selected-entry facts: source app, image dimensions, and size.",
             "Exact app names, dimensions, and byte sizes cannot be conveyed by shape or color."))
+}
+
+priv fn record_preview_meta(mut rows: Vec<CopyInventoryRow>, state: str, text: str) {
+    record_preview_meta_at(mut rows, state, "root/body/preview/pmeta", text)
 }
 
 priv fn record_preview_message(mut rows: Vec<CopyInventoryRow>, state: str, key: str, presentation: PreviewPresentation, note: CopyNote) {
@@ -302,7 +306,7 @@ priv fn inventory_rows() -> Vec<CopyInventoryRow> {
     // 14-long-list
     record_search_placeholder(mut rows, "14-long-list")
     record_filter_chips(mut rows, "14-long-list")
-    record_preview_meta(mut rows, "14-long-list", "foot · 22 B")
+    record_preview_meta(mut rows, "14-long-list", "foot · 23 B")
 
     // 15-light-theme
     record_search_placeholder(mut rows, "15-light-theme")
@@ -317,8 +321,7 @@ priv fn inventory_rows() -> Vec<CopyInventoryRow> {
     record_preview_meta(mut rows, "16-status-copied", "foot · 18 B")
     record_inventory_row(mut rows, "16-status-copied", "root/footer/status", STATUS_COPIED, inventory_note("Confirms the copy action succeeded before the picker closes.", "Outcome must be named; a checkmark alone would not explain a close or a failure."))
 
-    // 17-shortcuts: inventory rows for the on-demand Shortcuts overlay, staged for
-    // PROCH-50's manifest gallery. PROCH-47 keeps the gallery at 16 captures.
+    // 17-shortcuts: inventory rows for the on-demand Shortcuts sheet.
     record_search_placeholder(mut rows, "17-shortcuts")
     record_inventory_row(mut rows, "17-shortcuts", "root/help_sheet/help_header/help_title", HELP_TITLE, inventory_note("Names the on-demand keyboard shortcut sheet.", "A sheet needs a visible heading; an icon cannot identify what the overlay contains."))
     record_inventory_row(mut rows, "17-shortcuts", "root/help_sheet/help_header/help_close", HELP_CLOSE, inventory_note("Pointer-operable control that closes the Shortcuts sheet.", "The close action must be named to be activated by pointer or keyboard; an X glyph would be less clear."))
@@ -328,5 +331,61 @@ priv fn inventory_rows() -> Vec<CopyInventoryRow> {
         record_inventory_row(mut rows, "17-shortcuts", "root/help_sheet/help_scroll/help_entries/help_entry_${i}/help_key", b.keys, inventory_note("Names the input for: ${b.action}.", "Shortcut keys must be spelled out; a glyph cannot name the key."))
         record_inventory_row(mut rows, "17-shortcuts", "root/help_sheet/help_scroll/help_entries/help_entry_${i}/help_action", b.action, inventory_note("Names the action performed by ${b.keys}.", "A shortcut's result must be readable; an icon alone cannot say what it does."))
     }
+
+    // 18-320x280-grid-text: collapsed list with the 3x2 filter grid.
+    record_search_placeholder(mut rows, "18-320x280-grid-text")
+    record_filter_chips(mut rows, "18-320x280-grid-text")
+    record_pin(mut rows, "18-320x280-grid-text", "3")
+
+    // 19-320x280-preview-sheet: body sheet replaces filters, list, and footer.
+    record_search_placeholder(mut rows, "19-320x280-preview-sheet")
+    record_preview_meta_at(mut rows, "19-320x280-preview-sheet", "root/preview_sheet/pmeta", "foot · 18 B")
+
+    // 20-360x600-stacked-text: grid filters, stacked list, and preview.
+    record_search_placeholder(mut rows, "20-360x600-stacked-text")
+    record_filter_chips(mut rows, "20-360x600-stacked-text")
+    record_pins(mut rows, "20-360x600-stacked-text", [3u64, 5u64])
+    record_preview_meta(mut rows, "20-360x600-stacked-text", "foot · 18 B")
+
+    // 21-480x320-collapsed-short: row filters and collapsed list with a short body.
+    record_search_placeholder(mut rows, "21-480x320-collapsed-short")
+    record_filter_chips(mut rows, "21-480x320-collapsed-short")
+    record_pins(mut rows, "21-480x320-collapsed-short", [3u64, 5u64])
+
+    // 22-1024x768-side-text: row filters and side list + text preview.
+    record_search_placeholder(mut rows, "22-1024x768-side-text")
+    record_filter_chips(mut rows, "22-1024x768-side-text")
+    record_pins(mut rows, "22-1024x768-side-text", [3u64, 5u64])
+    record_preview_meta(mut rows, "22-1024x768-side-text", "foot · 18 B")
+
+    // 23-1024x768-side-image: side list + ready image preview.
+    record_search_placeholder(mut rows, "23-1024x768-side-image")
+    record_filter_chips(mut rows, "23-1024x768-side-image")
+    record_pin(mut rows, "23-1024x768-side-image", "10")
+    record_preview_meta(mut rows, "23-1024x768-side-image", "grim · 160×100 · 25 B")
+
+    // 24-300x260-trigger-fallback: trigger replaces filters and the footer drops.
+    record_search_placeholder(mut rows, "24-300x260-trigger-fallback")
+    record_inventory_row(mut rows, "24-300x260-trigger-fallback", "root/filters/filter_trigger/label_row/label", FilterKind.trigger_label(.All),
+        inventory_note("Names the active filter and opens the vertical filter sheet when the row cannot fit.",
+            "The trigger must say which filter is active; a glyph alone cannot name the category or action."))
+    record_pin(mut rows, "24-300x260-trigger-fallback", "3")
+
+    // 25-720x480-scale2x-text: baseline populated text at Scale2x.
+    record_search_placeholder(mut rows, "25-720x480-scale2x-text")
+    record_filter_chips(mut rows, "25-720x480-scale2x-text")
+    record_pins(mut rows, "25-720x480-scale2x-text", [3u64, 5u64])
+    record_preview_meta(mut rows, "25-720x480-scale2x-text", "foot · 18 B")
+
     move rows
+}
+
+/// Number of copy inventory rows recorded for a manifest capture state name.
+priv fn copy_inventory_row_count(state_name: str) -> u64 {
+    let rows = inventory_rows()
+    let count = 0u64
+    for row in rows {
+        if row.state == state_name { count += 1u64 }
+    }
+    count
 }

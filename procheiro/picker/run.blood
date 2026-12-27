@@ -1,6 +1,8 @@
-/// Procheiro picker mode: layer-shell `FloatingPanel` with exclusive keyboard,
-/// no open/close motion, shared-transport search/preview/actions/events, and a
-/// background image decode worker whose results are uploaded on the main thread.
+/// Procheiro picker mode: responsive motion-enabled layer-shell `FloatingPanel` with
+/// exclusive keyboard, viewport-driven Side/Stacked/Collapsed layout, sheets, shared-
+/// transport search/preview/actions/events, and a background image decode worker whose
+/// results are uploaded on the main thread. Appearance and motion come from the palette,
+/// Geist font set, and `PROCHEIRO_PICKER_MOTION=full|reduced|instant` (default full).
 namespace procheiro
 
 priv const DAEMON_LOST: str = "Daemon connection lost"
@@ -436,6 +438,18 @@ priv fn run_live(
     code
 }
 
+/// Physical backing pixels for the trace. Uses the host's reported framebuffer size
+/// when available and otherwise derives it from the display scale and ui scale.
+pub fn picker_physical_size(logical: PickerSize, actual: ui.PixelSize, display_scale: f32, ui_scale: f32) -> ui.PixelSize {
+    if actual.w > 0u32 && actual.h > 0u32 { return actual }
+    let display_factor = if std.f32.is_finite(display_scale) && display_scale > 0.0 { display_scale } else { 1.0 }
+    let ui_factor = if std.f32.is_finite(ui_scale) && ui_scale > 0.0 { ui_scale } else { 1.0 }
+    ui.PixelSize {
+        w: std.f32.round(logical.width.to_f32() * display_factor * ui_factor).to_u32()
+        h: std.f32.round(logical.height.to_f32() * display_factor * ui_factor).to_u32()
+    }
+}
+
 /// Formats the startup trace line, preserving PROCH-44 layer/theme/contrast/size fields
 /// and adding the chosen font set and rendered-pair validation state.
 pub fn picker_trace_line(
@@ -480,13 +494,16 @@ pub fn run_picker() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sy
         return 2u8
     }
     let fonts = register_picker_fonts(mut sh)
+    let display_scale: f32 = 1.0
     let frame_size: Option<ui.Size> = match sh.display_at_pointer() {
         .Some(dm) => {
+            display_scale = dm.scale
             let frame = dm.frame_rect()
             .Some(ui.Size { w: frame.w, h: frame.h })
         }
         .None => match sh.window_display() {
             .Some(dm) => {
+                display_scale = dm.scale
                 let frame = dm.frame_rect()
                 .Some(ui.Size { w: frame.w, h: frame.h })
             }
@@ -507,7 +524,7 @@ pub fn run_picker() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sy
         let _ = apply_picker_logical_size(mut sh, mut w, mut state, resolved_size)
     }
     let layer_ok = sh.uses_layer_shell()
-    let physical = sh.pixel_size()
+    let physical = picker_physical_size(resolved_size, sh.pixel_size(), display_scale, sh.ui_scale())
     trace(picker_trace_line(layer_ok, palette, fonts, motion_pref, resolved_size.width, resolved_size.height, physical.w, physical.h))
     match connect_daemon() {
         .Ok(client) => {
