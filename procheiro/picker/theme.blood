@@ -394,19 +394,34 @@ priv fn pair_passes(fg: Rgba, bgs: [Rgba; 5], count: u64, min_ratio: f32) -> boo
     true
 }
 
+@derive(Copy, Eq, Show)
+priv enum RepairDirection {
+    Up,
+    Down,
+}
+
 /// Repairs a role by moving only OKLCH lightness (keeping hue and requested chroma)
 /// until every background pair clears `min_ratio`; returns `None` when neither
 /// direction can satisfy the floor.
-priv fn repair_oklch(ok: Oklch, bgs: [Rgba; 5], count: u64, min_ratio: f32, prefer_up: bool) -> Option<Oklch> {
+priv fn repair_oklch(
+    ok: Oklch,
+    bgs: [Rgba; 5],
+    count: u64,
+    min_ratio: f32,
+    direction: RepairDirection,
+) -> Option<Oklch> {
     if pair_passes(oklch_to_rgba(ok), bgs, count, min_ratio) { return .Some(ok) }
-    let preferred = if prefer_up { 1.0 } else { -1.0 }
+    let preferred = match direction {
+        .Up => 1.0,
+        .Down => -1.0,
+    }
     for attempt in 0..2u64 {
-        let direction = if attempt == 0u64 { preferred } else { -preferred }
+        let step_direction = if attempt == 0u64 { preferred } else { -preferred }
         for step in 1..=100u64 {
-            let l = std.f32.clamp(ok.l + direction * step.to_f32() * 0.01, 0.0, 1.0)
+            let l = std.f32.clamp(ok.l + step_direction * step.to_f32() * 0.01, 0.0, 1.0)
             let candidate = Oklch { l, c: ok.c, h: ok.h }
             if pair_passes(oklch_to_rgba(candidate), bgs, count, min_ratio) { return .Some(candidate) }
-            if (direction > 0.0 && l >= 1.0) || (direction < 0.0 && l <= 0.0) { break }
+            if (step_direction > 0.0 && l >= 1.0) || (step_direction < 0.0 && l <= 0.0) { break }
         }
     }
     .None
@@ -514,13 +529,16 @@ pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
         origin: .Omarchy
     }
     let surfaces: [Rgba; 5] = [draft.base, draft.surface, draft.raised, draft.hover, draft.pressed]
-    let prefer_up = !light
-    let .Some(text_fixed) = repair_oklch(text_ok, surfaces, 5u64, CONTRAST_TEXT_MIN, prefer_up) else { return fallback }
-    let .Some(muted_fixed) = repair_oklch(muted_ok, surfaces, 5u64, CONTRAST_TEXT_MIN, prefer_up) else { return fallback }
-    let .Some(accent_fixed) = repair_oklch(accent_ok, surfaces, 5u64, CONTRAST_TEXT_MIN, prefer_up) else { return fallback }
-    let .Some(danger_fixed) = repair_oklch(danger_ok, surfaces, 5u64, CONTRAST_TEXT_MIN, prefer_up) else { return fallback }
-    let .Some(success_fixed) = repair_oklch(success_ok, surfaces, 5u64, CONTRAST_TEXT_MIN, prefer_up) else { return fallback }
-    let .Some(focus_fixed) = repair_oklch(focus_ok, surfaces, 5u64, CONTRAST_MARK_MIN, prefer_up) else { return fallback }
+    let focus_text_surfaces: [Rgba; 5] = [draft.base, draft.raised, draft.raised, draft.base, draft.raised]
+    let danger_text_surfaces: [Rgba; 5] = [draft.base, draft.surface, draft.base, draft.surface, draft.base]
+    let accent_mark_surfaces: [Rgba; 5] = [draft.raised, draft.hover, draft.pressed, draft.raised, draft.hover]
+    let text_direction: RepairDirection = if light { .Down } else { .Up }
+    let .Some(text_fixed) = repair_oklch(text_ok, surfaces, 5u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
+    let .Some(muted_fixed) = repair_oklch(muted_ok, surfaces, 5u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
+    let .Some(focus_fixed) = repair_oklch(focus_ok, focus_text_surfaces, 3u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
+    let .Some(danger_fixed) = repair_oklch(danger_ok, danger_text_surfaces, 2u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
+    let .Some(success_fixed) = repair_oklch(success_ok, surfaces, 1u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
+    let .Some(accent_fixed) = repair_oklch(accent_ok, accent_mark_surfaces, 3u64, CONTRAST_MARK_MIN, text_direction) else { return fallback }
 
     let out = Palette {
         base: draft.base
@@ -540,7 +558,8 @@ pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
         origin: .Omarchy
     }
     let accent_bg: [Rgba; 5] = [out.accent, out.accent, out.accent, out.accent, out.accent]
-    let .Some(on_accent_fixed) = repair_oklch(on_accent_ok, accent_bg, 1u64, CONTRAST_TEXT_MIN, accent_ok.l < 0.5) else { return fallback }
+    let on_accent_direction: RepairDirection = if accent_ok.l < 0.5 { .Up } else { .Down }
+    let .Some(on_accent_fixed) = repair_oklch(on_accent_ok, accent_bg, 1u64, CONTRAST_TEXT_MIN, on_accent_direction) else { return fallback }
     let out = Palette { on_accent: oklch_to_rgba(on_accent_fixed), ..out }
 
     let base_l = out.base.to_oklch().l
@@ -559,30 +578,45 @@ pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
     out
 }
 
-/// Validates rendered pairs only: text, muted, accent, danger, and success on
-/// base, surface, raised, hover, and pressed at 4.5:1; focus at 3:1; on_accent on
-/// accent at 4.5:1; and opaque surfaces.
+/// Rendered-pair contract. Only pairs painted by the picker are validated:
+/// - text and muted: base, surface, raised, selected, hover, pressed >= 4.5:1
+/// - focus as text/glyph input or control ink: base, raised, selected >= 4.5:1;
+///   focus markers on those surfaces >= 3:1 (implied by the text floor)
+/// - danger text: base (status/mode) and surface (preview error) >= 4.5:1
+/// - success text: base (positive status) >= 4.5:1
+/// - accent state marks: raised, selected, hover, pressed >= 3:1
+/// - on_accent text on accent (active filter chip) >= 4.5:1
+/// - all surfaces opaque
+/// Success is never painted on the other surfaces, danger never on raised/hover/
+/// pressed, and accent is only a state mark on the surfaces listed above.
 pub fn Palette.contrast_ok(p: Palette) -> bool {
-    let opaque = p.base.alpha >= 0.999
-        && p.surface.alpha >= 0.999
-        && p.raised.alpha >= 0.999
-        && p.selected.alpha >= 0.999
-        && p.hover.alpha >= 0.999
-        && p.pressed.alpha >= 0.999
-    if !opaque { return false }
-    let surfaces: [Rgba; 5] = [p.base, p.surface, p.raised, p.hover, p.pressed]
-    pair_passes(p.text, surfaces, 5u64, CONTRAST_TEXT_MIN)
-        && pair_passes(p.muted, surfaces, 5u64, CONTRAST_TEXT_MIN)
-        && pair_passes(p.accent, surfaces, 5u64, CONTRAST_TEXT_MIN)
-        && pair_passes(p.danger, surfaces, 5u64, CONTRAST_TEXT_MIN)
-        && pair_passes(p.success, surfaces, 5u64, CONTRAST_TEXT_MIN)
-        && pair_passes(p.focus, surfaces, 5u64, CONTRAST_MARK_MIN)
-        && contrast_ratio(p.on_accent, p.accent) >= CONTRAST_TEXT_MIN
-}
-
-/// Whether every rendered palette pair clears its contrast floor.
-pub fn Palette.rendered_pairs_ok(p: Palette) -> bool {
-    Palette.contrast_ok(p)
+    if p.base.alpha < 0.999 { return false }
+    if p.surface.alpha < 0.999 { return false }
+    if p.raised.alpha < 0.999 { return false }
+    if p.selected.alpha < 0.999 { return false }
+    if p.hover.alpha < 0.999 { return false }
+    if p.pressed.alpha < 0.999 { return false }
+    let text_surfaces: [Rgba; 6] = [p.base, p.surface, p.raised, p.selected, p.hover, p.pressed]
+    for fg in [p.text, p.muted] {
+        for bg in text_surfaces {
+            if contrast_ratio(fg, bg) < CONTRAST_TEXT_MIN { return false }
+        }
+    }
+    if contrast_ratio(p.focus, p.base) < CONTRAST_TEXT_MIN { return false }
+    if contrast_ratio(p.focus, p.raised) < CONTRAST_TEXT_MIN { return false }
+    if contrast_ratio(p.focus, p.selected) < CONTRAST_TEXT_MIN { return false }
+    if contrast_ratio(p.focus, p.base) < CONTRAST_MARK_MIN { return false }
+    if contrast_ratio(p.focus, p.raised) < CONTRAST_MARK_MIN { return false }
+    if contrast_ratio(p.focus, p.selected) < CONTRAST_MARK_MIN { return false }
+    if contrast_ratio(p.danger, p.base) < CONTRAST_TEXT_MIN { return false }
+    if contrast_ratio(p.danger, p.surface) < CONTRAST_TEXT_MIN { return false }
+    if contrast_ratio(p.success, p.base) < CONTRAST_TEXT_MIN { return false }
+    if contrast_ratio(p.accent, p.raised) < CONTRAST_MARK_MIN { return false }
+    if contrast_ratio(p.accent, p.selected) < CONTRAST_MARK_MIN { return false }
+    if contrast_ratio(p.accent, p.hover) < CONTRAST_MARK_MIN { return false }
+    if contrast_ratio(p.accent, p.pressed) < CONTRAST_MARK_MIN { return false }
+    if contrast_ratio(p.on_accent, p.accent) < CONTRAST_TEXT_MIN { return false }
+    true
 }
 
 pub fn Palette.ui_theme(p: Palette) -> ui.tokens.Theme {

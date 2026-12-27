@@ -18,7 +18,6 @@ pub const TYPE_UI_LINE: f32 = 18.0
 pub const TYPE_META_SIZE: f32 = 12.0
 pub const TYPE_META_LINE: f32 = 16.0
 pub const TYPE_PREVIEW_SIZE: f32 = 12.0
-pub const TYPE_PREVIEW_LINE: f32 = 18.0
 
 @derive(Copy, Eq, Show)
 pub enum PickerFontKind {
@@ -35,20 +34,29 @@ pub struct PickerFonts {
     pub mono: u8
 }
 
+@derive(Copy, Eq, Show)
+pub enum FontRole {
+    Regular,
+    Medium,
+    Semibold,
+    Mono,
+}
+
 @derive(Show)
 pub struct FontBind {
     pub slot: u8
     pub family: str
     pub weight: u8
+    pub role: FontRole
 }
 
 /// The exact user-slot bindings required before the first picker paint.
 pub fn geist_font_binds() -> [FontBind; 4] {
     [
-        FontBind { slot: FACE_GEIST_REGULAR, family: FONT_FAMILY_GEIST, weight: 0u8 },
-        FontBind { slot: FACE_GEIST_MEDIUM, family: FONT_FAMILY_GEIST, weight: 1u8 },
-        FontBind { slot: FACE_GEIST_SEMIBOLD, family: FONT_FAMILY_GEIST, weight: 2u8 },
-        FontBind { slot: FACE_GEIST_MONO, family: FONT_FAMILY_GEIST_MONO, weight: 0u8 },
+        FontBind { slot: FACE_GEIST_REGULAR, family: FONT_FAMILY_GEIST, weight: 0u8, role: .Regular },
+        FontBind { slot: FACE_GEIST_MEDIUM, family: FONT_FAMILY_GEIST, weight: 1u8, role: .Medium },
+        FontBind { slot: FACE_GEIST_SEMIBOLD, family: FONT_FAMILY_GEIST, weight: 2u8, role: .Semibold },
+        FontBind { slot: FACE_GEIST_MONO, family: FONT_FAMILY_GEIST_MONO, weight: 0u8, role: .Mono },
     ]
 }
 
@@ -103,10 +111,12 @@ pub fn register_picker_fonts(mut sh: ui.Window) -> PickerFonts needs { ui.Window
     let results = FontBindResults { regular: false, medium: false, semibold: false, mono: false }
     for bind in geist_font_binds() {
         let ok = sh.font(bind.slot, bind.family, bind.weight)
-        if bind.slot == FACE_GEIST_REGULAR { results.regular = ok }
-        else if bind.slot == FACE_GEIST_MEDIUM { results.medium = ok }
-        else if bind.slot == FACE_GEIST_SEMIBOLD { results.semibold = ok }
-        else if bind.slot == FACE_GEIST_MONO { results.mono = ok }
+        match bind.role {
+            .Regular => results.regular = ok,
+            .Medium => results.medium = ok,
+            .Semibold => results.semibold = ok,
+            .Mono => results.mono = ok,
+        }
     }
     PickerFonts.from_results(results)
 }
@@ -136,5 +146,10 @@ pub fn meta_font_right(fonts: PickerFonts) -> ui.Font {
 }
 
 pub fn preview_font(fonts: PickerFonts) -> ui.Font {
-    font_token(TYPE_PREVIEW_SIZE, fonts.mono, TYPE_PREVIEW_LINE)
+    // Wrapped preview text leaves line_height unset for natural host line advance.
+    ui.Font.sized(TYPE_PREVIEW_SIZE, fonts.mono)
+}
+
+pub fn count_font(fonts: PickerFonts) -> ui.Font {
+    font_token(TYPE_META_SIZE, fonts.mono, TYPE_META_LINE)
 }

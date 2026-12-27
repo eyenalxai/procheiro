@@ -384,14 +384,19 @@ test "mode labels and regex errors stay visible in row, grid, and trigger layout
     }
 }
 
-test "current copy stays present without conditional hiding or status truncation" {
+test "current copy stays present without truncation and transient status owns the footer row" {
     let s = layout_boot(24u64)
-    s.status = .Some("Deletion failed after a long diagnostic reason")
-    let (w, _sh) = layout_step(mut s, 720.0, 480.0)
+    let (idle_w, _idle_sh) = layout_step(mut s, 720.0, 480.0)
+    let idle_hint = layout_text_of(idle_w, id_footer_hints()) ?? ""
+    assert idle_hint == FOOTER_HINTS_COPY
+    assert layout_rect_of(idle_w, id_footer_status()) is .None
+
+    let status_s = layout_boot(24u64)
+    status_s.status = .Some("Deletion failed after a long diagnostic reason")
+    let (w, _sh) = layout_step(mut status_s, 720.0, 480.0)
     assert layout_rect_of(w, id_glyph()) is .Some(_)
     assert layout_rect_of(w, id_search_count()) is .Some(_)
-    let hints = layout_text_of(w, id_footer_hints()) ?? ""
-    assert hints == FOOTER_HINTS_COPY
+    assert layout_rect_of(w, id_footer_hints()) is .None
     let status = layout_text_of(w, id_footer_status()) ?? ""
     assert status == "Deletion failed after a long diagnostic reason"
     assert layout_text_of(w, id_filter_mode()) is .Some("Fuzzy · Smart")
@@ -413,45 +418,47 @@ priv fn layout_text_width(text: str, size_pt: f32, face: u8) -> f32 {
     ink.w
 }
 
-test "footer renders the full hint and status without a fixed reserve at 720x480" {
-    let empty_s = layout_boot(12u64)
-    let (empty_w, _empty_sh) = layout_step(mut empty_s, 720.0, 480.0)
-    let empty_footer = layout_rect_of(empty_w, id_footer()) ?? ui.Rect.zero()
-    let empty_hints = layout_rect_of(empty_w, id_footer_hints()) ?? ui.Rect.zero()
-    let empty_status = layout_rect_of(empty_w, id_footer_status()) ?? ui.Rect.zero()
-    assert layout_rect_inside(empty_footer, empty_hints)
-    assert layout_rect_inside(empty_footer, empty_status)
-    assert empty_hints.w >= empty_footer.w - FOOTER_GAP - 0.01
-    assert empty_status.w <= 0.01
-    assert !layout_rect_overlap(empty_hints, empty_status)
+test "footer fits the full hint when idle and lets a transient status own the row" {
+    let idle_s = layout_boot(12u64)
+    let (idle_w, _idle_sh) = layout_step(mut idle_s, 720.0, 480.0)
+    let idle_footer = layout_rect_of(idle_w, id_footer()) ?? ui.Rect.zero()
+    let idle_hints = layout_rect_of(idle_w, id_footer_hints()) ?? ui.Rect.zero()
+    let hint_width = layout_text_width(FOOTER_HINTS_COPY, META_FONT_PT, ui.FACE_REGULAR)
+    assert layout_rect_inside(idle_footer, idle_hints)
+    assert idle_hints.w >= hint_width - 0.01
+    assert idle_hints.w <= idle_footer.w + 0.01
+    assert layout_rect_of(idle_w, id_footer_status()) is .None
 
     let normal_s = layout_boot(12u64)
     normal_s.status = .Some("Deletion failed")
     let (normal_w, _normal_sh) = layout_step(mut normal_s, 720.0, 480.0)
     let normal_footer = layout_rect_of(normal_w, id_footer()) ?? ui.Rect.zero()
-    let normal_hints = layout_rect_of(normal_w, id_footer_hints()) ?? ui.Rect.zero()
     let normal_status = layout_rect_of(normal_w, id_footer_status()) ?? ui.Rect.zero()
     let status_width = layout_text_width("Deletion failed", META_FONT_PT, ui.FACE_REGULAR)
-    assert layout_rect_inside(normal_footer, normal_hints)
+    assert layout_rect_of(normal_w, id_footer_hints()) is .None
     assert layout_rect_inside(normal_footer, normal_status)
     assert normal_status.w >= status_width - 0.01
-    assert normal_status.w > empty_status.w
-    assert normal_hints.w > 0.0
-    assert !layout_rect_overlap(normal_hints, normal_status)
-    assert normal_hints.x + normal_hints.w + FOOTER_GAP <= normal_status.x + 0.01
-    assert normal_status.x + normal_status.w <= normal_footer.x + normal_footer.w + 0.01
+    assert normal_status.w <= normal_footer.w + 0.01
+
+    let long_s = layout_boot(12u64)
+    long_s.status = .Some("Deletion failed after a long diagnostic reason")
+    let (long_w, _long_sh) = layout_step(mut long_s, 720.0, 480.0)
+    let long_footer = layout_rect_of(long_w, id_footer()) ?? ui.Rect.zero()
+    let long_status = layout_rect_of(long_w, id_footer_status()) ?? ui.Rect.zero()
+    let long_width = layout_text_width("Deletion failed after a long diagnostic reason", META_FONT_PT, ui.FACE_REGULAR)
+    assert layout_rect_inside(long_footer, long_status)
+    assert long_status.w >= long_width - 0.01
+    assert layout_text_of(long_w, id_footer_status()) is .Some("Deletion failed after a long diagnostic reason")
 
     let daemon_s = layout_boot(12u64)
     daemon_s.daemon = .Unavailable { message: "Daemon connection lost" }
     let (daemon_w, _daemon_sh) = layout_step(mut daemon_s, 720.0, 480.0)
     let daemon_footer = layout_rect_of(daemon_w, id_footer()) ?? ui.Rect.zero()
-    let daemon_hints = layout_rect_of(daemon_w, id_footer_hints()) ?? ui.Rect.zero()
     let daemon_status = layout_rect_of(daemon_w, id_footer_status()) ?? ui.Rect.zero()
-    assert layout_rect_inside(daemon_footer, daemon_hints)
+    let daemon_width = layout_text_width("Daemon connection lost", META_FONT_PT, ui.FACE_REGULAR)
     assert layout_rect_inside(daemon_footer, daemon_status)
+    assert daemon_status.w >= daemon_width - 0.01
     assert layout_text_of(daemon_w, id_footer_status()) is .Some("Daemon connection lost")
-    assert daemon_status.w > normal_status.w
-    assert !layout_rect_overlap(daemon_hints, daemon_status)
 }
 
 test "resize keeps query selection focus and preview intent and rebuilds the list only when height changes" {

@@ -20,31 +20,22 @@ pub const PREVIEW_PADDING: f32 = 16.0
 /// Shared filter row/grid tokens. Label widths are measured at runtime with the active
 /// label face and passed in through `FilterMetrics`.
 pub const FILTER_LABEL_FONT_PT: f32 = TYPE_UI_SIZE
-pub const FILTER_LABEL_FACE: u8 = ui.FACE_MEDIUM
 pub const FONT_BASELINE_PT: f32 = TYPE_UI_SIZE
 pub const META_FONT_PT: f32 = TYPE_META_SIZE
 pub const FILTER_CHIP_PADDING_X: f32 = 10.0
-pub const FILTER_CHIP_PADDING_Y: f32 = 8.0
 pub const FILTER_TRIGGER_PADDING_X: f32 = 12.0
-pub const FILTER_TRIGGER_PADDING_Y: f32 = 8.0
 pub const FILTER_CHIP_GAP: f32 = 4.0
 pub const FILTER_GRID_GAP: f32 = 4.0
 pub const FILTER_MODE_SLOT_WIDTH: f32 = 100.0
 pub const FILTER_MODE_SLOT_HEIGHT: f32 = 20.0
 pub const FILTER_OUTLINE_FALLBACK_ADVANCE: f32 = 7.0
 
-/// Shared spacing, padding, radius, and line-height tokens for the picker view.
-pub const WINDOW_RADIUS: f32 = RADIUS_WINDOW
-pub const SEARCH_RADIUS: f32 = RADIUS_PLATE
-pub const CHIP_RADIUS: f32 = RADIUS_CONTROL
-pub const ROW_RADIUS: f32 = RADIUS_CONTROL
-pub const PREVIEW_RADIUS: f32 = RADIUS_PLATE
-pub const SHEET_RADIUS: f32 = RADIUS_PLATE
+/// Shared spacing, padding, and line-height tokens for the picker view. Radius tokens
+/// live only in visual.blood.
 pub const SEARCH_PADDING_X: f32 = 10.0
 pub const SEARCH_PADDING_Y: f32 = 8.0
 pub const SEARCH_ROW_GAP: f32 = 8.0
 pub const FOOTER_GAP: f32 = 8.0
-pub const ROW_PADDING_X: f32 = 8.0
 pub const ROW_CONTENT_GAP: f32 = 8.0
 pub const ROW_TEXT_GAP: f32 = 2.0
 pub const ROW_TITLE_HEIGHT: f32 = 18.0

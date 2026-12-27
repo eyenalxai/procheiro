@@ -41,50 +41,82 @@ priv fn ratio(a: Rgba, b: Rgba) -> f32 {
     ui.tokens.contrast_ratio(a.packed(), b.packed())
 }
 
-priv fn role_passes(p: Palette, fg: Rgba, floor: f32) -> bool {
-    ratio(fg, p.base) >= floor
-        && ratio(fg, p.surface) >= floor
-        && ratio(fg, p.raised) >= floor
-        && ratio(fg, p.hover) >= floor
-        && ratio(fg, p.pressed) >= floor
+priv fn assert_text_surfaces(p: Palette, fg: Rgba) {
+    assert ratio(fg, p.base) >= 4.5
+    assert ratio(fg, p.surface) >= 4.5
+    assert ratio(fg, p.raised) >= 4.5
+    assert ratio(fg, p.selected) >= 4.5
+    assert ratio(fg, p.hover) >= 4.5
+    assert ratio(fg, p.pressed) >= 4.5
 }
 
-priv fn all_roles_pass(p: Palette) -> bool {
-    role_passes(p, p.text, 4.5)
-        && role_passes(p, p.muted, 4.5)
-        && role_passes(p, p.accent, 4.5)
-        && role_passes(p, p.danger, 4.5)
-        && role_passes(p, p.success, 4.5)
-        && role_passes(p, p.focus, 3.0)
-        && ratio(p.on_accent, p.accent) >= 4.5
-        && p.base.alpha == 1.0
-        && p.surface.alpha == 1.0
-        && p.raised.alpha == 1.0
-        && p.selected.alpha == 1.0
-        && p.hover.alpha == 1.0
-        && p.pressed.alpha == 1.0
+/// Mirrors the rendered-pair contract in theme.blood with one assert per pair.
+priv fn assert_rendered_pairs(p: Palette) {
+    assert_text_surfaces(p, p.text)
+    assert_text_surfaces(p, p.muted)
+    // Focus is input/caret/control glyph text on base, raised, and selected.
+    assert ratio(p.focus, p.base) >= 4.5
+    assert ratio(p.focus, p.raised) >= 4.5
+    assert ratio(p.focus, p.selected) >= 4.5
+    // Focus markers on those same surfaces meet the 3:1 mark floor.
+    assert ratio(p.focus, p.base) >= 3.0
+    assert ratio(p.focus, p.raised) >= 3.0
+    assert ratio(p.focus, p.selected) >= 3.0
+    // Danger renders as text on base (mode/status) and surface (preview error).
+    assert ratio(p.danger, p.base) >= 4.5
+    assert ratio(p.danger, p.surface) >= 4.5
+    // Success renders as text on base (positive status).
+    assert ratio(p.success, p.base) >= 4.5
+    // Accent renders as selection/active marks on raised, selected, hover, pressed.
+    assert ratio(p.accent, p.raised) >= 3.0
+    assert ratio(p.accent, p.selected) >= 3.0
+    assert ratio(p.accent, p.hover) >= 3.0
+    assert ratio(p.accent, p.pressed) >= 3.0
+    // On-accent renders as active chip text on the accent fill.
+    assert ratio(p.on_accent, p.accent) >= 4.5
+    assert p.base.alpha == 1.0
+    assert p.surface.alpha == 1.0
+    assert p.raised.alpha == 1.0
+    assert p.selected.alpha == 1.0
+    assert p.hover.alpha == 1.0
+    assert p.pressed.alpha == 1.0
 }
 
-priv fn same_palette(a: Palette, b: Palette) -> bool {
-    a.base.packed() == b.base.packed() && a.base.alpha == b.base.alpha
-        && a.surface.packed() == b.surface.packed() && a.surface.alpha == b.surface.alpha
-        && a.raised.packed() == b.raised.packed() && a.raised.alpha == b.raised.alpha
-        && a.selected.packed() == b.selected.packed() && a.selected.alpha == b.selected.alpha
-        && a.hover.packed() == b.hover.packed() && a.hover.alpha == b.hover.alpha
-        && a.pressed.packed() == b.pressed.packed() && a.pressed.alpha == b.pressed.alpha
-        && a.accent.packed() == b.accent.packed() && a.accent.alpha == b.accent.alpha
-        && a.on_accent.packed() == b.on_accent.packed() && a.on_accent.alpha == b.on_accent.alpha
-        && a.focus.packed() == b.focus.packed() && a.focus.alpha == b.focus.alpha
-        && a.text.packed() == b.text.packed() && a.text.alpha == b.text.alpha
-        && a.muted.packed() == b.muted.packed() && a.muted.alpha == b.muted.alpha
-        && a.danger.packed() == b.danger.packed() && a.danger.alpha == b.danger.alpha
-        && a.success.packed() == b.success.packed() && a.success.alpha == b.success.alpha
-        && a.polarity == b.polarity && a.origin == b.origin
+priv fn assert_palettes_equal(a: Palette, b: Palette) {
+    assert a.base.packed() == b.base.packed()
+    assert a.base.alpha == b.base.alpha
+    assert a.surface.packed() == b.surface.packed()
+    assert a.surface.alpha == b.surface.alpha
+    assert a.raised.packed() == b.raised.packed()
+    assert a.raised.alpha == b.raised.alpha
+    assert a.selected.packed() == b.selected.packed()
+    assert a.selected.alpha == b.selected.alpha
+    assert a.hover.packed() == b.hover.packed()
+    assert a.hover.alpha == b.hover.alpha
+    assert a.pressed.packed() == b.pressed.packed()
+    assert a.pressed.alpha == b.pressed.alpha
+    assert a.accent.packed() == b.accent.packed()
+    assert a.accent.alpha == b.accent.alpha
+    assert a.on_accent.packed() == b.on_accent.packed()
+    assert a.on_accent.alpha == b.on_accent.alpha
+    assert a.focus.packed() == b.focus.packed()
+    assert a.focus.alpha == b.focus.alpha
+    assert a.text.packed() == b.text.packed()
+    assert a.text.alpha == b.text.alpha
+    assert a.muted.packed() == b.muted.packed()
+    assert a.muted.alpha == b.muted.alpha
+    assert a.danger.packed() == b.danger.packed()
+    assert a.danger.alpha == b.danger.alpha
+    assert a.success.packed() == b.success.packed()
+    assert a.success.alpha == b.success.alpha
+    assert a.polarity == b.polarity
+    assert a.origin == b.origin
 }
 
-test "built-in dark and light palettes match the exact ladder and contrast floors" {
+test "built-in dark and light palettes match the exact ladder and rendered-pair floors" {
     let dark = procheiro.Palette.fallback()
-    assert dark.origin is .Fallback && dark.polarity is .Dark
+    assert dark.origin is .Fallback
+    assert dark.polarity is .Dark
     assert dark.base.packed() == 0x12151bu32
     assert dark.surface.packed() == 0x1f232bu32
     assert dark.raised.packed() == 0x2d323cu32
@@ -100,7 +132,8 @@ test "built-in dark and light palettes match the exact ladder and contrast floor
     assert dark.success.packed() == 0x7cd591u32
 
     let light = procheiro.Palette.fallback_for(.Light)
-    assert light.origin is .Fallback && light.polarity is .Light
+    assert light.origin is .Fallback
+    assert light.polarity is .Light
     assert light.base.packed() == 0xf9fafdu32
     assert light.surface.packed() == 0xe8ebf1u32
     assert light.raised.packed() == 0xd5d9e1u32
@@ -115,28 +148,37 @@ test "built-in dark and light palettes match the exact ladder and contrast floor
     assert light.danger.packed() == 0xa51e24u32
     assert light.success.packed() == 0x006129u32
 
-    let (db, _) = oklch_of(dark.base)
-    let (ds, _) = oklch_of(dark.surface)
-    let (dr, _) = oklch_of(dark.raised)
-    assert ds - db >= 0.045 && dr - ds >= 0.045
+    let (dark_base_l, _) = oklch_of(dark.base)
+    let (dark_surface_l, _) = oklch_of(dark.surface)
+    let (dark_raised_l, _) = oklch_of(dark.raised)
+    assert dark_surface_l - dark_base_l >= 0.045
+    assert dark_raised_l - dark_surface_l >= 0.045
+    let (light_base_l, _) = oklch_of(light.base)
+    let (light_surface_l, _) = oklch_of(light.surface)
+    let (light_raised_l, _) = oklch_of(light.raised)
+    assert light_base_l - light_surface_l >= 0.045
+    assert light_surface_l - light_raised_l >= 0.045
 
-    let (lb, _) = oklch_of(light.base)
-    let (ls, _) = oklch_of(light.surface)
-    let (lr, _) = oklch_of(light.raised)
-    assert lb - ls >= 0.045 && ls - lr >= 0.045
-
-    assert all_roles_pass(dark)
-    assert all_roles_pass(light)
+    assert_rendered_pairs(dark)
+    assert_rendered_pairs(light)
     assert procheiro.Palette.contrast_ok(dark)
     assert procheiro.Palette.contrast_ok(light)
-    assert procheiro.Palette.rendered_pairs_ok(dark)
+}
+
+test "rendered-pair validation ignores unrendered success surfaces" {
+    let p = procheiro.Palette {
+        success: Rgba { red: 0x80u8, green: 0x80u8, blue: 0x80u8, alpha: 1.0 }
+        ..procheiro.Palette.fallback()
+    }
+    assert ratio(p.success, p.base) >= 4.5
+    assert ratio(p.success, p.surface) < 4.5
+    assert procheiro.Palette.contrast_ok(p)
 }
 
 test "Omarchy dark tokens anchor roles and derive a validated OKLCH ladder" {
     let p = procheiro.Palette.from_omarchy(sample_colors(), sample_shell())
     assert p.origin is .Omarchy
     assert p.polarity is .Dark
-    // Near-opaque shell background composites over the built-in dark base.
     assert p.base.packed() == 0x1a1b25u32
     assert p.base.alpha == 1.0
     assert p.text.packed() == 0xa9b1d6u32
@@ -148,14 +190,12 @@ test "Omarchy dark tokens anchor roles and derive a validated OKLCH ladder" {
     assert hue_distance(danger_h, anchor_danger_h) < 10.0
     assert p.muted.packed() != 0x414868u32
     assert p.selected.packed() == p.raised.packed()
-
     let (base_l, _) = oklch_of(p.base)
     let (surface_l, _) = oklch_of(p.surface)
     let (raised_l, _) = oklch_of(p.raised)
     assert surface_l - base_l >= 0.045
     assert raised_l - surface_l >= 0.045
-
-    assert all_roles_pass(p)
+    assert_rendered_pairs(p)
     assert procheiro.Palette.contrast_ok(p)
 }
 
@@ -172,27 +212,30 @@ test "Omarchy light polarity darkens upward and passes rendered floors" {
     let (_, anchor_danger_h) = oklch_of(Rgba { red: 0xb3u8, green: 0x26u8, blue: 0x1eu8, alpha: 1.0 })
     assert hue_distance(danger_h, anchor_danger_h) < 10.0
     assert p.selected.packed() == p.raised.packed()
-
     let (base_l, _) = oklch_of(p.base)
     let (surface_l, _) = oklch_of(p.surface)
     let (raised_l, _) = oklch_of(p.raised)
     assert base_l - surface_l >= 0.045
     assert surface_l - raised_l >= 0.045
-    assert all_roles_pass(p)
+    assert_rendered_pairs(p)
+    assert procheiro.Palette.contrast_ok(p)
 }
 
 test "alpha tokens composite over base and surfaces stay opaque" {
     let shell = "[menu]\nbackground = \"#1a1b26\"\nbackground-alpha = 0.95\ntext = \"#a9b1d6\"\ntext-alpha = 0.75\naccent = \"#7aa2f7\"\naccent-alpha = 0.5\nred = \"#f7768e\"\n"
     let p = procheiro.Palette.from_omarchy(sample_colors(), shell)
     assert p.origin is .Omarchy
-    assert p.base.packed() == 0x1a1b25u32 && p.base.alpha == 1.0
-    // Composited text and accent are opaque and repaired if needed.
+    assert p.base.packed() == 0x1a1b25u32
+    assert p.base.alpha == 1.0
     assert p.text.alpha == 1.0
     assert p.accent.alpha == 1.0
-    assert p.surface.alpha == 1.0 && p.raised.alpha == 1.0 && p.hover.alpha == 1.0 && p.pressed.alpha == 1.0
+    assert p.surface.alpha == 1.0
+    assert p.raised.alpha == 1.0
+    assert p.hover.alpha == 1.0
+    assert p.pressed.alpha == 1.0
     assert p.text.packed() != 0xa9b1d6u32
     assert p.accent.packed() != 0x7aa2f7u32
-    assert all_roles_pass(p)
+    assert_rendered_pairs(p)
 }
 
 test "alpha tokens composite exactly over base like their opaque composite colours" {
@@ -201,7 +244,7 @@ test "alpha tokens composite exactly over base like their opaque composite colou
     let bg_opaque_colors = "mode = \"dark\"\nbackground = \"#161821\"\nforeground = \"#e4e8ef\"\naccent = \"#7aa2f7\"\nred = \"#f7768e\"\n"
     let a = procheiro.Palette.from_omarchy(sample_colors(), bg_alpha_shell)
     let b = procheiro.Palette.from_omarchy(bg_opaque_colors, "")
-    assert same_palette(a, b)
+    assert_palettes_equal(a, b)
     assert a.base.packed() == 0x161821u32
 
     // Text #a9b1d6 at 0.75 over dark base #12151b -> #838aa7.
@@ -209,14 +252,14 @@ test "alpha tokens composite exactly over base like their opaque composite colou
     let text_opaque_colors = "mode = \"dark\"\nbackground = \"#12151b\"\nforeground = \"#838aa7\"\naccent = \"#7aa2f7\"\nred = \"#f7768e\"\n"
     let c = procheiro.Palette.from_omarchy(sample_colors(), text_alpha_shell)
     let d = procheiro.Palette.from_omarchy(text_opaque_colors, "")
-    assert same_palette(c, d)
+    assert_palettes_equal(c, d)
 
     // Accent #7aa2f7 at 0.5 over dark base #12151b -> #465c89.
     let accent_alpha_shell = "[menu]\nbackground = \"#12151b\"\nbackground-alpha = 1.0\ntext = \"#a9b1d6\"\naccent = \"#7aa2f7\"\naccent-alpha = 0.5\n"
     let accent_opaque = "mode = \"dark\"\nbackground = \"#12151b\"\ntext = \"#a9b1d6\"\nforeground = \"#a9b1d6\"\naccent = \"#465c89\"\nred = \"#f7768e\"\n"
     let e = procheiro.Palette.from_omarchy(sample_colors(), accent_alpha_shell)
     let f = procheiro.Palette.from_omarchy(accent_opaque, "")
-    assert same_palette(e, f)
+    assert_palettes_equal(e, f)
 }
 
 test "border and selected menu tokens are ignored" {
@@ -224,10 +267,10 @@ test "border and selected menu tokens are ignored" {
     let decorated_shell = "[menu]\nbackground = \"#1a1b26\"\nbackground-alpha = 0.95\ntext = \"#a9b1d6\"\nborder = \"#ff00ff\"\nborder-alpha = 0.2\nselected-background = \"#00ff00\"\nselected-background-alpha = 0.9\nselected-text = \"#00ffff\"\nselected-border = \"#ffff00\"\nselected-border-alpha = 0.5\n"
     let a = procheiro.Palette.from_omarchy(sample_colors(), plain_shell)
     let b = procheiro.Palette.from_omarchy(sample_colors(), decorated_shell)
-    assert same_palette(a, b)
+    assert_palettes_equal(a, b)
     let other_selection = sample_colors().replace("selection = \"#292e42\"", "selection = \"#ff00ff\"")
     let c = procheiro.Palette.from_omarchy(other_selection, plain_shell)
-    assert same_palette(a, c)
+    assert_palettes_equal(a, c)
 }
 
 test "low-contrast anchors are repaired by moving lightness without changing hue" {
@@ -238,13 +281,12 @@ test "low-contrast anchors are repaired by moving lightness without changing hue
     assert p.accent.packed() != 0x123018u32
     assert p.danger.packed() != 0x401010u32
     assert p.muted.packed() != 0xff00ffu32
-    assert all_roles_pass(p)
+    assert_rendered_pairs(p)
 
     let (anchor_l, anchor_h) = oklch_of(Rgba { red: 0x12u8, green: 0x30u8, blue: 0x18u8, alpha: 1.0 })
     let (fixed_l, fixed_h) = oklch_of(p.accent)
     assert fixed_l > anchor_l
     assert hue_distance(anchor_h, fixed_h) < 12.0
-
     let (danger_anchor_l, danger_anchor_h) = oklch_of(Rgba { red: 0x40u8, green: 0x10u8, blue: 0x10u8, alpha: 1.0 })
     let (danger_l, danger_h) = oklch_of(p.danger)
     assert danger_l > danger_anchor_l
@@ -257,19 +299,20 @@ test "hyprland placeholders resolve through shell colors for anchors" {
     let p = procheiro.Palette.from_omarchy(colors, shell)
     assert p.origin is .Omarchy
     assert p.text.packed() == 0xb4bee6u32
-    assert all_roles_pass(p)
+    assert_rendered_pairs(p)
 }
 
 test "missing empty and unreadable themes fall back to the validated built-in palette for the polarity" {
     let empty = procheiro.Palette.from_omarchy("", "")
-    assert empty.origin is .Fallback && empty.polarity is .Dark
+    assert empty.origin is .Fallback
+    assert empty.polarity is .Dark
     assert empty.base.packed() == 0x12151bu32
 
     let unreadable_light = procheiro.Palette.from_omarchy("mode = \"light\"\nbackground = \"#nothex\"\nforeground = \"#000000\"\n", "")
     assert unreadable_light.origin is .Fallback
     assert unreadable_light.polarity is .Light
     assert unreadable_light.base.packed() == 0xf9fafdu32
-    assert all_roles_pass(unreadable_light)
+    assert_rendered_pairs(unreadable_light)
 
     let missing_text = procheiro.Palette.from_omarchy("mode = \"light\"\nbackground = \"#f0f0f0\"\n", "")
     assert missing_text.origin is .Fallback
@@ -294,7 +337,8 @@ test "missing empty and unreadable themes fall back to the validated built-in pa
         let light_path = std.r#test.TempDir.path(light_dir)
         std.sys.write_text(std.path.join(light_path, "colors.toml"), light_colors())?
         let loaded_light = procheiro.Palette.load_from_dir(light_path)
-        assert loaded_light.origin is .Omarchy && loaded_light.polarity is .Light
+        assert loaded_light.origin is .Omarchy
+        assert loaded_light.polarity is .Light
         assert procheiro.Palette.contrast_ok(loaded_light)
     }
 }
@@ -314,5 +358,5 @@ test "missing accent and red tokens use shared built-in fallbacks for the polari
     assert p.origin is .Omarchy
     assert p.accent.packed() == 0x73aef8u32
     assert p.danger.packed() == 0xfb817au32
-    assert all_roles_pass(p)
+    assert_rendered_pairs(p)
 }

@@ -435,7 +435,7 @@ pub fn picker_trace_line(
         .Fallback => "fallback",
     }
     let contrast_ok = Palette.contrast_ok(palette)
-    let rendered_pairs = if Palette.rendered_pairs_ok(palette) { "ok" } else { "fail" }
+    let rendered_pairs = if contrast_ok { "ok" } else { "fail" }
     let font_set = PickerFonts.trace_label(fonts)
     "picker: layer_shell=${layer_shell} theme=${theme_source} contrast_ok=${contrast_ok} font_set=${font_set} rendered_pairs=${rendered_pairs} logical_w=${logical_w} logical_h=${logical_h} physical_w=${physical_w} physical_h=${physical_h}"
 }

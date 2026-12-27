@@ -1,23 +1,35 @@
-/// Borderless picker visual tokens: radii, marker geometry, and row geometry.
+/// Borderless picker visual tokens: radii, marker geometry, and reserved control geometry.
 namespace procheiro
 
 pub const RADIUS_WINDOW: f32 = 16.0
 pub const RADIUS_PLATE: f32 = 12.0
 pub const RADIUS_CONTROL: f32 = 8.0
 
-/// Solid capsule marker width shared by selection and focus cues.
+/// Solid capsule marker geometry shared by selection, focus, and state cues.
 pub const MARKER_WIDTH: f32 = 4.0
 pub const MARKER_HEIGHT: f32 = 24.0
 pub const MARKER_RADIUS: f32 = 2.0
-pub const MARKER_GAP: f32 = 8.0
+pub const MARKER_Y: f32 = 8.0
 
-/// Reserved leading geometry for every row so selection never shifts content.
-pub const ROW_BAR_X: f32 = 4.0
-pub const ROW_BAR_Y: f32 = 8.0
-pub const ROW_PAD_LEFT: f32 = 16.0
-pub const ROW_PAD_RIGHT: f32 = 8.0
+/// Reserved leading/trailing geometry for every row: selection, focus, and state
+/// cues never shift content.
+pub const ROW_PADDING_LEFT: f32 = 20.0
+pub const ROW_PADDING_RIGHT: f32 = 16.0
+pub const SELECTION_BAR_X: f32 = 4.0
+pub const FOCUS_BAR_X: f32 = 10.0
+pub const ROW_CUE_OFFSET_X: f32 = -6.0
 
-/// Nested rounded surfaces use inner radius = outer radius − padding.
-pub fn nested_radius(outer: f32, padding: f32) -> f32 {
-    std.f32.max(0.0, outer - padding)
-}
+/// Chip and trigger marker/cue placement inside their existing horizontal padding.
+pub const CHIP_PADDING_LEFT: f32 = 12.0
+pub const CHIP_PADDING_RIGHT: f32 = 8.0
+pub const TRIGGER_PADDING_LEFT: f32 = 12.0
+pub const TRIGGER_PADDING_RIGHT: f32 = 12.0
+pub const CONTROL_FOCUS_MARKER_X: f32 = 2.0
+pub const CONTROL_CUE_X: f32 = 7.0
+pub const CONTROL_ACTIVE_MARKER_INSET: f32 = 2.0
+
+/// Static non-color hover/pressed capsule cue reserved in every interactive control.
+pub const STATE_CUE_WIDTH: f32 = 4.0
+pub const STATE_CUE_HEIGHT: f32 = 16.0
+pub const STATE_CUE_RADIUS: f32 = 2.0
+pub const STATE_CUE_Y: f32 = 12.0

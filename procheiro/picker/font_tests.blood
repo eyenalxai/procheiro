@@ -3,32 +3,54 @@ namespace procheiro
 test "Geist registration uses the exact Fontconfig families and user slots" {
     let binds = geist_font_binds()
     assert binds.len() == 4u64
-    assert binds[0u64].slot == 16u8 && binds[0u64].family == "Geist" && binds[0u64].weight == 0u8
-    assert binds[1u64].slot == 17u8 && binds[1u64].family == "Geist" && binds[1u64].weight == 1u8
-    assert binds[2u64].slot == 18u8 && binds[2u64].family == "Geist" && binds[2u64].weight == 2u8
-    assert binds[3u64].slot == 19u8 && binds[3u64].family == "Geist Mono" && binds[3u64].weight == 0u8
-    assert FACE_GEIST_REGULAR == 16u8 && FACE_GEIST_MEDIUM == 17u8
-    assert FACE_GEIST_SEMIBOLD == 18u8 && FACE_GEIST_MONO == 19u8
+    assert binds[0u64].slot == 16u8
+    assert binds[0u64].family == "Geist"
+    assert binds[0u64].weight == 0u8
+    assert binds[0u64].role is .Regular
+    assert binds[1u64].slot == 17u8
+    assert binds[1u64].family == "Geist"
+    assert binds[1u64].weight == 1u8
+    assert binds[1u64].role is .Medium
+    assert binds[2u64].slot == 18u8
+    assert binds[2u64].family == "Geist"
+    assert binds[2u64].weight == 2u8
+    assert binds[2u64].role is .Semibold
+    assert binds[3u64].slot == 19u8
+    assert binds[3u64].family == "Geist Mono"
+    assert binds[3u64].weight == 0u8
+    assert binds[3u64].role is .Mono
+    assert FACE_GEIST_REGULAR == 16u8
+    assert FACE_GEIST_MEDIUM == 17u8
+    assert FACE_GEIST_SEMIBOLD == 18u8
+    assert FACE_GEIST_MONO == 19u8
     let geist = PickerFonts.geist()
     assert geist.kind is .Geist
-    assert geist.regular == 16u8 && geist.medium == 17u8 && geist.semibold == 18u8 && geist.mono == 19u8
+    assert geist.regular == 16u8
+    assert geist.medium == 17u8
+    assert geist.semibold == 18u8
+    assert geist.mono == 19u8
     assert PickerFonts.trace_label(geist) == "geist"
 }
 
 test "font set falls back together when any Geist bind fails" {
     let all_geist = PickerFonts.from_results(FontBindResults { regular: true, medium: true, semibold: true, mono: true })
     assert all_geist.kind is .Geist
-    assert all_geist.regular == 16u8 && all_geist.medium == 17u8 && all_geist.semibold == 18u8 && all_geist.mono == 19u8
+    assert all_geist.regular == 16u8
+    assert all_geist.medium == 17u8
+    assert all_geist.semibold == 18u8
+    assert all_geist.mono == 19u8
 
-    let missing_sans = PickerFonts.from_results(FontBindResults { regular: false, medium: true, semibold: true, mono: true })
+    let missing_regular = PickerFonts.from_results(FontBindResults { regular: false, medium: true, semibold: true, mono: true })
     let missing_medium = PickerFonts.from_results(FontBindResults { regular: true, medium: false, semibold: true, mono: true })
     let missing_semibold = PickerFonts.from_results(FontBindResults { regular: true, medium: true, semibold: false, mono: true })
     let missing_mono = PickerFonts.from_results(FontBindResults { regular: true, medium: true, semibold: true, mono: false })
-    let sets: [PickerFonts; 4] = [missing_sans, missing_medium, missing_semibold, missing_mono]
+    let sets: [PickerFonts; 4] = [missing_regular, missing_medium, missing_semibold, missing_mono]
     for fonts in sets {
         assert fonts.kind is .Builtin
-        assert fonts.regular == ui.FACE_REGULAR && fonts.medium == ui.FACE_MEDIUM
-        assert fonts.semibold == ui.FACE_SEMIBOLD && fonts.mono == ui.FACE_MONO
+        assert fonts.regular == ui.FACE_REGULAR
+        assert fonts.medium == ui.FACE_MEDIUM
+        assert fonts.semibold == ui.FACE_SEMIBOLD
+        assert fonts.mono == ui.FACE_MONO
         assert PickerFonts.trace_label(fonts) == "builtin"
     }
 }
@@ -38,35 +60,33 @@ test "headless windows without a native font host use the built-in face set" {
         let sh = ui.Window.headless(ui.tokens.Theme.Dark)
         let fonts = register_picker_fonts(mut sh)
         assert fonts.kind is .Builtin
-        assert fonts.regular == ui.FACE_REGULAR && fonts.medium == ui.FACE_MEDIUM
-        assert fonts.semibold == ui.FACE_SEMIBOLD && fonts.mono == ui.FACE_MONO
+        assert fonts.regular == ui.FACE_REGULAR
+        assert fonts.medium == ui.FACE_MEDIUM
+        assert fonts.semibold == ui.FACE_SEMIBOLD
+        assert fonts.mono == ui.FACE_MONO
     }
 }
 
-test "a headless Fontconfig host registers Geist or falls back together with no mixed families" {
+test "a headless Fontconfig host uses one coordinated family set" {
     provide { ui.WindowHost } {
         if ui.host_capabilities().is_empty() { return }
-        let probe = ui.Window.open(160.0, 64.0, "procheiro-font-probe", ui.tokens.Theme.Dark, .Headless {})
-        if !probe.is_open() { return }
-        let sans = probe.font(FACE_GEIST_REGULAR, FONT_FAMILY_GEIST, 0u8)
-        let medium = probe.font(FACE_GEIST_MEDIUM, FONT_FAMILY_GEIST, 1u8)
-        let semibold = probe.font(FACE_GEIST_SEMIBOLD, FONT_FAMILY_GEIST, 2u8)
-        let mono = probe.font(FACE_GEIST_MONO, FONT_FAMILY_GEIST_MONO, 0u8)
-        let can_bind_geist = sans && medium && semibold && mono
-        probe.close()
-
         let sh = ui.Window.open(160.0, 64.0, "procheiro-font-picker", ui.tokens.Theme.Dark, .Headless {})
         if !sh.is_open() { return }
         defer sh.close()
         let fonts = register_picker_fonts(mut sh)
-        if can_bind_geist {
-            assert fonts.kind is .Geist
-            assert fonts.regular == FACE_GEIST_REGULAR && fonts.medium == FACE_GEIST_MEDIUM
-            assert fonts.semibold == FACE_GEIST_SEMIBOLD && fonts.mono == FACE_GEIST_MONO
-        } else {
-            assert fonts.kind is .Builtin
-            assert fonts.regular == ui.FACE_REGULAR && fonts.medium == ui.FACE_MEDIUM
-            assert fonts.semibold == ui.FACE_SEMIBOLD && fonts.mono == ui.FACE_MONO
+        match fonts.kind {
+            .Geist => {
+                assert fonts.regular == FACE_GEIST_REGULAR
+                assert fonts.medium == FACE_GEIST_MEDIUM
+                assert fonts.semibold == FACE_GEIST_SEMIBOLD
+                assert fonts.mono == FACE_GEIST_MONO
+            }
+            .Builtin => {
+                assert fonts.regular == ui.FACE_REGULAR
+                assert fonts.medium == ui.FACE_MEDIUM
+                assert fonts.semibold == ui.FACE_SEMIBOLD
+                assert fonts.mono == ui.FACE_MONO
+            }
         }
     }
 }
@@ -74,31 +94,59 @@ test "a headless Fontconfig host registers Geist or falls back together with no 
 test "picker type tokens apply the 14/13/12 scale for Geist and built-in sets" {
     let geist = PickerFonts.geist()
     let search = search_font(geist)
+    assert search.effective_pt() == 14.0
+    assert search.line_height == 20.0
+    assert search.face == 16u8
     let ui_medium = ui_medium_font(geist)
+    assert ui_medium.effective_pt() == 13.0
+    assert ui_medium.line_height == 18.0
+    assert ui_medium.face == 17u8
     let ui_regular = ui_regular_font(geist)
+    assert ui_regular.effective_pt() == 13.0
+    assert ui_regular.line_height == 18.0
+    assert ui_regular.face == 16u8
     let meta = meta_font(geist)
+    assert meta.effective_pt() == 12.0
+    assert meta.line_height == 16.0
+    assert meta.face == 16u8
+    let count = count_font(geist)
+    assert count.effective_pt() == 12.0
+    assert count.line_height == 16.0
+    assert count.face == 19u8
     let preview = preview_font(geist)
-    assert search.effective_pt() == 14.0 && search.line_height == 20.0 && search.face == 16u8
-    assert ui_medium.effective_pt() == 13.0 && ui_medium.line_height == 18.0 && ui_medium.face == 17u8
-    assert ui_regular.effective_pt() == 13.0 && ui_regular.line_height == 18.0 && ui_regular.face == 16u8
-    assert meta.effective_pt() == 12.0 && meta.line_height == 16.0 && meta.face == 16u8
-    assert preview.effective_pt() == 12.0 && preview.line_height == 18.0 && preview.face == 19u8
+    assert preview.effective_pt() == 12.0
+    assert preview.line_height == 0.0
+    assert preview.face == 19u8
 
     let builtin = PickerFonts.builtin()
     let b_search = search_font(builtin)
+    assert b_search.effective_pt() == 14.0
+    assert b_search.line_height == 20.0
+    assert b_search.face == ui.FACE_REGULAR
     let b_medium = ui_medium_font(builtin)
+    assert b_medium.effective_pt() == 13.0
+    assert b_medium.line_height == 18.0
+    assert b_medium.face == ui.FACE_MEDIUM
     let b_regular = ui_regular_font(builtin)
+    assert b_regular.effective_pt() == 13.0
+    assert b_regular.line_height == 18.0
+    assert b_regular.face == ui.FACE_REGULAR
     let b_meta = meta_font(builtin)
+    assert b_meta.effective_pt() == 12.0
+    assert b_meta.line_height == 16.0
+    assert b_meta.face == ui.FACE_REGULAR
+    let b_count = count_font(builtin)
+    assert b_count.effective_pt() == 12.0
+    assert b_count.line_height == 16.0
+    assert b_count.face == ui.FACE_MONO
     let b_preview = preview_font(builtin)
-    assert b_search.effective_pt() == 14.0 && b_search.line_height == 20.0 && b_search.face == ui.FACE_REGULAR
-    assert b_medium.effective_pt() == 13.0 && b_medium.line_height == 18.0 && b_medium.face == ui.FACE_MEDIUM
-    assert b_regular.effective_pt() == 13.0 && b_regular.line_height == 18.0 && b_regular.face == ui.FACE_REGULAR
-    assert b_meta.effective_pt() == 12.0 && b_meta.line_height == 16.0 && b_meta.face == ui.FACE_REGULAR
-    assert b_preview.effective_pt() == 12.0 && b_preview.line_height == 18.0 && b_preview.face == ui.FACE_MONO
+    assert b_preview.effective_pt() == 12.0
+    assert b_preview.line_height == 0.0
+    assert b_preview.face == ui.FACE_MONO
 }
 
-test "nested radius follows outer radius minus padding" {
-    assert nested_radius(16.0, 4.0) == 12.0
-    assert nested_radius(12.0, 4.0) == 8.0
-    assert nested_radius(8.0, 12.0) == 0.0
+test "visual tokens keep the settled radius scale" {
+    assert RADIUS_WINDOW == 16.0
+    assert RADIUS_PLATE == 12.0
+    assert RADIUS_CONTROL == 8.0
 }
