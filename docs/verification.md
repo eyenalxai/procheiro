@@ -27,8 +27,8 @@ Observed on NixOS 26.11 (Blood 0.0.24, Clang 21.1.8, nixpkgs rev
 - `nix flake check` -> both `checks.x86_64-linux.core` and
   `checks.x86_64-linux.procheiro` built and passed in the sandbox: core 83
   passed, package 116 passed, `0 lint findings`.
-- `nix build` -> built `procheiro 0.3.0`; `nix run .# -- --version` printed
-  `procheiro 0.3.0`.
+- `nix build` -> built `procheiro 0.2.1`; `nix run .# -- --version` printed
+  `procheiro 0.2.1`.
 - `./procheiro/verify.sh` (default `check`) -> core `ok: check`, 83/83 tests,
   `0 lint findings`; package `ok: check`, 116/116 tests, `0 lint findings`;
   `verify ok: core and procheiro checks`.
@@ -200,7 +200,7 @@ Observed:
 
 - Start: temporary runtime directory `$tmp/runtime/procheiro` mode `700`, socket
   mode `600`, state directory mode `700`; transient systemd runtime directory
-  mode `700`; `procheiro status --json` reported daemon `0.3.0` protocol `1`;
+  mode `700`; `procheiro status --json` reported daemon `0.2.1` protocol `1`;
   `procheiro doctor` reported `PASS wayland: ext-data-control-v1 available`,
   `PASS build_info`, and `doctor: all checks passed`.
 - Restart: `systemctl --user restart` produced a new main PID; after
