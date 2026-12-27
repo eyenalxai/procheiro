@@ -1,0 +1,23 @@
+/// Borderless picker visual tokens: radii, marker geometry, and row geometry.
+namespace procheiro
+
+pub const RADIUS_WINDOW: f32 = 16.0
+pub const RADIUS_PLATE: f32 = 12.0
+pub const RADIUS_CONTROL: f32 = 8.0
+
+/// Solid capsule marker width shared by selection and focus cues.
+pub const MARKER_WIDTH: f32 = 4.0
+pub const MARKER_HEIGHT: f32 = 24.0
+pub const MARKER_RADIUS: f32 = 2.0
+pub const MARKER_GAP: f32 = 8.0
+
+/// Reserved leading geometry for every row so selection never shifts content.
+pub const ROW_BAR_X: f32 = 4.0
+pub const ROW_BAR_Y: f32 = 8.0
+pub const ROW_PAD_LEFT: f32 = 16.0
+pub const ROW_PAD_RIGHT: f32 = 8.0
+
+/// Nested rounded surfaces use inner radius = outer radius − padding.
+pub fn nested_radius(outer: f32, padding: f32) -> f32 {
+    std.f32.max(0.0, outer - padding)
+}

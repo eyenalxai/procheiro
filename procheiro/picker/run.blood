@@ -303,7 +303,7 @@ pub fn apply_picker_logical_size(
 
 /// Refreshes runtime-measured filter label metrics from the active host font face.
 pub fn refresh_picker_metrics(sh: ui.Window, mut s: PickerState) -> bool needs { ui.WindowHost } {
-    let metrics = measure_filter_metrics(sh)
+    let metrics = measure_filter_metrics(sh, s.fonts)
     s.set_filter_metrics(metrics)
 }
 
@@ -419,6 +419,27 @@ priv fn run_live(
     code
 }
 
+/// Formats the startup trace line, preserving PROCH-44 layer/theme/contrast/size fields
+/// and adding the chosen font set and rendered-pair validation state.
+pub fn picker_trace_line(
+    layer_shell: bool,
+    palette: Palette,
+    fonts: PickerFonts,
+    logical_w: u32,
+    logical_h: u32,
+    physical_w: u32,
+    physical_h: u32,
+) -> str {
+    let theme_source = match palette.origin {
+        .Omarchy => "omarchy",
+        .Fallback => "fallback",
+    }
+    let contrast_ok = Palette.contrast_ok(palette)
+    let rendered_pairs = if Palette.rendered_pairs_ok(palette) { "ok" } else { "fail" }
+    let font_set = PickerFonts.trace_label(fonts)
+    "picker: layer_shell=${layer_shell} theme=${theme_source} contrast_ok=${contrast_ok} font_set=${font_set} rendered_pairs=${rendered_pairs} logical_w=${logical_w} logical_h=${logical_h} physical_w=${physical_w} physical_h=${physical_h}"
+}
+
 pub fn run_picker() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.WaylandHost } {
     let palette = Palette.load_current()
     let raw_size = std.sys.Env.var("PROCHEIRO_PICKER_SIZE")
@@ -439,6 +460,7 @@ pub fn run_picker() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sy
         std.sys.Stdio.eprintln(LAYER_OPEN_FAILED)
         return 2u8
     }
+    let fonts = register_picker_fonts(mut sh)
     let frame_size: Option<ui.Size> = match sh.display_at_pointer() {
         .Some(dm) => {
             let frame = dm.frame_rect()
@@ -454,6 +476,7 @@ pub fn run_picker() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sy
     }
     let resolved_size = resolve_picker_size(raw_size, frame_size)
     let state = PickerState.new(palette)
+    state.fonts = fonts
     let w = ui.Scene.open<Msg>(512u64, open_size.width.to_f32(), open_size.height.to_f32())
     w.prefer(.Instant)
     let _ = state.resize(open_size.width.to_f32(), open_size.height.to_f32())
@@ -462,13 +485,8 @@ pub fn run_picker() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sy
         let _ = apply_picker_logical_size(mut sh, mut w, mut state, resolved_size)
     }
     let layer_ok = sh.uses_layer_shell()
-    let theme_source = match palette.origin {
-        .Omarchy => "omarchy",
-        .Fallback => "fallback",
-    }
-    let contrast_ok = Palette.contrast_ok(palette)
     let physical = sh.pixel_size()
-    trace("picker: layer_shell=${layer_ok} theme=${theme_source} contrast_ok=${contrast_ok} logical_w=${resolved_size.width} logical_h=${resolved_size.height} physical_w=${physical.w} physical_h=${physical.h}")
+    trace(picker_trace_line(layer_ok, palette, fonts, resolved_size.width, resolved_size.height, physical.w, physical.h))
     match connect_daemon() {
         .Ok(client) => {
             subscribe_events(mut client)

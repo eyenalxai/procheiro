@@ -204,10 +204,13 @@ pub enum Msg {
     Delete
     Confirm
     Esc
+    SearchFocus(bool)
 }
 
 pub struct PickerState {
     pub palette: Palette
+    pub fonts: PickerFonts
+    pub search_focused: bool
     pub query: str
     pub filter: FilterKind
     pub search_mode: procheiro_core.SearchPatternMode
@@ -252,6 +255,8 @@ pub fn PickerState.new(pal: Palette) -> PickerState {
     let list_height = list_height_for(layout, .Shown)
     PickerState {
         palette: pal.clone()
+        fonts: PickerFonts.builtin()
+        search_focused: true
         query: ""
         filter: .All
         search_mode: procheiro_core.SearchPatternMode.Fuzzy
@@ -881,6 +886,7 @@ pub fn on_picker(mut s: PickerState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> 
         .Delete => on_delete(mut s),
         .Confirm => on_confirm(mut s),
         .Esc => if on_escape(mut s) { cmds.focus(search_id()) },
+        .SearchFocus(focused) => s.search_focused = focused,
     }
     cmds
 }

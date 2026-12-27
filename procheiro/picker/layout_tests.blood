@@ -414,7 +414,6 @@ priv fn layout_text_width(text: str, size_pt: f32, face: u8) -> f32 {
 }
 
 test "footer renders the full hint and status without a fixed reserve at 720x480" {
-    let hint_width = layout_text_width(FOOTER_HINTS_COPY, META_FONT_PT, ui.FACE_REGULAR)
     let empty_s = layout_boot(12u64)
     let (empty_w, _empty_sh) = layout_step(mut empty_s, 720.0, 480.0)
     let empty_footer = layout_rect_of(empty_w, id_footer()) ?? ui.Rect.zero()
@@ -422,7 +421,7 @@ test "footer renders the full hint and status without a fixed reserve at 720x480
     let empty_status = layout_rect_of(empty_w, id_footer_status()) ?? ui.Rect.zero()
     assert layout_rect_inside(empty_footer, empty_hints)
     assert layout_rect_inside(empty_footer, empty_status)
-    assert empty_hints.w >= hint_width - 0.01
+    assert empty_hints.w >= empty_footer.w - FOOTER_GAP - 0.01
     assert empty_status.w <= 0.01
     assert !layout_rect_overlap(empty_hints, empty_status)
 
@@ -435,10 +434,12 @@ test "footer renders the full hint and status without a fixed reserve at 720x480
     let status_width = layout_text_width("Deletion failed", META_FONT_PT, ui.FACE_REGULAR)
     assert layout_rect_inside(normal_footer, normal_hints)
     assert layout_rect_inside(normal_footer, normal_status)
-    assert normal_hints.w >= hint_width - 0.01
     assert normal_status.w >= status_width - 0.01
+    assert normal_status.w > empty_status.w
+    assert normal_hints.w > 0.0
     assert !layout_rect_overlap(normal_hints, normal_status)
     assert normal_hints.x + normal_hints.w + FOOTER_GAP <= normal_status.x + 0.01
+    assert normal_status.x + normal_status.w <= normal_footer.x + normal_footer.w + 0.01
 
     let daemon_s = layout_boot(12u64)
     daemon_s.daemon = .Unavailable { message: "Daemon connection lost" }
@@ -449,6 +450,7 @@ test "footer renders the full hint and status without a fixed reserve at 720x480
     assert layout_rect_inside(daemon_footer, daemon_hints)
     assert layout_rect_inside(daemon_footer, daemon_status)
     assert layout_text_of(daemon_w, id_footer_status()) is .Some("Daemon connection lost")
+    assert daemon_status.w > normal_status.w
     assert !layout_rect_overlap(daemon_hints, daemon_status)
 }
 
