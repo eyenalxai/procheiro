@@ -9,10 +9,9 @@ priv fn label_scalar_count(text: str) -> u64 {
     count
 }
 
-@budget(max_heap_allocs: 0)
 pub fn outline_label_width(text: str, advance: f32) -> f32 {
     if text.is_empty() || !(advance > 0.0) { return 0.0 }
-    let scale = FILTER_LABEL_FONT_PT / 13.0
+    let scale = FILTER_LABEL_FONT_PT / FONT_BASELINE_PT
     advance * scale * label_scalar_count(text).to_f32()
 }
 

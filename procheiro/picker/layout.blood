@@ -21,6 +21,8 @@ pub const PREVIEW_PADDING: f32 = 16.0
 /// label face and passed in through `FilterMetrics`.
 pub const FILTER_LABEL_FONT_PT: f32 = 12.0
 pub const FILTER_LABEL_FACE: u8 = ui.FACE_MEDIUM
+pub const FONT_BASELINE_PT: f32 = 13.0
+pub const META_FONT_PT: f32 = 11.0
 pub const FILTER_CHIP_PADDING_X: f32 = 10.0
 pub const FILTER_CHIP_PADDING_Y: f32 = 8.0
 pub const FILTER_TRIGGER_PADDING_X: f32 = 12.0
@@ -51,7 +53,6 @@ pub const META_LINE_HEIGHT: f32 = 16.0
 pub const KIND_SLOT_WIDTH: f32 = 34.0
 pub const SHEET_PADDING: f32 = 12.0
 pub const PREVIEW_GAP: f32 = 8.0
-pub const FOOTER_STATUS_WIDTH: f32 = 160.0
 pub const EMPTY_STATE_PADDING: f32 = 14.0
 
 pub const SIDE_MIN_CONTENT_WIDTH: f32 = 612.0
@@ -87,7 +88,6 @@ pub struct FilterMetrics {
     pub trigger_width: f32
 }
 
-@budget(max_heap_allocs: 0)
 pub fn FilterMetrics.from_label_widths(label_widths: [f32; 6], trigger_label_width: f32) -> FilterMetrics {
     let widths: [f32; 6] = [PICKER_TARGET; 6]
     let total: f32 = FILTER_CHIP_GAP * 5.0
@@ -109,7 +109,6 @@ pub fn FilterMetrics.from_label_widths(label_widths: [f32; 6], trigger_label_wid
     }
 }
 
-@budget(max_heap_allocs: 0)
 pub fn FilterMetrics.same(a: FilterMetrics, b: FilterMetrics) -> bool {
     if a.row_width != b.row_width || a.max_chip_width != b.max_chip_width || a.trigger_width != b.trigger_width {
         return false

@@ -36,9 +36,7 @@ priv fn mode_text(s: PickerState) -> str {
     }
 }
 
-priv fn preview_sheet_active(s: PickerState, layout: PickerLayout) -> bool {
-    s.preview_sheet_open && layout.preview_mode is .Collapsed
-}
+pub const FOOTER_HINTS_COPY: str = "↑↓ Move · Enter Copy · ^R Regex · ^I Case · ^/ Preview · ^P Pin · Del Delete · Esc Clear/Close"
 
 @derive(Copy)
 priv struct PickerStyles {
@@ -62,9 +60,9 @@ priv fn draw_chip(mut v: ui.View<Msg>, filter: FilterKind, active: bool, st: Pic
 }
 
 priv fn draw_list(s: PickerState, mut v: ui.View<Msg>, pal: Palette) {
-    let accent_st = v.style(ui.Style { color: .Some(pal.accent.ui()), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) })
+    let accent_st = v.style(ui.Style { color: .Some(pal.accent.ui()), font: ui.Font.sized(META_FONT_PT, ui.FACE_SEMIBOLD) })
     let title_st = v.style(ui.Style { color: .Some(pal.text.ui()), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
-    let detail_st = v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+    let detail_st = v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(META_FONT_PT, ui.FACE_REGULAR) })
     let empty_st = v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.all(EMPTY_STATE_PADDING) })
     if s.visible.is_empty() {
         v.col("emptylist", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
@@ -110,7 +108,7 @@ priv fn draw_list_row(
         v.style(ui.Style { color: .Some(pal.selected_text.ui()), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
     } else { title_st }
     let row_detail = if selected {
-        v.style(ui.Style { color: .Some(pal.selected_text.ui()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+        v.style(ui.Style { color: .Some(pal.selected_text.ui()), font: ui.Font.sized(META_FONT_PT, ui.FACE_REGULAR) })
     } else { detail_st }
     v.row_ix(row, ui.Box { w: .Fill, h: .Fixed(PICKER_ROW_HEIGHT), align: .Center, gap: ROW_CONTENT_GAP, style: entry_row_st }) { v =>
         v.text_box("kind", kind_label(entry.kind), .Fixed(KIND_SLOT_WIDTH), .Hug, kind_st)
@@ -124,7 +122,7 @@ priv fn draw_list_row(
 }
 
 priv fn draw_preview_image(s: PickerState, mut v: ui.View<Msg>, entry: procheiro_core.Entry) {
-    let detail_st = v.style(ui.Style { color: .Some(s.palette.muted.ui()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+    let detail_st = v.style(ui.Style { color: .Some(s.palette.muted.ui()), font: ui.Font.sized(META_FONT_PT, ui.FACE_REGULAR) })
     let title_st = v.style(ui.Style { color: .Some(s.palette.text.ui()), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
     let err_st = v.style(ui.Style { color: .Some(s.palette.danger.ui()), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     match s.preview.stage() {
@@ -146,9 +144,9 @@ priv fn draw_preview_image(s: PickerState, mut v: ui.View<Msg>, entry: procheiro
 
 priv fn draw_preview(s: PickerState, mut v: ui.View<Msg>, pal: Palette) {
     let accent_st = v.style(ui.Style { color: .Some(pal.accent.ui()), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
-    let label_st = v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) })
+    let label_st = v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(META_FONT_PT, ui.FACE_SEMIBOLD) })
     let title_st = v.style(ui.Style { color: .Some(pal.text.ui()), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
-    let detail_st = v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+    let detail_st = v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(META_FONT_PT, ui.FACE_REGULAR) })
     let mono_st = v.style(ui.Style { color: .Some(pal.text.ui()), font: ui.Font.sized(12.0, ui.FACE_MONO) })
     let err_st = v.style(ui.Style { color: .Some(pal.danger.ui()), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     match s.selected_slot() {
@@ -200,7 +198,8 @@ priv fn draw_preview(s: PickerState, mut v: ui.View<Msg>, pal: Palette) {
     }
 }
 
-priv fn draw_search_bar(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayout, st: PickerStyles, include_mode: bool) {
+priv fn draw_search_bar(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayout, st: PickerStyles) {
+    let include_mode = !(layout.filter_layout is .Row) || s.preview_sheet_active()
     v.row("searchbar", ui.Box { w: .Fill, h: .Fixed(SEARCH_ROW_HEIGHT), align: .Center, gap: SEARCH_ROW_GAP }) { v =>
         v.text("glyph", "⌕", st.glyph)
         v.field("search", "Search clipboard", s.query, ui.FieldSpec { w: .Fill, h: .Fixed(PICKER_TARGET), style: st.search }) { move next => .Query(move next) }
@@ -294,8 +293,8 @@ priv fn draw_body(s: PickerState, mut v: ui.View<Msg>, pal: Palette, layout: Pic
 
 priv fn draw_footer(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayout, st: PickerStyles) {
     v.row("footer", ui.Box { w: .Fill, h: .Fixed(FOOTER_HEIGHT), align: .Center, gap: FOOTER_GAP }) { v =>
-        v.text_box("hints", "↑↓ Move · Enter Copy · ^R Regex · ^I Case · ^/ Preview · ^P Pin · Del Delete · Esc Clear/Close", .Fill, .Fixed(FOOTER_HEIGHT), st.hint)
-        v.text_box("status", footer_status(s), .Fixed(FOOTER_STATUS_WIDTH), .Fixed(FOOTER_HEIGHT), st.status)
+        v.text_box("hints", FOOTER_HINTS_COPY, .Fill, .Fixed(FOOTER_HEIGHT), st.hint)
+        v.text_box("status", footer_status(s), .Hug, .Fixed(FOOTER_HEIGHT), st.status)
     }
 }
 
@@ -366,12 +365,12 @@ priv fn build_styles(mut v: ui.View<Msg>, pal: Palette) -> PickerStyles {
             clip_children: true
         })
         glyph: v.style(ui.Style { color: .Some(pal.accent.ui()), font: ui.Font.sized(15.0, ui.FACE_MEDIUM) })
-        detail: v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
-        hint: v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
-        danger: v.style(ui.Style { color: .Some(pal.danger.ui()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+        detail: v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(META_FONT_PT, ui.FACE_REGULAR) })
+        hint: v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(META_FONT_PT, ui.FACE_REGULAR) })
+        danger: v.style(ui.Style { color: .Some(pal.danger.ui()), font: ui.Font.sized(META_FONT_PT, ui.FACE_REGULAR) })
         status: v.style(ui.Style {
             color: .Some(pal.muted.ui())
-            font: ui.Font.aligned(11.0, ui.FACE_REGULAR, ui.TextAlign.Right)
+            font: ui.Font.aligned(META_FONT_PT, ui.FACE_REGULAR, ui.TextAlign.Right)
         })
     }
 }
@@ -397,9 +396,8 @@ priv fn draw_root_contents(
     v.key(.Char { ch: 105u32 }, ui.Mods { cmd: true }, Msg.CycleCase)
     v.key(.Char { ch: 47u32 }, ui.Mods { cmd: true }, Msg.TogglePreview)
     v.key(.Char { ch: 112u32 }, ui.Mods { cmd: true }, Msg.Pin)
-    let sheet_open = preview_sheet_active(s, layout)
-    let include_search_mode = !(layout.filter_layout is .Row) || sheet_open
-    draw_search_bar(s, mut v, layout, st, include_search_mode)
+    let sheet_open = s.preview_sheet_active()
+    draw_search_bar(s, mut v, layout, st)
     if sheet_open {
         v.col("preview_sheet", ui.Box { w: .Fill, h: .Fixed(layout.sheet_height), style: st.preview, gap: PREVIEW_GAP }) { v =>
             draw_preview(s, mut v, pal)

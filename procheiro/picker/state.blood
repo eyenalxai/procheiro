@@ -496,10 +496,15 @@ pub fn PickerState.apply_search(mut s: PickerState, move results: procheiro_core
     s.refresh_after_update(prev_id, policy)
 }
 
+/// Whether the transient Collapsed preview sheet is currently mounted.
+pub fn PickerState.preview_sheet_active(s: PickerState) -> bool {
+    s.preview_sheet_open && s.layout.preview_mode is .Collapsed
+}
+
 /// Whether preview content is currently active for fetch/decode work: an explicit Collapsed
 /// sheet is open, or the user's preview intent is on in a Side/Stacked pane.
 pub fn PickerState.preview_active(s: PickerState) -> bool {
-    if s.preview_sheet_open && s.layout.preview_mode is .Collapsed { return true }
+    if s.preview_sheet_active() { return true }
     if s.preview_visibility is .Hidden { return false }
     !(s.layout.preview_mode is .Collapsed)
 }
