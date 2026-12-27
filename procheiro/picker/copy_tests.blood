@@ -1,0 +1,399 @@
+namespace procheiro
+
+priv fn entry_with_metadata(
+    id: u64,
+    kind: procheiro_core.EntryKind,
+    preview: str,
+    pinned: bool,
+    app_id: Option<str>,
+    image: Option<procheiro_core.ImageInfo>,
+    byte_size: u64,
+) -> procheiro_core.Entry {
+    procheiro_core.Entry {
+        id
+        kind
+        mime: "image/png"
+        preview: preview.clone()
+        fingerprint: "fp-${id}"
+        byte_size
+        created_at: 10u64
+        last_seen_at: 20u64
+        last_used_at: 0u64
+        seen_count: 1u64
+        use_count: 7u64
+        pinned
+        app_id: app_id.clone()
+        image: image.clone()
+    }
+}
+
+priv fn state_from_entries(entries: Vec<procheiro_core.Entry>) -> PickerState {
+    let s = PickerState.new(Palette.fallback())
+    let results = procheiro_core.SearchResults { entries: entries.clone(), regex_error: .None }
+    s.apply_search(move results, .First)
+    s.pending_search = .None
+    s
+}
+
+priv fn node_text(w: ui.Scene<Msg>, ix: u64) -> Option<str> {
+    let len = w.slab.v.decl.text_len[ix].to_u64()
+    if len == 0u64 { return .None }
+    let at = w.slab.v.decl.text_at[ix].to_u64()
+    let bytes: [u8] = w.slab.v.decl.bytes.view_of()
+    let slice: [u8] = bytes[at..at + len]
+    let text: str = try {
+        std.text.from_utf8_slice(slice)?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    .Some(text)
+}
+
+priv fn path_is_index(part: str) -> bool {
+    if part.is_empty() { return false }
+    for c: u32 in part.chars() {
+        if c < '0' || c > '9' { return false }
+    }
+    true
+}
+
+priv fn parse_index_number(part: str) -> u64 {
+    let value: u64 = 0u64
+    for c: u32 in part.chars() {
+        value = value * 10u64 + (c - '0').to_u64()
+    }
+    value
+}
+
+priv fn path_id(path: str) -> ui.Id {
+    let parts = path.split("/")
+    let id = ui.Id.none()
+    let first = true
+    for part in parts {
+        if first {
+            id = ui.key(part)
+            first = false
+        } else if path_is_index(part) {
+            id = id.index(parse_index_number(part))
+        } else {
+            id = id.child(part)
+        }
+    }
+    id
+}
+
+priv fn contains_id(ids: Vec<ui.Id>, id: ui.Id) -> bool {
+    for item in ids {
+        if item == id { return true }
+    }
+    false
+}
+
+priv fn is_user_content_node(w: ui.Scene<Msg>, s: PickerState, id: ui.Id, text: str) -> bool {
+    if id == search_id() && text != SEARCH_PLACEHOLDER { return true }
+    let at = s.list.shown()
+    for row in at.first..at.end {
+        let title = ui.Id.index(ui.key("root").child("body").child("listpane").child("rows"), row).child("title")
+        if id == title { return true }
+    }
+    let preview_text = ui.key("root").child("body").child("preview").child("preview_scroll").child("preview_text")
+    if id == preview_text { return true }
+    let sheet_text = ui.key("root").child("preview_sheet").child("preview_scroll").child("preview_text")
+    if id == sheet_text { return true }
+    let _ = w
+    false
+}
+
+priv fn is_removed_string(text: str) -> bool {
+    if text.contains("Search clipboard") { return true }
+    if text.contains("⌕") { return true }
+    if text == "TXT" || text == "URL" || text == "IMG" || text == "FILE" { return true }
+    if text == "unknown" || text.contains("unknown · ") || text.contains(" · unknown") { return true }
+    if text.contains("offline preview") { return true }
+    if text.contains("PINNED") { return true }
+    if text.contains(" · pinned") { return true }
+    if text.contains("Offline card: no metadata or favicon fetched.") { return true }
+    if text.contains("No thumbnail available") { return true }
+    if text.contains("Decoding image preview") { return true }
+    if text.contains("Loading preview") { return true }
+    if text.contains("Fuzzy") || text.contains("Smart") { return true }
+    if text.contains("No clipboard history") || text.contains("No matching clipboard entries") { return true }
+    if text.contains("No selection") { return true }
+    if text.contains("Unexpected search response") || text.contains("Empty search response") { return true }
+    if text.contains("Regex error:") || text.contains("Regex:") { return true }
+    if text.contains("↑↓ Move") || text.contains("Enter Copy") { return true }
+    false
+}
+
+test "byte sizes format human-readably and preview metadata joins only present facts" {
+    assert format_byte_size(0u64) == "0 B"
+    assert format_byte_size(18u64) == "18 B"
+    assert format_byte_size(1023u64) == "1023 B"
+    assert format_byte_size(1024u64) == "1 KB"
+    assert format_byte_size(1536u64) == "1.5 KB"
+    assert format_byte_size(1048576u64) == "1 MB"
+    assert format_byte_size(1572864u64) == "1.5 MB"
+
+    let no_app = entry_with_metadata(1u64, .Text, "git status --short", true, .None, .None, 18u64)
+    assert preview_meta(no_app) == "18 B"
+
+    let text = entry_with_metadata(2u64, .Text, "note", false, .Some("foot"), .None, 18u64)
+    assert preview_meta(text) == "foot · 18 B"
+
+    let image = procheiro_core.ImageInfo {
+        format: "png"
+        mime: "image/png"
+        width: 160u64
+        height: 100u64
+        has_alpha: false
+        animated: false
+        thumbnail_width: 160u64
+        thumbnail_height: 100u64
+    }
+    let with_image = entry_with_metadata(3u64, .Image, "shot.png", true, .Some("grim"), .Some(image), 25u64)
+    let meta = preview_meta(with_image)
+    assert meta == "grim · 160×100 · 25 B"
+    assert !meta.contains("unknown")
+    assert !meta.contains("image/png")
+    assert !meta.contains("pinned")
+    assert !meta.contains("7")
+
+    let blank_app = entry_with_metadata(4u64, .Text, "note", false, .Some("  "), .None, 9u64)
+    assert preview_meta(blank_app) == "9 B"
+}
+
+priv fn ten_per_scalar_width(s: str) -> f32 {
+    let n: u64 = 0u64
+    for _ in s.chars() { n = n + 1u64 }
+    n.to_f32() * 10.0
+}
+
+test "measured truncation uses an ellipsis and preserves the distinguishing end for middle cuts" {
+    let end = fit_text_end("abcdefghij", 40.0, |s| ten_per_scalar_width(s))
+    assert end == "abc…"
+    assert !end.contains("...")
+    let full = fit_text_end("abc", 80.0, |s| ten_per_scalar_width(s))
+    assert full == "abc"
+    assert fit_text_end("abc", 0.0, |s| ten_per_scalar_width(s)) == ""
+    let tight = fit_text_end("abcdef", 15.0, |s| ten_per_scalar_width(s))
+    assert tight == "…"
+
+    let middle = fit_text_middle("https://example.com/docs/final-segment", 160.0, |s| ten_per_scalar_width(s))
+    assert middle.contains("…")
+    assert !middle.contains("...")
+    assert middle.starts_with("https://")
+    assert middle.ends_with("segment")
+    assert ten_per_scalar_width(middle) <= 160.0
+    assert fit_text_middle("short", 160.0, |s| ten_per_scalar_width(s)) == "short"
+
+    let unicode = fit_text_end("ééééé", 30.0, |s| ten_per_scalar_width(s))
+    assert unicode.ends_with("…")
+    let _ = unicode
+}
+
+test "mode, count, list, preview, and status predicates expose settled copy" {
+    let s = PickerState.new(Palette.fallback())
+    assert s.mode_text() == ""
+    s.search_mode = .Regex
+    assert s.mode_text() == "Regex"
+    s.case_mode = .Sensitive
+    assert s.mode_text() == "Regex · Sensitive"
+    s.case_mode = .Insensitive
+    assert s.mode_text() == "Regex · Insensitive"
+    s.search_mode = .Fuzzy
+    assert s.mode_text() == "Insensitive"
+    s.case_mode = .Smart
+    assert s.mode_text() == ""
+    s.regex_error = .Some("unclosed character class")
+    assert s.mode_text() == "! unclosed character class"
+    s.regex_error = .Some("")
+    assert s.mode_text() == "!"
+    let long_error = "a very long regex diagnostic that keeps every character instead of stopping at forty eight"
+    s.regex_error = .Some(long_error.clone())
+    assert s.mode_text() == "! ${long_error}"
+
+    let c = PickerState.new(Palette.fallback())
+    assert c.count_text() == ""
+    c.query = "git"
+    assert c.count_text() == ""
+    c.visible = Vec.with_capacity(2u64)
+    c.visible.push(0u64)
+    assert c.count_text() == "1"
+    c.query = ""
+    c.filter = .Pinned
+    c.visible.push(1u64)
+    assert c.count_text() == "2"
+    c.query = ""
+    c.filter = .All
+    c.search_mode = .Regex
+    assert c.count_text() == ""
+    c.query = "git"
+    c.daemon = .Unavailable { message: "lost" }
+    assert c.count_text() == ""
+
+    let empty = PickerState.new(Palette.fallback())
+    assert empty.list_state() is .NothingCopied
+    let content_title = ListState.title(.Content)
+    let content_detail = ListState.detail(.Content)
+    assert content_title is .None
+    assert content_detail is .None
+    let nothing_title = ListState.title(empty.list_state())
+    let nothing_detail = ListState.detail(empty.list_state())
+    assert nothing_title is .Some("Nothing copied yet")
+    assert nothing_detail is .Some("Copy something to start")
+    assert !ListState.has_clear_search(empty.list_state())
+    empty.query = "zzz"
+    assert empty.list_state() is .NoMatches
+    let matches_title = ListState.title(empty.list_state())
+    let matches_detail = ListState.detail(empty.list_state())
+    assert matches_title is .Some("No matches")
+    assert matches_detail is .Some("Clear search")
+    assert ListState.has_clear_search(empty.list_state())
+    empty.daemon = .Unavailable { message: "lost" }
+    assert empty.list_state() is .DaemonUnavailable
+    let daemon_title = ListState.title(empty.list_state())
+    let daemon_detail = ListState.detail(empty.list_state())
+    assert daemon_title is .Some("Daemon unavailable")
+    assert daemon_detail is .Some("Run procheiro doctor")
+
+    let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
+    entries.push(entry_with_metadata(1u64, .Text, "git", false, .Some("foot"), .None, 3u64))
+    let state = state_from_entries(entries)
+    assert state.list_state() is .Content
+    assert !state.preview_blank()
+    assert state.preview_presentation() is .Text
+    state.preview_request_failed(PREVIEW_UNAVAILABLE)
+    assert state.preview_presentation() is .PreviewUnavailable
+    let text_message = PreviewPresentation.message(.Text)
+    assert text_message is .None
+    let preview_message = PreviewPresentation.message(state.preview_presentation())
+    assert preview_message is .Some("Preview unavailable")
+
+    assert state.status_text() == ""
+    state.apply_copy_result(false)
+    assert state.status_text() == "Copy failed"
+
+    assert shortcut_bindings().len() == SHORTCUT_BINDING_COUNT
+    let needed: [str; 12] = ["PageUp", "PageDown", "Home", "End", "Enter", "Escape", "Delete", "Ctrl+R", "Ctrl+I", "Ctrl+/", "Ctrl+P", "F1"]
+    let bindings = shortcut_bindings()
+    for key in needed {
+        let found = false
+        for b in bindings {
+            if b.keys == key { found = true }
+        }
+        assert found
+    }
+    let has_clear_search = false
+    let has_click = false
+    for b in bindings {
+        if b.keys == "Clear search" { has_clear_search = true }
+        if b.keys == "Click" { has_click = true }
+    }
+    assert !has_clear_search
+    assert !has_click
+    let arrows = bindings[0u64]
+    assert arrows.keys.contains("↑")
+    assert arrows.keys.contains("↓")
+}
+
+test "settled statuses stay within two words and status text never leaks diagnostics" {
+    let allowed: [str; 8] = [
+        STATUS_COPIED,
+        STATUS_COPY_FAILED,
+        STATUS_PINNED,
+        STATUS_UNPINNED,
+        STATUS_DELETED,
+        STATUS_PIN_FAILED,
+        STATUS_DELETE_FAILED,
+        STATUS_SEARCH_FAILED,
+    ]
+    for text in allowed {
+        let words = text.split(" ")
+        assert words.len() <= 2u64
+    }
+    let s = PickerState.new(Palette.fallback())
+    s.mark_daemon_unavailable("Daemon connection lost")
+    assert s.status_text() == ""
+    s.status = .Some(STATUS_DELETED)
+    assert s.status_text() == "Deleted"
+}
+
+test "every gallery state has an exact copy inventory and removed copy stays gone" {
+    let fonts = PickerFonts.geist()
+    let rows = inventory_rows()
+    assert rows.len() > 0u64
+    let fake_image = ui.ImageId { raw: 1u32 }
+
+    let states: Vec<str> = Vec.with_capacity(17u64)
+    for name in GALLERY_CAPTURE_NAMES { states.push(name.clone()) }
+    states.push(GALLERY_SHORTCUTS_STATE.clone())
+
+    for state_name in states {
+        let state_rows = Vec.with_capacity<CopyInventoryRow>(40u64)
+        for row in rows {
+            if row.state == state_name {
+                state_rows.push(CopyInventoryRow {
+                    state: row.state.clone()
+                    node_key: row.node_key.clone()
+                    string: row.string.clone()
+                    job: row.job.clone()
+                    non_text_reason: row.non_text_reason.clone()
+                })
+            }
+        }
+        assert state_rows.len() > 0u64
+
+        let s = if state_name == GALLERY_SHORTCUTS_STATE {
+            gallery_shortcuts_state(fonts)
+        } else {
+            gallery_capture_state(state_name, fonts, fake_image)
+        }
+        let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+        let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
+
+        let expected_ids = Vec.with_capacity<ui.Id>(state_rows.len())
+        for row in state_rows {
+            let id = path_id(row.node_key)
+            let .Some(ix) = w.slab.v.decl.find(id) else {
+                std.r#test.fail_msg("copy: ${state_name}: missing inventory node ${row.node_key}")
+                return
+            }
+            let text = match node_text(w, ix.to_u64()) {
+                .Some(value) => value,
+                .None => "",
+            }
+            if text != row.string {
+                std.r#test.fail_msg("copy: ${state_name}: ${row.node_key} expected '${row.string}' got '${text}'")
+                return
+            }
+            expected_ids.push(id)
+        }
+
+        let count = w.slab.v.decl.len()
+        for ix in 0..count {
+            let .Some(text) = node_text(w, ix) else { continue }
+            let id = w.slab.v.decl.id[ix]
+            if contains_id(expected_ids, id) { continue }
+            if is_user_content_node(w, s, id, text) { continue }
+            std.r#test.fail_msg("copy: ${state_name}: visible string not in inventory: '${text}'")
+            return
+        }
+
+        let count_id = ui.key("root").child("searchbar").child("count")
+        for ix in 0..count {
+            let .Some(text) = node_text(w, ix) else { continue }
+            let id = w.slab.v.decl.id[ix]
+            if id == count_id && text.contains("/") {
+                std.r#test.fail_msg("copy: ${state_name}: count fraction still visible: '${text}'")
+                return
+            }
+            if is_user_content_node(w, s, id, text) { continue }
+            if is_removed_string(text) {
+                std.r#test.fail_msg("copy: ${state_name}: removed string still visible: '${text}'")
+                return
+            }
+        }
+    }
+}

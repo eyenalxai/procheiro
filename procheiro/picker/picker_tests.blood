@@ -49,6 +49,88 @@ priv fn boot(move entries: Vec<procheiro_core.Entry>) -> procheiro.PickerState {
     s
 }
 
+
+priv fn picker_text_of(w: ui.Scene<Msg>, id: ui.Id) -> Option<str> {
+    let .Some(node) = w.slab.v.decl.find(id) else { return .None }
+    let ix = node.to_u64()
+    let len = w.slab.v.decl.text_len[ix].to_u64()
+    if len == 0u64 { return .None }
+    let at = w.slab.v.decl.text_at[ix].to_u64()
+    let bytes: [u8] = w.slab.v.decl.bytes.view_of()
+    let slice: [u8] = bytes[at..at + len]
+    let text: str = try {
+        std.text.from_utf8_slice(slice)?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    .Some(text)
+}
+
+priv fn picker_text_width(text: str, size_pt: f32, face: u8) -> f32 {
+    let bytes = std.bytes.of_str(text)
+    let len = bytes.len().to_u32()
+    let font = ui.Font.sized(size_pt, face)
+    let ink = ui.engine.TextSystem.line(ui.OutlineText {}, font, bytes, 0u32, len)
+    ink.w
+}
+
+priv fn picker_count_text_occurrences(w: ui.Scene<Msg>, needle: str) -> u64 {
+    let count = 0u64
+    for ix in 0..w.slab.v.decl.len() {
+        let .Some(text) = picker_text_of(w, w.slab.v.decl.id[ix]) else { continue }
+        if text.contains(needle) { count += 1u64 }
+    }
+    count
+}
+
+priv fn picker_meta_entry(
+    id: u64,
+    kind: procheiro_core.EntryKind,
+    preview: str,
+    pinned: bool,
+    app_id: Option<str>,
+    image: Option<procheiro_core.ImageInfo>,
+    byte_size: u64,
+) -> procheiro_core.Entry {
+    procheiro_core.Entry {
+        id
+        kind
+        mime: "image/png"
+        preview: preview.clone()
+        fingerprint: "fp-${id}"
+        byte_size
+        created_at: 10u64
+        last_seen_at: 20u64
+        last_used_at: 0u64
+        seen_count: 1u64
+        use_count: 7u64
+        pinned
+        app_id: app_id.clone()
+        image: image.clone()
+    }
+}
+
+priv fn picker_image_info() -> procheiro_core.ImageInfo {
+    procheiro_core.ImageInfo {
+        format: "png"
+        mime: "image/png"
+        width: 160u64
+        height: 100u64
+        has_alpha: false
+        animated: false
+        thumbnail_width: 160u64
+        thumbnail_height: 100u64
+    }
+}
+
+priv fn picker_preview_pmeta_id() -> ui.Id {
+    ui.key("root").child("body").child("preview").child("pmeta")
+}
+
+priv fn picker_preview_id() -> ui.Id {
+    ui.key("root").child("body").child("preview")
+}
+
 test "the search field id is the full root path" {
     assert procheiro.search_id() == ui.key("root").child("searchbar").child("search")
 }
@@ -239,7 +321,7 @@ test "enter queues a copy for the selected entry and closes only after a copied 
     assert state.last_action is .Some("copied")
 }
 
-test "enter without a selection records a status instead of copying" {
+test "enter without a selection queues nothing and shows no status copy" {
     let state = procheiro.PickerState.new(procheiro.Palette.fallback())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<procheiro.Msg>(128u64, procheiro.WINDOW_WIDTH, procheiro.WINDOW_HEIGHT)
@@ -249,7 +331,8 @@ test "enter without a selection records a status instead of copying" {
     assert state.pending_actions.is_empty()
     assert state.run_state is .Running
     assert state.last_action is .Some("copy_empty")
-    assert state.status is .Some("No selection")
+    assert state.status is .None
+    assert state.status_text() == ""
 }
 
 test "virtualization realizes only visible rows and End scrolls to the tail" {
@@ -441,16 +524,13 @@ priv fn picker_row_id(ix: u64) -> ui.Id {
 }
 
 priv fn picker_row_title_id(ix: u64) -> ui.Id {
-    picker_row_id(ix).child("txt").child("title")
+    picker_row_id(ix).child("title")
 }
 
-priv fn picker_row_detail_id(ix: u64) -> ui.Id {
-    picker_row_id(ix).child("txt").child("detail")
+priv fn picker_row_pin_id(ix: u64) -> ui.Id {
+    picker_row_id(ix).child("pin")
 }
 
-priv fn picker_row_kind_id(ix: u64) -> ui.Id {
-    picker_row_id(ix).child("kind")
-}
 
 priv fn picker_chip_id(filter: FilterKind) -> ui.Id {
     ui.key("root").child("filters").child(FilterKind.key(filter))
@@ -476,17 +556,11 @@ priv fn picker_count_id() -> ui.Id {
     ui.key("root").child("searchbar").child("count")
 }
 
-priv fn picker_glyph_id() -> ui.Id {
-    ui.key("root").child("searchbar").child("glyph")
-}
 
 priv fn picker_preview_text_id() -> ui.Id {
     ui.key("root").child("body").child("preview").child("preview_scroll").child("preview_text")
 }
 
-priv fn picker_pin_id() -> ui.Id {
-    ui.key("root").child("body").child("preview").child("phead").child("ppin")
-}
 
 priv fn picker_footer_status_id() -> ui.Id {
     ui.key("root").child("footer").child("status")
@@ -506,22 +580,6 @@ priv fn picker_rect_of(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
     let snap = ui.snapshot_rects(w, [id])
     if snap.len() == 0u64 { return ui.Rect.zero() }
     snap[0u64].rect
-}
-
-priv fn picker_text_of(w: ui.Scene<Msg>, id: ui.Id) -> Option<str> {
-    let .Some(node) = w.slab.v.decl.find(id) else { return .None }
-    let ix = node.to_u64()
-    let len = w.slab.v.decl.text_len[ix].to_u64()
-    if len == 0u64 { return .None }
-    let at = w.slab.v.decl.text_at[ix].to_u64()
-    let bytes: [u8] = w.slab.v.decl.bytes.view_of()
-    let slice: [u8] = bytes[at..at + len]
-    let text: str = try {
-        std.text.from_utf8_slice(slice)?
-    } catch {
-        std.Malformed { .. } => return .None,
-    }
-    .Some(text)
 }
 
 priv fn assert_type_size(pt: f32) {
@@ -552,6 +610,13 @@ priv fn assert_builtin_face(face: u8) {
     if face == ui.FACE_SEMIBOLD { return }
     if face == ui.FACE_MONO { return }
     assert false
+}
+
+priv fn color_is(c: Option<ui.Color>, want: ui.Color) -> bool {
+    match c {
+        .Some(v) => v == want,
+        .None => false,
+    }
 }
 
 /// Assertion helper with one final assert; callers use it for palette token colors.
@@ -666,10 +731,9 @@ test "selection uses reserved accent bar and neutral non-changing text" {
     assert selected_title.color == .Some(pal.text.ui())
     assert unselected_title.color == .Some(pal.text.ui())
     assert selected_title.font == unselected_title.font
-    let selected_detail = picker_style_of(w, picker_row_detail_id(0u64))
-    let unselected_detail = picker_style_of(w, picker_row_detail_id(1u64))
-    assert selected_detail.color == .Some(pal.muted.ui())
-    assert selected_detail.font == unselected_detail.font
+    let pin_style = picker_style_of(w, picker_row_pin_id(2u64))
+    assert color_is(pin_style.color, pal.muted.ui())
+    assert pin_style.font == meta_font(state.fonts)
 
     let row_node = w.slab.v.decl.find(selected_row) ?? ui.NO_NODE
     let selection_marks = 0u64
@@ -688,7 +752,7 @@ test "selection uses reserved accent bar and neutral non-changing text" {
     assert selection_marks == 1u64
 }
 
-test "search focus shows raised fill neutral marker and focus-tone glyphs" {
+test "search focus shows raised fill and neutral focus marker" {
     let state = boot(sample_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
@@ -698,7 +762,6 @@ test "search focus shows raised fill neutral marker and focus-tone glyphs" {
     assert state.focus_target == FocusTarget.Search
     let focused_style = picker_style_of(w, search_id())
     let focused_marker = picker_style_of(w, picker_search_marker_id())
-    let glyph_style = picker_style_of(w, picker_glyph_id())
     assert focused_style.bg == .Some(pal.raised.ui())
     assert focused_style.color == .Some(pal.focus.ui())
     assert focused_style.caret_ink == .Some(pal.focus.ui())
@@ -706,7 +769,6 @@ test "search focus shows raised fill neutral marker and focus-tone glyphs" {
     assert focused_style.pressed_bg == .Some(pal.raised.ui())
     assert focused_marker.bg == .Some(pal.focus.ui())
     assert focused_marker.corners is .Capsule
-    assert glyph_style.color == .Some(pal.focus.ui())
     assert focused_marker.bg != .Some(pal.accent.ui())
     assert focused_style.color != .Some(pal.accent.ui())
     let focused_rect = picker_rect_of(w, picker_search_marker_id())
@@ -785,8 +847,6 @@ test "keyboard focus shows a non-color focus marker on every interactive control
     let selected_focus_style = picker_style_of(w, picker_row_id(0u64))
     assert selected_focus_style.bg == .Some(pal.selected.ui())
     assert picker_style_of(w, picker_row_title_id(0u64)).color == .Some(pal.text.ui())
-    assert picker_style_of(w, picker_row_detail_id(0u64)).color == .Some(pal.muted.ui())
-    assert picker_style_of(w, picker_row_kind_id(0u64)).color == .Some(pal.focus.ui())
     let row_node = w.slab.v.decl.find(picker_row_id(0u64)) ?? ui.NO_NODE
     let row_focus_marks = 0u64
     let row_selection_marks = 0u64
@@ -814,8 +874,6 @@ test "keyboard focus shows a non-color focus marker on every interactive control
     assert w.focused() == picker_row_id(1u64)
     assert picker_style_of(w, picker_row_id(1u64)).bg == .Some(pal.raised.ui())
     assert picker_style_of(w, picker_row_title_id(1u64)).color == .Some(pal.focus.ui())
-    assert picker_style_of(w, picker_row_detail_id(1u64)).color == .Some(pal.focus.ui())
-    assert picker_style_of(w, picker_row_kind_id(1u64)).color == .Some(pal.focus.ui())
     assert picker_style_of(w, picker_row_title_id(0u64)).color == .Some(pal.text.ui())
     let row1_node = w.slab.v.decl.find(picker_row_id(1u64)) ?? ui.NO_NODE
     let row1_focus_marks = 0u64
@@ -1079,17 +1137,6 @@ test "footer status keeps neutral muted styling and full copy" {
     assert w.slab.v.decl.find(picker_footer_hints_id()) is .None
 }
 
-test "preview pin label keeps existing copy" {
-    let state = boot(sample_entries())
-    state.selected = 2u64
-    state.sync_preview_for_selection()
-    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
-    w.prefer(.Instant)
-    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    assert picker_text_of(w, picker_pin_id()) is .Some("PINNED")
-}
-
 test "picker styles stay on palette types radii and zero-motion tokens for both font sets and themes" {
     let geist = PickerFonts.geist()
     let pal = Palette.fallback()
@@ -1158,13 +1205,11 @@ test "picker styles stay on palette types radii and zero-motion tokens for both 
     let search_font_of = picker_style_of(w, search_id()).font
     assert search_font_of == search_font(geist)
     assert picker_style_of(w, picker_row_title_id(0u64)).font == ui_medium_font(geist)
-    assert picker_style_of(w, picker_row_detail_id(0u64)).font == meta_font(geist)
+    assert picker_style_of(w, ui.key("root").child("body").child("preview").child("pmeta")).font == meta_font(geist)
     let preview_style = picker_style_of(w, picker_preview_text_id())
     assert preview_style.font == preview_font(geist)
     assert preview_style.font.line_height == 0.0
     assert picker_style_of(w, picker_count_id()).font == count_font(geist)
-    let glyph_font = picker_style_of(w, picker_glyph_id()).font
-    assert glyph_font == ui_medium_font(geist)
 
     // Built-in font set draws with built-in faces only and never leaks Geist slots.
     let state_builtin = boot(sample_entries())
@@ -1175,7 +1220,7 @@ test "picker styles stay on palette types radii and zero-motion tokens for both 
     let builtin = PickerFonts.builtin()
     assert picker_style_of(w_builtin, search_id()).font == search_font(builtin)
     assert picker_style_of(w_builtin, picker_row_title_id(0u64)).font == ui_medium_font(builtin)
-    assert picker_style_of(w_builtin, picker_row_detail_id(0u64)).font == meta_font(builtin)
+    assert picker_style_of(w_builtin, ui.key("root").child("body").child("preview").child("pmeta")).font == meta_font(builtin)
     assert picker_style_of(w_builtin, picker_preview_text_id()).font == preview_font(builtin)
     assert picker_style_of(w_builtin, picker_count_id()).font == count_font(builtin)
     for st in w_builtin.slab.v.decl.styles {
@@ -1226,4 +1271,330 @@ test "filter sheet chips use the nested radius rule" {
     assert picker_style_of(w, sheet).pad.left == SHEET_PADDING
     assert picker_style_of(w, sheet_chip).radius == nested_radius(RADIUS_PLATE, SHEET_PADDING)
     assert picker_style_of(w, sheet_chip).radius == RADIUS_CONTROL
+}
+
+
+test "search bar uses Search placeholder, a fixed Geist Mono count slot, and active-only mode labels" {
+    let state = boot(sample_entries())
+    state.fonts = PickerFonts.geist()
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert picker_text_of(w, search_id()) is .Some("Search")
+    assert w.slab.v.decl.find(ui.key("root").child("searchbar").child("glyph")) is .None
+    let count_id = ui.key("root").child("searchbar").child("count")
+    let mode_id = ui.key("root").child("filters").child("mode")
+    assert picker_text_of(w, count_id) is .None
+    assert picker_style_of(w, count_id).font == count_font(PickerFonts.geist())
+    assert picker_text_of(w, mode_id) is .None
+    let pal = Palette.fallback()
+    assert color_is(picker_style_of(w, mode_id).color, pal.muted.ui())
+
+    state.query = "git"
+    w.invalidate()
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert picker_text_of(w, count_id) is .Some("6")
+    assert !(picker_text_of(w, count_id) ?? "").contains("/")
+
+    state.search_mode = .Regex
+    w.invalidate()
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert picker_text_of(w, mode_id) is .Some("Regex")
+
+    state.regex_error = .Some("unclosed character class")
+    w.invalidate()
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert picker_text_of(w, mode_id) is .Some("! unclosed character class")
+    assert color_is(picker_style_of(w, mode_id).color, pal.danger.ui())
+    assert picker_count_text_occurrences(w, "unclosed character class") == 1u64
+}
+
+test "rows are single-line measured targets with middle truncation and one labeled pin star" {
+    let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(5u64)
+    entries.push(picker_meta_entry(1u64, .Text, "A plain title that is long enough to need measured truncation at the end of the row", false, .Some("foot"), .None, 84u64))
+    entries.push(picker_meta_entry(2u64, .Url, "https://example.com/very/long/path/segments/that/keep/going/tail-end", false, .Some("helium"), .None, 70u64))
+    entries.push(picker_meta_entry(3u64, .File, "folder/subfolder/very/long/path/important-file.md", false, .Some("nautilus"), .None, 50u64))
+    entries.push(picker_meta_entry(4u64, .Image, "screenshot-very-long-descriptive-2026-12-24-final.png", false, .Some("grim"), .Some(picker_image_info()), 45u64))
+    entries.push(picker_meta_entry(5u64, .Text, "pinned title that is intentionally long enough to measure and truncate with a star at the end", true, .Some("foot"), .None, 92u64))
+    let state = boot(move entries)
+    state.fonts = PickerFonts.geist()
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    let list_width = 300.0
+    for row in 0..5u64 {
+        let row_id = picker_row_id(row)
+        let row_rect = picker_rect_of(w, row_id)
+        assert row_rect.h == PICKER_ROW_HEIGHT
+        let title = picker_text_of(w, picker_row_title_id(row)) ?? ""
+        assert !title.contains("...")
+        let pinned = row == 4u64
+        let reserved = ROW_PADDING_LEFT + ROW_PADDING_RIGHT + (if pinned { PIN_SLOT_WIDTH + ROW_CONTENT_GAP } else { 0.0 })
+        let max_width = list_width - reserved
+        assert picker_text_width(title, TYPE_UI_SIZE, ui.FACE_MEDIUM) <= max_width + 0.01
+        assert w.slab.v.decl.find(id_row_kind(row)) is .None
+        assert w.slab.v.decl.find(id_row_detail(row)) is .None
+        let pin_id = picker_row_pin_id(row)
+        if pinned {
+            assert picker_text_of(w, pin_id) is .Some("★")
+            assert !title.contains("★")
+            let pin_rect = picker_rect_of(w, pin_id)
+            let title_rect = picker_rect_of(w, picker_row_title_id(row))
+            assert pin_rect.x >= title_rect.x + title_rect.w - 0.01
+            assert pin_rect.w == PIN_SLOT_WIDTH
+            let spoken = w.a11y.speak(pin_id)
+            assert spoken.starts_with("Pinned")
+        } else {
+            assert w.slab.v.decl.find(pin_id) is .None
+        }
+        if row == 0u64 {
+            assert title.starts_with("A plain title that is long")
+            assert title.ends_with("…")
+        } else if row == 1u64 {
+            assert title.starts_with("https://")
+            assert title.ends_with("tail-end")
+            assert title.contains("…")
+        } else if row == 2u64 {
+            assert title.starts_with("folder/")
+            assert title.ends_with(".md")
+            assert title.contains("…")
+        } else if row == 3u64 {
+            assert title.starts_with("screenshot")
+            assert title.ends_with(".png")
+            assert title.contains("…")
+        } else {
+            assert title.starts_with("pinned title")
+            assert title.ends_with("…")
+        }
+    }
+    let selected_title = picker_style_of(w, picker_row_title_id(0u64)).font
+    let unselected_title = picker_style_of(w, picker_row_title_id(1u64)).font
+    assert selected_title == unselected_title
+}
+
+priv fn id_row_kind(row: u64) -> ui.Id {
+    picker_row_id(row).child("kind")
+}
+
+priv fn id_row_detail(row: u64) -> ui.Id {
+    picker_row_id(row).child("detail")
+}
+
+test "preview has no header, keeps one reserved metadata line, and shows URLs once" {
+    let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
+    entries.push(picker_meta_entry(1u64, .Text, "git status --short", true, .Some("foot"), .None, 18u64))
+    let state = boot(move entries)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert picker_text_of(w, picker_preview_pmeta_id()) is .Some("foot · 18 B")
+    let meta_rect = picker_rect_of(w, picker_preview_pmeta_id())
+    let preview_rect = picker_rect_of(w, picker_preview_id())
+    assert meta_rect.h == META_LINE_HEIGHT
+    assert meta_rect.y + meta_rect.h <= preview_rect.y + preview_rect.h - PREVIEW_PADDING + 0.01
+    assert meta_rect.y + meta_rect.h >= preview_rect.y + preview_rect.h - PREVIEW_PADDING - 0.01
+    let header = ui.key("root").child("body").child("preview").child("phead")
+    assert w.slab.v.decl.find(header) is .None
+    for ix in 0..w.slab.v.decl.len() {
+        let .Some(text) = picker_text_of(w, w.slab.v.decl.id[ix]) else { continue }
+        assert !text.contains("unknown")
+        assert !text.contains("image/png")
+        assert !text.contains("used 7")
+        assert !text.contains("PINNED")
+        assert !text.contains("offline preview")
+    }
+
+    // URL previews show once with no offline note and keep the 1024-byte cap.
+    let mut_url = "https://example.com/docs/picker"
+    let url_entries: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
+    url_entries.push(picker_meta_entry(2u64, .Url, mut_url, false, .Some("helium"), .None, mut_url.len()))
+    let url_state = boot(move url_entries)
+    let sh2 = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w2 = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w2.prefer(.Instant)
+    let _ = w2.step_with(url_state, mut sh2, ui.OutlineText {}, draw_picker)
+    assert picker_text_of(w2, picker_preview_text_id()) is .Some("https://example.com/docs/picker")
+    let preview_node = ui.key("root").child("body").child("preview")
+    assert w2.slab.v.decl.find(preview_node.child("url_title")) is .None
+    assert w2.slab.v.decl.find(preview_node.child("url_note")) is .None
+    for ix in 0..w2.slab.v.decl.len() {
+        let .Some(text) = picker_text_of(w2, w2.slab.v.decl.id[ix]) else { continue }
+        assert !text.contains("Offline card")
+    }
+
+    let long_url: str = ""
+    for _ in 0..1200u64 { long_url.push("a") }
+    let long_url_text = "https://example.com/${long_url}"
+    let long_entries: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
+    long_entries.push(picker_meta_entry(3u64, .Url, long_url_text, false, .None, .None, long_url_text.len()))
+    let long_state = boot(move long_entries)
+    let sh3 = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w3 = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w3.prefer(.Instant)
+    let _ = w3.step_with(long_state, mut sh3, ui.OutlineText {}, draw_picker)
+    let clipped = picker_text_of(w3, picker_preview_text_id()) ?? ""
+    assert clipped.ends_with("…")
+    assert clipped.len() <= 1024u64 + 3u64
+    let long_meta = format_byte_size(long_url_text.len())
+    assert picker_text_of(w3, picker_preview_pmeta_id()) == .Some(long_meta)
+
+    // Text preview cap works at the 8192-byte boundary.
+    let text_entries: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
+    text_entries.push(picker_meta_entry(4u64, .Text, "start", false, .Some("foot"), .None, 9000u64))
+    let text_state = boot(move text_entries)
+    let _ = text_state.mark_preview_fetching()
+    let long_text: str = ""
+    for _ in 0..9000u64 { long_text.push("x") }
+    text_state.apply_preview(procheiro_core.PreviewInfo {
+        entry: picker_meta_entry(4u64, .Text, "start", false, .Some("foot"), .None, 9000u64)
+        text: .Some(long_text)
+        thumbnail_base64: .None
+        thumbnail_mime: .None
+    })
+    let sh4 = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w4 = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w4.prefer(.Instant)
+    let _ = w4.step_with(text_state, mut sh4, ui.OutlineText {}, draw_picker)
+    let clipped_text = picker_text_of(w4, picker_preview_text_id()) ?? ""
+    assert clipped_text.ends_with("…")
+    assert clipped_text.len() <= 8192u64 + 3u64
+}
+
+test "image preview states use Loading image... and Image preview unavailable with one metadata line" {
+    let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
+    entries.push(picker_meta_entry(10u64, .Image, "screenshot.png", true, .Some("grim"), .Some(picker_image_info()), 25u64))
+    let state = boot(move entries)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    let thumb_loading = ui.key("root").child("body").child("preview").child("thumb_loading")
+    let thumb_error = ui.key("root").child("body").child("preview").child("thumb_error")
+    let thumb = ui.key("root").child("body").child("preview").child("thumb")
+    assert picker_text_of(w, thumb_loading) is .Some("Loading image...")
+    assert picker_text_of(w, picker_preview_pmeta_id()) is .Some("grim · 160×100 · 25 B")
+    assert w.slab.v.decl.find(ui.key("root").child("body").child("preview").child("imgtitle")) is .None
+    assert w.slab.v.decl.find(ui.key("root").child("body").child("preview").child("imgdetail")) is .None
+
+    let _ = state.mark_preview_fetching()
+    state.apply_preview(procheiro_core.PreviewInfo {
+        entry: picker_meta_entry(10u64, .Image, "screenshot.png", true, .Some("grim"), .Some(picker_image_info()), 25u64)
+        text: .None
+        thumbnail_base64: .Some("AA==")
+        thumbnail_mime: .Some("image/png")
+    })
+    assert state.mark_decode_started(1u64)
+    w.invalidate()
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert picker_text_of(w, thumb_loading) is .Some("Loading image...")
+
+    let decode_failed = state.accept_decode_outcome(procheiro.DecodeOutcome { job_id: 1u64, entry_id: 10u64, image: .None })
+    assert decode_failed is .Failed
+    w.invalidate()
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert picker_text_of(w, thumb_error) is .Some("Image preview unavailable")
+    assert picker_text_of(w, picker_preview_pmeta_id()) is .Some("grim · 160×100 · 25 B")
+
+    let entries2: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
+    entries2.push(picker_meta_entry(10u64, .Image, "screenshot.png", true, .Some("grim"), .Some(picker_image_info()), 25u64))
+    let ready = boot(move entries2)
+    let _ = ready.mark_preview_fetching()
+    ready.apply_preview(procheiro_core.PreviewInfo {
+        entry: picker_meta_entry(10u64, .Image, "screenshot.png", true, .Some("grim"), .Some(picker_image_info()), 25u64)
+        text: .None
+        thumbnail_base64: .Some("AA==")
+        thumbnail_mime: .Some("image/png")
+    })
+    assert ready.mark_decode_started(2u64)
+    ready.complete_image_upload(ui.ImageId { raw: 7u32 }, 160.0, 100.0)
+    let sh2 = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w2 = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w2.prefer(.Instant)
+    let _ = w2.step_with(ready, mut sh2, ui.OutlineText {}, draw_picker)
+    assert w2.slab.v.decl.find(thumb) is .Some(_)
+    assert w2.slab.v.decl.find(thumb_loading) is .None
+    assert w2.slab.v.decl.find(thumb_error) is .None
+    assert picker_text_of(w2, picker_preview_pmeta_id()) is .Some("grim · 160×100 · 25 B")
+}
+
+test "empty daemon and regex error states render settled copy once with a blank preview" {
+    let empty = PickerState.new(Palette.fallback())
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(empty, mut sh, ui.OutlineText {}, draw_picker)
+    let title_id = ui.key("root").child("body").child("listpane").child("emptylist").child("empty_title")
+    let action_id = ui.key("root").child("body").child("listpane").child("emptylist").child("empty_action")
+    assert picker_text_of(w, title_id) is .Some("Nothing copied yet")
+    assert picker_text_of(w, action_id) is .Some("Copy something to start")
+    assert w.slab.v.decl.find(picker_preview_pmeta_id()) is .None
+    assert w.slab.v.decl.find(picker_preview_text_id()) is .None
+
+    let daemon = PickerState.new(Palette.fallback())
+    daemon.mark_daemon_unavailable("Daemon connection lost")
+    let sh2 = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w2 = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w2.prefer(.Instant)
+    let _ = w2.step_with(daemon, mut sh2, ui.OutlineText {}, draw_picker)
+    assert picker_text_of(w2, title_id) is .Some("Daemon unavailable")
+    assert picker_text_of(w2, action_id) is .Some("Run procheiro doctor")
+    assert w2.slab.v.decl.find(picker_preview_pmeta_id()) is .None
+    let footer_status = ui.key("root").child("footer").child("status")
+    assert picker_text_of(w2, footer_status) is .None
+    assert picker_count_text_occurrences(w2, "Daemon connection lost") == 0u64
+
+    let regex_state = PickerState.new(Palette.fallback())
+    regex_state.query = "[unclosed"
+    regex_state.search_mode = .Regex
+    regex_state.regex_error = .Some("unclosed character class")
+    let sh3 = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w3 = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w3.prefer(.Instant)
+    let _ = w3.step_with(regex_state, mut sh3, ui.OutlineText {}, draw_picker)
+    let mode_id = ui.key("root").child("filters").child("mode")
+    assert picker_text_of(w3, mode_id) is .Some("! unclosed character class")
+    assert color_is(picker_style_of(w3, mode_id).color, Palette.fallback().danger.ui())
+    assert picker_count_text_occurrences(w3, "unclosed character class") == 1u64
+    assert picker_text_of(w3, title_id) is .Some("No matches")
+    assert picker_text_of(w3, action_id) is .Some("Clear search")
+    assert w3.slab.v.decl.find(picker_preview_pmeta_id()) is .None
+    assert picker_text_of(w3, footer_status) is .None
+}
+
+test "footer status appears only after state changes with settled two-word copy" {
+    let state = boot(sample_entries())
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let status_id = ui.key("root").child("footer").child("status")
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert picker_text_of(w, status_id) is .None
+    assert state.status_text() == ""
+
+    state.apply_copy_result(false)
+    w.invalidate()
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert picker_text_of(w, status_id) is .Some("Copy failed")
+
+    state.apply_pin_result(sample_entry(1u64, .Text, "git status", true))
+    w.invalidate()
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert picker_text_of(w, status_id) is .Some("Pinned")
+
+    state.apply_pin_result(sample_entry(1u64, .Text, "git status", false))
+    assert state.status_text() == "Unpinned"
+
+    state.apply_delete_result(999u64, false)
+    assert state.status_text() == "Delete failed"
+
+    state.apply_delete_result(2u64, true)
+    assert state.status_text() == "Deleted"
+    assert state.entries.len() == 5u64
+
+    state.apply_copy_result(true)
+    assert state.status_text() == "Copied"
+    assert state.run_state is .Closing
 }

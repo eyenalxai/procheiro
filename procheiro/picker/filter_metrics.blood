@@ -21,7 +21,7 @@ pub fn outline_filter_metrics(advance: f32) -> FilterMetrics {
     for i in 0..6u64 {
         let label = FilterKind.label(FILTER_KINDS[i])
         widths[i] = outline_label_width(label, advance)
-        let trigger = outline_label_width("Filter: ${label}", advance)
+        let trigger = outline_label_width(FilterKind.trigger_label(FILTER_KINDS[i]), advance)
         if trigger > trigger_max { trigger_max = trigger }
     }
     FilterMetrics.from_label_widths(widths, trigger_max)
@@ -46,7 +46,7 @@ pub fn measure_filter_metrics(sh: ui.Window, fonts: PickerFonts) -> FilterMetric
         } else {
             outline_label_width(label, FILTER_OUTLINE_FALLBACK_ADVANCE)
         }
-        let trigger_label = "Filter: ${label}"
+        let trigger_label = FilterKind.trigger_label(FILTER_KINDS[i])
         let trigger_width = sh.measure_text(trigger_label, TYPE_UI_SIZE, fonts.medium, "")
         let trigger = if std.f32.is_finite(trigger_width) && trigger_width > 0.0 {
             trigger_width

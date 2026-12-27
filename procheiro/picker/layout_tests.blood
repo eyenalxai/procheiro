@@ -77,6 +77,13 @@ priv fn layout_text_of(w: ui.Scene<Msg>, id: ui.Id) -> Option<str> {
     .Some(text)
 }
 
+priv fn layout_text_is(w: ui.Scene<Msg>, id: ui.Id, want: str) -> bool {
+    match layout_text_of(w, id) {
+        .Some(text) => text == want,
+        .None => false,
+    }
+}
+
 priv fn layout_step(
     mut s: PickerState,
     width: f32,
@@ -99,7 +106,6 @@ priv fn layout_resize(mut s: PickerState, mut w: ui.Scene<Msg>, width: f32, heig
 priv fn id_root() -> ui.Id { ui.key("root") }
 priv fn id_search() -> ui.Id { ui.key("root").child("searchbar").child("search") }
 priv fn id_searchbar() -> ui.Id { ui.key("root").child("searchbar") }
-priv fn id_glyph() -> ui.Id { ui.key("root").child("searchbar").child("glyph") }
 priv fn id_search_count() -> ui.Id { ui.key("root").child("searchbar").child("count") }
 priv fn id_search_mode() -> ui.Id { ui.key("root").child("searchbar").child("mode") }
 priv fn id_filters() -> ui.Id { ui.key("root").child("filters") }
@@ -112,15 +118,17 @@ priv fn id_preview_text() -> ui.Id { ui.key("root").child("preview_sheet").child
 priv fn id_filter_sheet() -> ui.Id { ui.key("root").child("body").child("filter_sheet") }
 priv fn id_trigger() -> ui.Id { ui.key("root").child("filters").child("filter_trigger") }
 priv fn id_footer() -> ui.Id { ui.key("root").child("footer") }
-priv fn id_footer_hints() -> ui.Id { ui.key("root").child("footer").child("hints") }
 priv fn id_footer_status() -> ui.Id { ui.key("root").child("footer").child("status") }
 priv fn id_listpane() -> ui.Id { ui.key("root").child("body").child("listpane") }
 priv fn id_sheet_chip(name: str) -> ui.Id { ui.key("root").child("body").child("filter_sheet").child(name) }
 priv fn id_row(index: u64) -> ui.Id {
     ui.Id.index(ui.key("root").child("body").child("listpane").child("rows"), index)
 }
-priv fn id_row_text(index: u64, name: str) -> ui.Id {
-    ui.Id.index(ui.key("root").child("body").child("listpane").child("rows"), index).child("txt").child(name)
+priv fn id_row_title(index: u64) -> ui.Id {
+    ui.Id.index(ui.key("root").child("body").child("listpane").child("rows"), index).child("title")
+}
+priv fn id_row_pin(index: u64) -> ui.Id {
+    ui.Id.index(ui.key("root").child("body").child("listpane").child("rows"), index).child("pin")
 }
 priv fn id_chip_ids() -> [ui.Id; 6] {
     [
@@ -338,15 +346,57 @@ test "grid cells keep measured chip widths without clipping" {
     }
 }
 
-test "mode labels and regex errors stay visible in row, grid, and trigger layouts" {
+priv fn layout_count_text(w: ui.Scene<Msg>, needle: str) -> u64 {
+    let count = 0u64
+    for i in 0..w.slab.v.decl.len() {
+        let .Some(text) = layout_text_of_node(w, i) else { continue }
+        if text.contains(needle) { count += 1u64 }
+    }
+    count
+}
+
+priv fn layout_text_of_node(w: ui.Scene<Msg>, ix: u64) -> Option<str> {
+    let len = w.slab.v.decl.text_len[ix].to_u64()
+    if len == 0u64 { return .None }
+    let at = w.slab.v.decl.text_at[ix].to_u64()
+    let bytes: [u8] = w.slab.v.decl.bytes.view_of()
+    let slice: [u8] = bytes[at..at + len]
+    let text: str = try {
+        std.text.from_utf8_slice(slice)?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    .Some(text)
+}
+
+test "mode labels and regex errors stay at the trailing edge only when active across row, grid, and trigger layouts" {
     let row_s = layout_boot(12u64)
     let (row_w, _row_sh) = layout_step(mut row_s, 720.0, 480.0)
     assert row_s.layout.filter_layout is .Row
+    assert layout_text_of(row_w, id_search()) is .Some("Search")
+    assert layout_text_of(row_w, id_search_count()) is .None
+    assert layout_rect_of(row_w, id_search_mode()) is .None
     let row_mode = layout_rect_of(row_w, id_filter_mode()) ?? ui.Rect.zero()
     assert row_mode.w > 0.0
     let row_filters = layout_rect_of(row_w, id_filters()) ?? ui.Rect.zero()
     assert layout_rect_inside(row_filters, row_mode)
-    assert layout_text_of(row_w, id_filter_mode()) is .Some("Fuzzy · Smart")
+    assert layout_text_of(row_w, id_filter_mode()) is .None
+    assert row_mode.x + row_mode.w == row_filters.x + row_filters.w
+
+    row_s.search_mode = .Regex
+    let (row_regex_w, _row_regex_sh) = layout_step(mut row_s, 720.0, 480.0)
+    assert layout_text_of(row_regex_w, id_filter_mode()) is .Some("Regex")
+    row_s.case_mode = .Sensitive
+    let (row_both_w, _row_both_sh) = layout_step(mut row_s, 720.0, 480.0)
+    assert layout_text_of(row_both_w, id_filter_mode()) is .Some("Regex · Sensitive")
+    row_s.case_mode = .Insensitive
+    let (row_ins_w, _row_ins_sh) = layout_step(mut row_s, 720.0, 480.0)
+    assert layout_text_of(row_ins_w, id_filter_mode()) is .Some("Regex · Insensitive")
+
+    row_s.regex_error = .Some("unclosed character class")
+    let (row_err_w, _row_err_sh) = layout_step(mut row_s, 720.0, 480.0)
+    assert layout_text_of(row_err_w, id_filter_mode()) is .Some("! unclosed character class")
+    assert layout_count_text(row_err_w, "unclosed character class") == 1u64
 
     let widths: [f32; 3] = [320.0, 360.0, 300.0]
     let heights: [f32; 3] = [280.0, 600.0, 260.0]
@@ -356,14 +406,17 @@ test "mode labels and regex errors stay visible in row, grid, and trigger layout
         assert !(s.layout.filter_layout is .Row)
         let searchbar = layout_rect_of(w, id_searchbar()) ?? ui.Rect.zero()
         let mode = layout_rect_of(w, id_search_mode()) ?? ui.Rect.zero()
-        assert mode.w > 0.0
+        assert mode.w == FILTER_MODE_SLOT_WIDTH
         assert layout_rect_inside(searchbar, mode)
-        assert layout_text_of(w, id_search_mode()) is .Some("Fuzzy · Smart")
+        assert layout_text_of(w, id_search_mode()) is .None
         let field = layout_rect_of(w, id_search()) ?? ui.Rect.zero()
         let count = layout_rect_of(w, id_search_count()) ?? ui.Rect.zero()
+        assert count.w == COUNT_SLOT_WIDTH
+        assert layout_text_of(w, id_search_count()) is .None
         assert !layout_rect_overlap(mode, field)
         assert !layout_rect_overlap(mode, count)
         assert layout_rect_inside(searchbar, count)
+        assert mode.x + mode.w <= count.x + 0.01
     }
 
     for i in 0..3u64 {
@@ -374,9 +427,14 @@ test "mode labels and regex errors stay visible in row, grid, and trigger layout
         assert !(regex_s.layout.filter_layout is .Row)
         let regex_mode = layout_rect_of(regex_w, id_search_mode()) ?? ui.Rect.zero()
         let regex_bar = layout_rect_of(regex_w, id_searchbar()) ?? ui.Rect.zero()
-        assert regex_mode.w > 0.0
+        assert regex_mode.w == FILTER_MODE_SLOT_WIDTH
         assert layout_rect_inside(regex_bar, regex_mode)
-        assert layout_text_of(regex_w, id_search_mode()) is .Some("Regex: unclosed character class")
+        let fitted_error = layout_text_of(regex_w, id_search_mode()) ?? ""
+        assert fitted_error.starts_with("! ")
+        assert fitted_error.ends_with("…")
+        assert !fitted_error.contains("...")
+        assert layout_text_width(fitted_error, TYPE_META_SIZE, ui.FACE_REGULAR) <= FILTER_MODE_SLOT_WIDTH + 0.01
+        assert layout_count_text(regex_w, "!") == 1u64
         let regex_field = layout_rect_of(regex_w, id_search()) ?? ui.Rect.zero()
         let regex_count = layout_rect_of(regex_w, id_search_count()) ?? ui.Rect.zero()
         assert !layout_rect_overlap(regex_mode, regex_field)
@@ -384,30 +442,94 @@ test "mode labels and regex errors stay visible in row, grid, and trigger layout
     }
 }
 
-test "current copy stays present without truncation and transient status owns the footer row" {
+test "regex errors fit the mode slot at narrow widths without character clipping" {
+    let narrow = layout_boot(12u64)
+    narrow.query = "[unclosed"
+    narrow.search_mode = .Regex
+    let full_error = "unclosed character class with a detailed trailing diagnostic beyond the narrow slot"
+    narrow.regex_error = .Some(full_error.clone())
+    let (w, _sh) = layout_step(mut narrow, 320.0, 280.0)
+    assert narrow.layout.filter_layout is .Grid
+    let mode_id = id_search_mode()
+    let shown = layout_text_of(w, mode_id) ?? ""
+    assert shown.starts_with("! ")
+    assert shown.ends_with("…")
+    assert !shown.contains("...")
+    assert shown.len() < full_error.len() + 2u64
+    assert layout_text_width(shown, TYPE_META_SIZE, ui.FACE_REGULAR) <= FILTER_MODE_SLOT_WIDTH + 0.01
+    let mode_rect = layout_rect_of(w, mode_id) ?? ui.Rect.zero()
+    assert mode_rect.w == FILTER_MODE_SLOT_WIDTH
+    assert layout_count_text(w, "!") == 1u64
+    // The full diagnostic remains intact in state copy; only rendering fits the slot.
+    let full_shown = narrow.mode_text()
+    assert full_shown == "! ${full_error}"
+
+    let wide = layout_boot(12u64)
+    wide.search_mode = .Regex
+    wide.regex_error = .Some("unclosed character class")
+    let (wide_w, _wide_sh) = layout_step(mut wide, 720.0, 480.0)
+    assert wide.layout.filter_layout is .Row
+    assert layout_text_of(wide_w, id_filter_mode()) is .Some("! unclosed character class")
+    assert layout_count_text(wide_w, "unclosed character class") == 1u64
+}
+
+test "default copy is minimal and trailing slots show settled state only" {
     let s = layout_boot(24u64)
-    let (idle_w, _idle_sh) = layout_step(mut s, 720.0, 480.0)
-    let idle_hint = layout_text_of(idle_w, id_footer_hints()) ?? ""
-    assert idle_hint == FOOTER_HINTS_COPY
-    assert layout_rect_of(idle_w, id_footer_status()) is .None
+    let (w, _sh) = layout_step(mut s, 720.0, 480.0)
+    assert layout_text_of(w, id_search()) is .Some("Search")
+    assert layout_rect_of(w, ui.key("root").child("footer").child("hints")) is .None
+    assert layout_text_of(w, id_search_count()) is .None
+    assert layout_text_of(w, id_filter_mode()) is .None
+    assert layout_text_of(w, id_footer_status()) is .None
+    assert layout_rect_of(w, ui.key("root").child("searchbar").child("glyph")) is .None
 
-    let status_s = layout_boot(24u64)
-    status_s.status = .Some("Deletion failed after a long diagnostic reason")
-    let (w, _sh) = layout_step(mut status_s, 720.0, 480.0)
-    assert layout_rect_of(w, id_glyph()) is .Some(_)
-    assert layout_rect_of(w, id_search_count()) is .Some(_)
-    assert layout_rect_of(w, id_footer_hints()) is .None
-    let status = layout_text_of(w, id_footer_status()) ?? ""
-    assert status == "Deletion failed after a long diagnostic reason"
-    assert layout_text_of(w, id_filter_mode()) is .Some("Fuzzy · Smart")
-    let footer = layout_rect_of(w, id_footer()) ?? ui.Rect.zero()
-    let status_rect = layout_rect_of(w, id_footer_status()) ?? ui.Rect.zero()
-    assert layout_rect_inside(footer, status_rect)
+    s.query = "entry"
+    let (query_w, _query_sh) = layout_step(mut s, 720.0, 480.0)
+    assert layout_text_of(query_w, id_search_count()) is .Some("24")
+    assert !layout_text_of(query_w, id_search_count()).unwrap_or("").contains("/")
+    s.search_mode = .Regex
+    let (mode_w, _mode_sh) = layout_step(mut s, 720.0, 480.0)
+    assert layout_text_of(mode_w, id_filter_mode()) is .Some("Regex")
+    s.case_mode = .Sensitive
+    let (case_w, _case_sh) = layout_step(mut s, 720.0, 480.0)
+    assert layout_text_of(case_w, id_filter_mode()) is .Some("Regex · Sensitive")
 
-    let narrow_s = layout_boot(12u64)
-    let (narrow_w, _narrow_sh) = layout_step(mut narrow_s, 300.0, 260.0)
-    assert layout_rect_of(narrow_w, id_glyph()) is .Some(_)
-    assert layout_rect_of(narrow_w, id_search_count()) is .Some(_)
+    let filtered = gallery_filtered_state(.Image, PickerFonts.builtin())
+    let (filter_w, _filter_sh) = layout_step(mut filtered, 720.0, 480.0)
+    assert layout_text_is(filter_w, id_search_count(), "1")
+
+    let empty_query = layout_boot(0u64)
+    empty_query.query = "none"
+    let (empty_w, _empty_sh) = layout_step(mut empty_query, 720.0, 480.0)
+    assert layout_text_of(empty_w, id_search_count()) is .None
+}
+
+test "empty and error states render once in the list pane with a blank preview" {
+    let empty = layout_boot(0u64)
+    let (empty_w, _empty_sh) = layout_step(mut empty, 720.0, 480.0)
+    assert layout_text_is(empty_w, ui.key("root").child("body").child("listpane").child("emptylist").child("empty_title"), EMPTY_NOTHING_COPIED_TITLE)
+    assert layout_text_is(empty_w, ui.key("root").child("body").child("listpane").child("emptylist").child("empty_action"), EMPTY_NOTHING_COPIED_DETAIL)
+    assert layout_rect_of(empty_w, ui.key("root").child("body").child("preview").child("empty_preview")) is .None
+    assert layout_rect_of(empty_w, ui.key("root").child("body").child("preview").child("pmeta")) is .None
+    assert layout_rect_of(empty_w, ui.key("root").child("body").child("preview")) is .Some(_)
+
+    let no_match = layout_boot(0u64)
+    no_match.query = "zzz"
+    let (match_w, _match_sh) = layout_step(mut no_match, 720.0, 480.0)
+    let clear = ui.key("root").child("body").child("listpane").child("emptylist").child("empty_action")
+    assert layout_text_is(match_w, clear, EMPTY_CLEAR_SEARCH)
+    assert layout_rect_of(match_w, clear) is .Some(_)
+    assert layout_rect_of(match_w, ui.key("root").child("body").child("preview").child("pmeta")) is .None
+
+    let daemon = layout_boot(0u64)
+    daemon.daemon = .Unavailable { message: "Daemon connection lost" }
+    let (daemon_w, _daemon_sh) = layout_step(mut daemon, 720.0, 480.0)
+    let title = ui.key("root").child("body").child("listpane").child("emptylist").child("empty_title")
+    let detail = ui.key("root").child("body").child("listpane").child("emptylist").child("empty_action")
+    assert layout_text_is(daemon_w, title, EMPTY_DAEMON_TITLE)
+    assert layout_text_is(daemon_w, detail, EMPTY_DAEMON_DETAIL)
+    assert layout_text_of(daemon_w, id_footer_status()) is .None
+    assert layout_rect_of(daemon_w, ui.key("root").child("body").child("preview").child("pmeta")) is .None
 }
 
 priv fn layout_text_width(text: str, size_pt: f32, face: u8) -> f32 {
@@ -418,61 +540,41 @@ priv fn layout_text_width(text: str, size_pt: f32, face: u8) -> f32 {
     ink.w
 }
 
-test "footer fits the full hint when idle and lets a transient status own the row" {
-    let idle_s = layout_boot(12u64)
-    let (idle_w, _idle_sh) = layout_step(mut idle_s, 720.0, 480.0)
-    let idle_footer = layout_rect_of(idle_w, id_footer()) ?? ui.Rect.zero()
-    let idle_hints = layout_rect_of(idle_w, id_footer_hints()) ?? ui.Rect.zero()
-    let hint_width = layout_text_width(FOOTER_HINTS_COPY, TYPE_META_SIZE, ui.FACE_REGULAR)
-    assert layout_rect_inside(idle_footer, idle_hints)
-    assert idle_hints.w >= hint_width - 0.01
-    assert idle_hints.w <= idle_footer.w + 0.01
-    assert layout_rect_of(idle_w, id_footer_status()) is .None
-
-    // 360x600 content width is 336 pt, below the 12 pt hint width: omit it, do not clip.
-    let narrow_s = layout_boot(12u64)
-    let (narrow_w, _narrow_sh) = layout_step(mut narrow_s, 360.0, 600.0)
-    assert layout_rect_of(narrow_w, id_footer()) is .Some(_)
-    assert layout_rect_of(narrow_w, id_footer_hints()) is .None
-    assert layout_rect_of(narrow_w, id_footer_status()) is .None
-    narrow_s.status = .Some("Deletion failed")
-    let (narrow_status_w, _narrow_status_sh) = layout_step(mut narrow_s, 360.0, 600.0)
-    let narrow_footer = layout_rect_of(narrow_status_w, id_footer()) ?? ui.Rect.zero()
-    let narrow_status = layout_rect_of(narrow_status_w, id_footer_status()) ?? ui.Rect.zero()
-    assert layout_rect_of(narrow_status_w, id_footer_hints()) is .None
-    assert layout_rect_inside(narrow_footer, narrow_status)
-    assert layout_text_of(narrow_status_w, id_footer_status()) is .Some("Deletion failed")
+test "footer reserves only the settled status slot and hides it when idle" {
+    let empty_s = layout_boot(12u64)
+    let (empty_w, _empty_sh) = layout_step(mut empty_s, 720.0, 480.0)
+    assert layout_rect_of(empty_w, id_footer()) is .Some(_)
+    assert layout_rect_of(empty_w, id_footer_status()) is .None
+    assert layout_text_of(empty_w, id_footer_status()) is .None
+    assert layout_rect_of(empty_w, ui.key("root").child("footer").child("hints")) is .None
 
     let normal_s = layout_boot(12u64)
-    normal_s.status = .Some("Deletion failed")
+    normal_s.status = .Some(STATUS_COPIED)
     let (normal_w, _normal_sh) = layout_step(mut normal_s, 720.0, 480.0)
     let normal_footer = layout_rect_of(normal_w, id_footer()) ?? ui.Rect.zero()
     let normal_status = layout_rect_of(normal_w, id_footer_status()) ?? ui.Rect.zero()
-    let status_width = layout_text_width("Deletion failed", TYPE_META_SIZE, ui.FACE_REGULAR)
-    assert layout_rect_of(normal_w, id_footer_hints()) is .None
+    let status_width = layout_text_width(STATUS_COPIED, TYPE_META_SIZE, ui.FACE_REGULAR)
+    assert layout_text_is(normal_w, id_footer_status(), STATUS_COPIED)
     assert layout_rect_inside(normal_footer, normal_status)
     assert normal_status.w >= status_width - 0.01
-    assert normal_status.w <= normal_footer.w + 0.01
+    assert normal_status.x + normal_status.w == normal_footer.x + normal_footer.w
+    assert normal_footer.h == FOOTER_HEIGHT
 
+    // PROCH-45 footer behavior preserved: an over-wide status is omitted, never clipped.
     let long_s = layout_boot(12u64)
-    long_s.status = .Some("Deletion failed after a long diagnostic reason")
-    let (long_w, _long_sh) = layout_step(mut long_s, 720.0, 480.0)
-    let long_footer = layout_rect_of(long_w, id_footer()) ?? ui.Rect.zero()
-    let long_status = layout_rect_of(long_w, id_footer_status()) ?? ui.Rect.zero()
-    let long_width = layout_text_width("Deletion failed after a long diagnostic reason", TYPE_META_SIZE, ui.FACE_REGULAR)
-    assert layout_rect_inside(long_footer, long_status)
-    assert long_status.w >= long_width - 0.01
-    assert layout_text_of(long_w, id_footer_status()) is .Some("Deletion failed after a long diagnostic reason")
+    let long_text = "Deletion failed after a long diagnostic reason that will not fit"
+    long_s.status = .Some(long_text.clone())
+    let (long_w, _long_sh) = layout_step(mut long_s, 320.0, 280.0)
+    let content_width = layout_picker(320.0, 280.0, fallback_filter_metrics()).content_width
+    assert layout_text_width(long_text, TYPE_META_SIZE, ui.FACE_REGULAR) > content_width
+    assert layout_rect_of(long_w, id_footer()) is .Some(_)
+    assert layout_rect_of(long_w, id_footer_status()) is .None
 
     let daemon_s = layout_boot(12u64)
     daemon_s.daemon = .Unavailable { message: "Daemon connection lost" }
     let (daemon_w, _daemon_sh) = layout_step(mut daemon_s, 720.0, 480.0)
-    let daemon_footer = layout_rect_of(daemon_w, id_footer()) ?? ui.Rect.zero()
-    let daemon_status = layout_rect_of(daemon_w, id_footer_status()) ?? ui.Rect.zero()
-    let daemon_width = layout_text_width("Daemon connection lost", TYPE_META_SIZE, ui.FACE_REGULAR)
-    assert layout_rect_inside(daemon_footer, daemon_status)
-    assert daemon_status.w >= daemon_width - 0.01
-    assert layout_text_of(daemon_w, id_footer_status()) is .Some("Daemon connection lost")
+    assert layout_rect_of(daemon_w, id_footer()) is .Some(_)
+    assert layout_rect_of(daemon_w, id_footer_status()) is .None
 }
 
 test "resize keeps query selection focus and preview intent and rebuilds the list only when height changes" {
@@ -868,11 +970,12 @@ test "responsive picker scenes keep controls inside the viewport without overlap
         assert first_row.h == PICKER_ROW_HEIGHT
         assert first_row.w == listpane_rect.w
         assert layout_rect_inside(listpane_rect, first_row)
-        let row_title = layout_rect_of(w, id_row_text(0u64, "title")) ?? ui.Rect.zero()
-        let row_detail = layout_rect_of(w, id_row_text(0u64, "detail")) ?? ui.Rect.zero()
+        let row_title = layout_rect_of(w, id_row_title(0u64)) ?? ui.Rect.zero()
         assert layout_rect_inside(first_row, row_title)
-        assert layout_rect_inside(first_row, row_detail)
-        assert !layout_rect_overlap(row_title, row_detail)
+        let first_pin = layout_rect_of(w, id_row_pin(0u64)) ?? ui.Rect.zero()
+        assert first_pin.w == PIN_SLOT_WIDTH
+        assert layout_rect_inside(first_row, first_pin)
+        assert layout_rect_of(w, id_row_pin(1u64)) is .None
 
         for i in 0..targets.len() {
             for j in i + 1u64..targets.len() {

@@ -24,17 +24,17 @@ priv fn handle_search_response(
     policy: SelectionPolicy,
 ) -> bool {
     if response.error is .Some(_) {
-        s.status = .Some("Search failed")
+        s.status = .Some(STATUS_SEARCH_FAILED)
         return true
     }
     match response.result {
         .Some(body) => match body {
             .Search(results) => s.apply_search(move results, policy),
             .Status(_) | .Preview(_) | .Copy(_) | .Pin(_) | .Delete(_) | .Pause(_) | .Resume(_) | .Clear(_) | .Doctor(_) | .Subscribe(_) => {
-                s.status = .Some("Unexpected search response")
+                s.status = .Some(STATUS_SEARCH_FAILED)
             }
         }
-        .None => s.status = .Some("Empty search response"),
+        .None => s.status = .Some(STATUS_SEARCH_FAILED),
     }
     true
 }
@@ -58,17 +58,17 @@ priv fn handle_preview_response(mut s: PickerState, move response: procheiro_cor
 
 priv fn handle_pin_response(mut s: PickerState, move response: procheiro_core.Response) -> bool {
     if response.error is .Some(_) {
-        s.status = .Some("Pin failed")
+        s.status = .Some(STATUS_PIN_FAILED)
         return true
     }
     match response.result {
         .Some(body) => match body {
             .Pin(result) => s.apply_pin_result(move result.entry),
             .Status(_) | .Search(_) | .Preview(_) | .Copy(_) | .Delete(_) | .Pause(_) | .Resume(_) | .Clear(_) | .Doctor(_) | .Subscribe(_) => {
-                s.status = .Some("Pin failed")
+                s.status = .Some(STATUS_PIN_FAILED)
             }
         }
-        .None => s.status = .Some("Pin failed"),
+        .None => s.status = .Some(STATUS_PIN_FAILED),
     }
     true
 }
@@ -114,7 +114,7 @@ priv fn fail_pending_actions(mut s: PickerState) -> bool {
     for action in actions {
         match action {
             .Copy { id: _ } => s.apply_copy_result(false),
-            .Pin { id: _, pinned: _ } => s.status = .Some("Pin failed"),
+            .Pin { id: _, pinned: _ } => s.status = .Some(STATUS_PIN_FAILED),
             .Delete { id } => s.apply_delete_result(id, false),
         }
     }
@@ -181,7 +181,7 @@ priv fn pump_action(mut s: PickerState, mut client: Client, move action: PickerA
             .Err(error) => {
                 let _ = error
                 s.mark_daemon_unavailable(DAEMON_LOST)
-                s.status = .Some("Pin failed")
+                s.status = .Some(STATUS_PIN_FAILED)
                 true
             }
         },

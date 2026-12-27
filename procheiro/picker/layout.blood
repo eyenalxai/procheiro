@@ -11,6 +11,9 @@ pub const PICKER_MIN_FEATURE_HEIGHT: f32 = 280.0
 /// Filter fallback outline advance at the 13 pt UI body baseline.
 pub const FILTER_OUTLINE_FALLBACK_ADVANCE: f32 = 7.0
 
+/// Help sheet content width threshold for two columns; below it the bindings use one column.
+pub const HELP_TWO_COLUMN_MIN_WIDTH: f32 = 420.0
+
 pub const SIDE_MIN_CONTENT_WIDTH: f32 = 612.0
 pub const SIDE_MIN_BODY_HEIGHT: f32 = 180.0
 pub const STACKED_MIN_CONTENT_WIDTH: f32 = 280.0
@@ -32,6 +35,12 @@ pub enum FilterLayout {
     Row
     Grid
     Trigger
+}
+
+@derive(Copy, Eq, Show)
+pub enum HelpColumns {
+    One
+    Two
 }
 
 /// Measured filter geometry for the active label face: six chip widths, their total row
