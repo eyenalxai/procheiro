@@ -1346,7 +1346,6 @@ test "rows are single-line measured targets with middle truncation and one label
             assert pin_rect.w == PIN_SLOT_WIDTH
             let spoken = w.a11y.speak(pin_id)
             assert spoken.starts_with("Pinned")
-            assert !spoken.contains("image")
         } else {
             assert w.slab.v.decl.find(pin_id) is .None
         }

@@ -199,7 +199,7 @@ priv fn draw_list_row(
         v.text_box("title", title, .Fill, .Fixed(ROW_TITLE_HEIGHT), title_style)
         if entry.pinned {
             v.text_box("pin", ROW_PIN, .Fixed(PIN_SLOT_WIDTH), .Fixed(ROW_TITLE_HEIGHT), pin_style)
-            v.describe_label(ROW_PIN_LABEL)
+            v.describe_image(ROW_PIN_LABEL)
         }
     }
     v.on_click(Msg.Select(row))

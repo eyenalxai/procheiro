@@ -14,8 +14,8 @@
 let
   releases = {
     "0.0.24" = {
-      commit = "b6682ab73230ad0c31f378f0ee7a17f05521fdb8";
-      sourceHash = "sha256-4eQCzwH7CDrt/N9yd0SjPQPMvUUBqRpSbEwSqMAKiGQ=";
+      commit = "41b020de0f8213cccfbd1d538d937ca0eb4b9c1a";
+      sourceHash = "sha256-iLFovwUeOrIohBL1ucCvyhvwCU0q/QbEeVhTmy5f83M=";
       archives = {
         x86_64-linux = {
           file = "blood-0.0.24-linux-x86_64.tar.gz";
