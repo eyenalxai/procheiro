@@ -1,7 +1,7 @@
 /// Procheiro root workspace: shared core library. The single `procheiro` binary
 /// links the UI native sources and Wayland data-control shim, so it builds in an
-/// isolated workspace because Blood 0.0.19 cannot compile external fetched `ui` C
-/// sources here; run `procheiro/verify.sh` or `procheiro/build.sh`.
+/// isolated workspace with local Blood packages; run `procheiro/verify.sh` or
+/// `procheiro/build.sh`.
 Workspace {
     members: ["procheiro-core"]
     grants: [

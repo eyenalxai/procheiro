@@ -21,7 +21,7 @@ blood lint
 ./procheiro/verify.sh
 ```
 
-Observed with Blood 0.0.19, Clang 23.1.5, Hyprland 0.57.2, and Omarchy 4.6.2:
+Observed with Blood 0.0.24, Clang 23.1.5, Hyprland 0.57.2, and Omarchy 4.6.2:
 
 - `blood check` -> `ok: check` (exit 0).
 - `blood test` -> `ok listed=0 picked=83 executed=83 passed=83 failed=0 skipped=0 refused=0` (exit 0).
@@ -220,7 +220,7 @@ Render and inspect picker states without opening a window on Hyprland:
 ./procheiro/harness/headless_picker_preview.sh -o bin/picker-preview.png --type git
 ```
 
-Observed with Blood 0.0.19 and the current worktree:
+Observed with Blood 0.0.24 and the current worktree:
 
 - `./procheiro/build.sh --verify -o /tmp/opencode/proch-verify-built` ->
   `ok: check`, `ok listed=0 picked=116 executed=116 passed=116 failed=0 skipped=0
