@@ -16,10 +16,9 @@
 #
 # Environment overrides:
 #   PROCHEIRO_BIN  prebuilt single binary (skip the build step)
-#   BLOOD_SRC      local Blood checkout (default /home/ulezot/Projects/other/blood)
-#   BLOOD_CC       compiler wrapper (default $HOME/.local/bin/wgpu-cc)
-#   PROCHEIRO_LIVE_TMP  temp parent dir (default /tmp/opencode)
-#   PROCHEIRO_BUILD_TMP build temp parent (default /tmp/opencode)
+#   BLOOD_SRC, BLOOD_CC  build inputs supplied by `nix develop` (or set explicitly)
+#   PROCHEIRO_LIVE_TMP  temp parent dir (default $TMPDIR or /tmp)
+#   PROCHEIRO_BUILD_TMP build temp parent (default $TMPDIR or /tmp)
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)

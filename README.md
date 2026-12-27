@@ -36,21 +36,6 @@ Paths:
   fallback to `wlr-data-control-unstable-v1` v2; both are advertised by
   Hyprland 0.57.2 (tested on Omarchy 4.6.2 / Hyprland 0.57.2). X11, GNOME, KDE,
   macOS, and Windows are out of scope.
-- **Blood v0.0.24** on `PATH` (`blood --version` prints `blood 0.0.24 ...`). The
-  lockfile pins the Blood packages (`sql`, `sql.sqlite`, `bsqlite`, `fuzzy`,
-  `regex`, `image`). The single binary also builds against the UI packages from
-  a local Blood source checkout (see `BLOOD_SRC` below).
-- **Clang**: Blood requires Clang 16+; `pkg/ui` requires Clang 19+ (verified
-  here with Clang 23.1.5). `pkg/ui` also needs development headers and
-  libraries for Wayland client, XCB/XCB-RandR, xkbcommon, FreeType, HarfBuzz,
-  and Fontconfig. For example on Arch/Omarchy: `wayland` (libwayland-client
-  headers and `wayland-scanner`), `libxkbcommon`, `libxcb`, `freetype2`,
-  `harfbuzz`, `fontconfig`, and `clang`. The single binary also links
-  `libwayland-client` directly and uses the checked-in generated data-control
-  protocol sources; regenerate them only if protocols change (see
-  `procheiro/harness/regen_wayland_bindings.sh`, requiring `wayland-scanner`).
-  Because `procheiro` links the UI stack, every mode—picker, CLI, and
-  `serve`—needs these desktop libraries at runtime.
 - Linux x86-64-v3 or arm64 as supported by Blood. `glibc` 2.27+.
 - For clipboard-backed live tests and acceptance: `wl-clipboard` (`wl-copy`,
   `wl-paste`), `wtype`, `hyprctl` in the active Hyprland session, and `python3`.
@@ -58,63 +43,52 @@ Paths:
   `wl-clipboard`. These tools are used by the harnesses/acceptance, not required
   by the picker UI itself.
 
-### wgpu-native v29 for `procheiro`
+### Nix flake toolchain
 
-The single `procheiro` binary renders the picker through `pkg/ui`'s
-wgpu-native v29 Vulkan backend. Install wgpu-native v29 under
-`~/.local/wgpu-native` with the headers at
-`~/.local/wgpu-native/include/webgpu/{webgpu.h,wgpu.h}` and the shared library
-at `~/.local/wgpu-native/lib/libwgpu_native.so` (plus its versioned symlinks and
-any metadata shipped by the release).
+The repository owns a Nix flake (`flake.nix` and `flake.lock`) pinned to the
+host's nixpkgs 26.11 revision and Blood v0.0.24 source commit
+`41b020de0f8213cccfbd1d538d937ca0eb4b9c1a`. It provides:
 
-Blood clears `CPATH`/`C_INCLUDE_PATH` for native packages, so pass the wgpu
-include/library/rpath flags through a compiler wrapper at
-`~/.local/bin/wgpu-cc`:
+- `nix develop`: a dev shell with Blood 0.0.24, the pinned Blood source and
+  package cache, a generated compiler wrapper with wgpu-native v29 headers and
+  libraries plus the UI headers/libraries, and `sway`, `wtype`, `grim`,
+  `python3`, `wl-clipboard`, `wayland-scanner`, and `pkg-config`.
+- `nix build`: the single `procheiro` binary at `result/bin/procheiro`.
+- `nix flake check`: safe headless checks for `procheiro-core` and `procheiro`
+  (`blood check`, `blood test`, `blood lint`), never the live Hyprland or
+  clipboard smokes.
+- `nix run .#`: the built `procheiro` binary.
 
-```sh
-#!/bin/sh
-prefix="$HOME/.local/wgpu-native"
-exec clang -DUI_LINUX_HAS_WGPU=1 -I"$prefix/include" -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" "$@"
-```
+The pinned toolchain uses Clang 21.1.8 (Blood requires Clang 16+; `pkg/ui`
+requires Clang 19+), `wgpu-native` 29.0.1.1, and NixOS 26.11 nixpkgs. The single
+binary links `libwayland-client` directly and the UI stack through wgpu-native,
+so every mode (picker, CLI, and `serve`) needs those desktop libraries at
+runtime. Regenerate checked-in protocol bindings only when protocols change
+with `procheiro/harness/regen_wayland_bindings.sh` (requires `wayland-scanner`).
 
-```sh
-chmod 0755 ~/.local/bin/wgpu-cc
-export BLOOD_CC="$HOME/.local/bin/wgpu-cc"
-```
+For non-Nix environments the scripts accept explicit `BLOOD_SRC` (a Blood
+v0.0.24 source checkout with `pkg/{ui,abi,color,gpu,motion,toml}`) and
+`BLOOD_CC` (a compiler wrapper adding wgpu-native v29 and UI library
+include/link flags); no per-user wrapper paths are assumed. On such systems,
+provide the equivalent native Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig
+headers and libraries.
 
-`BLOOD_CC` is needed to build `procheiro` (and for `procheiro/verify.sh` and
-live harnesses unless a prebuilt `PROCHEIRO_BIN` is supplied). The wrapper bakes
-an rpath into the binary so it finds `libwgpu_native.so` at runtime without
-setting `LD_LIBRARY_PATH`.
+### Local Blood source and isolated workspace
 
-### Local Blood source (`BLOOD_SRC`)
-
-The root `workspace.blood` contains only `procheiro-core`. `procheiro/build.sh`
-(used by `procheiro/verify.sh`, the live smoke harnesses, and the acceptance
-script) assembles a temporary isolated workspace from:
+The root `workspace.blood` contains only `procheiro-core`. Blood 0.0.24 resolves
+its UI packages as local workspace members, so `procheiro/build.sh` (used by
+`procheiro/verify.sh`, the live smoke harnesses, and acceptance) assembles a
+temporary workspace from:
 
 - `procheiro-core/`, `procheiro/`, and `package.lock` from this repo;
-- the local Blood 0.0.24 checkout's `pkg/abi`, `pkg/color`, `pkg/gpu`,
-  `pkg/motion`, `pkg/ui`, `pkg/toml`, and optional `pkg/verify` (copied from
-  `BLOOD_SRC`, default `/home/ulezot/Projects/other/blood`).
+- the pinned Blood 0.0.24 source's `pkg/abi`, `pkg/color`, `pkg/gpu`,
+  `pkg/motion`, `pkg/ui`, `pkg/toml`, and optional `pkg/verify` (read from
+  `BLOOD_SRC`, supplied by `nix develop`).
 
-Set `BLOOD_SRC` to a local Blood 0.0.24 source checkout that has those packages,
-together with `BLOOD_CC`:
-
-```sh
-export BLOOD_SRC=/path/to/blood
-export BLOOD_CC="$HOME/.local/bin/wgpu-cc"
-test -d "$BLOOD_SRC/pkg/ui" && test -d "$BLOOD_SRC/pkg/toml" && test -d "$BLOOD_SRC/pkg/abi"
-test -d "$BLOOD_SRC/pkg/color" && test -d "$BLOOD_SRC/pkg/gpu" && test -d "$BLOOD_SRC/pkg/motion"
-```
-
-The temporary workspace is created under `/tmp/opencode` (override with
-`PROCHEIRO_BUILD_TMP`) and removed on exit. The default `BLOOD_SRC` path
-`/home/ulezot/Projects/other/blood` is a convenience for this host; set
-`BLOOD_SRC` to your local Blood source checkout on other machines (all build,
-verify, and live scripts honor the override). The root workspace commands
-(`blood check`, `blood test`, `blood lint`) cover only `procheiro-core`; use
-`procheiro/build.sh` and `procheiro/verify.sh` for the single binary.
+The temporary workspace is created under `${PROCHEIRO_BUILD_TMP:-${TMPDIR:-/tmp}}`
+and removed on exit. The root workspace commands (`blood check`, `blood test`,
+`blood lint`) cover only `procheiro-core`; use `procheiro/verify.sh` or
+`procheiro/build.sh` for the single binary.
 
 ### Hyprland session
 
@@ -127,39 +101,50 @@ verify, and live scripts honor the override). The root workspace commands
 - The picker requires a working Vulkan driver and the wgpu-native v29 library
   described above.
 
-## Build
+## Build and checks
 
-From the repository root:
-
-```sh
-blood check
-blood test
-blood lint
-```
-
-That checks the `procheiro-core` workspace. Build the single binary in its
-isolated workspace (requires `BLOOD_SRC` and `BLOOD_CC` as above):
+Enter the Nix dev shell for the pinned toolchain and headless tools:
 
 ```sh
-./procheiro/build.sh
+nix develop
 ```
 
-`procheiro/build.sh` writes `bin/procheiro` by default (`-o OUT` overrides the
-path), links both the UI/wgpu-native stack and the Wayland data-control shim, and
-produces only that one binary. `procheiro/verify.sh` runs the package health
-checks and live layer-shell smoke as well:
+Inside the shell:
 
 ```sh
-BLOOD_SRC=/path/to/blood \
-BLOOD_CC="$HOME/.local/bin/wgpu-cc" \
-./procheiro/verify.sh
+./procheiro/verify.sh          # safe default: core + procheiro check/test/lint
+./procheiro/verify.sh build    # build bin/procheiro
+./procheiro/verify.sh gallery -o bin/ui-gallery
+./procheiro/verify.sh preview -o bin/picker-preview.png --type git
 ```
 
-`verify.sh` runs `blood check procheiro`, `blood test procheiro`,
-`blood lint procheiro`, builds the single binary, and runs
-`procheiro/harness/live_smoke.sh` against a fake server over a temporary Unix
-socket. Its temporary workspace is removed on exit. A fresh copy of this repo
-excluding `.blood/` builds with these same commands.
+Outside the shell, use the flake outputs directly:
+
+```sh
+nix build                      # result/bin/procheiro
+nix flake check                # safe headless core and package checks
+nix run .# -- --version
+nix run .#check                # same safe checks
+nix run .#build                # writes bin/procheiro
+nix run .#gallery              # writes bin/ui-gallery/*.png
+nix run .#preview -- -o bin/picker-preview.png --type git
+```
+
+`blood check`, `blood test`, and `blood lint` at the repository root cover only
+`procheiro-core`; `verify.sh check` runs those and the isolated `procheiro`
+package checks, without opening a window or touching the clipboard.
+`procheiro/build.sh` remains the isolated-workspace builder used by the flake
+and scripts: `--check` runs package checks only, `--verify` adds a build, and
+`--gallery` renders the gallery. `verify.sh build` passes arguments to
+`build.sh`, writes `bin/procheiro` by default (`-o OUT` overrides the path), and
+links both the UI/wgpu-native stack and the Wayland data-control shim.
+
+`verify.sh` subcommands: `check` (default), `build`, `gallery`, `headless`,
+`preview`, `live`, and `acceptance`. Only `live` and `acceptance` open a
+visible layer on Hyprland or take keyboard focus; `acceptance` also uses the
+real clipboard and clears it on exit. `procheiro/build.sh` and
+`procheiro/verify.sh` remove their temporary workspaces on exit. A fresh copy
+of this repository builds with the same flake and script commands.
 
 ## Install
 
@@ -267,7 +252,7 @@ systemd-analyze --user verify ~/.config/systemd/user/procheiro.service
 directory containing `.local/bin/procheiro`:
 
 ```sh
-tmp=$(mktemp -d /tmp/opencode/proch-unit.XXXXXX)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/proch-unit.XXXXXX")
 mkdir -p "$tmp/.local/bin"
 cp bin/procheiro "$tmp/.local/bin/procheiro"
 HOME="$tmp" systemd-analyze --user verify packaging/systemd/procheiro.service
@@ -445,21 +430,24 @@ unacceptable. They use temporary state/runtime/config/home/cache directories
 and verify host configuration is unchanged.
 
 The picker fake-server smoke (`procheiro/harness/live_smoke.sh`, also run by
-`procheiro/verify.sh`) requires `WAYLAND_DISPLAY`, `hyprctl`, `wtype`, and
+`procheiro/verify.sh live`) requires `WAYLAND_DISPLAY`, `hyprctl`, `wtype`, and
 `python3`, and never reads or writes the real clipboard. Building `procheiro`
-additionally requires `blood`, `BLOOD_SRC`, and `BLOOD_CC` unless a prebuilt
-`PROCHEIRO_BIN` is supplied.
+additionally requires `blood`, `BLOOD_SRC`, and `BLOOD_CC` (provided by `nix
+develop`) unless a prebuilt `PROCHEIRO_BIN` is supplied.
 
 ### End-to-end acceptance
 
+Inside the dev shell:
+
 ```sh
-BLOOD_SRC=/path/to/blood \
-BLOOD_CC="$HOME/.local/bin/wgpu-cc" \
-./scripts/acceptance.sh
+./procheiro/verify.sh acceptance
+# or: ./scripts/acceptance.sh
 ```
 
-With the default paths (`BLOOD_SRC=/home/ulezot/Projects/other/blood`,
-`BLOOD_CC=$HOME/.local/bin/wgpu-cc`), those two exports can be omitted.
+`scripts/acceptance.sh` builds via `procheiro/build.sh` unless `PROCHEIRO_BIN`
+is supplied; inside `nix develop`, `BLOOD_SRC` and `BLOOD_CC` are provided.
+Without `PROCHEIRO_BIN`, the equivalent exports can be set explicitly on a
+non-Nix host.
 
 The acceptance script:
 
@@ -529,52 +517,58 @@ below for visual inspection.
   `PROCHEIRO_BIN` is supplied. It launches `procheiro` with no arguments against
   a fake server over a temporary Unix socket: typed query, Changed-event
   refresh, copy, image preview upload, and layer cleanup.
-- `procheiro/verify.sh` runs `procheiro` check/test/lint/build and then
-  `live_smoke.sh`; it accepts `BLOOD_SRC`, `BLOOD_CC`, and
-  `PROCHEIRO_BUILD_TMP` and uses the same fake-server, non-clipboard smoke.
+- `procheiro/verify.sh live` runs `live_smoke.sh` against the same fake-server,
+  non-clipboard smoke; the default `procheiro/verify.sh` command runs safe
+  headless checks only. Builds need `blood`, `BLOOD_SRC`, and `BLOOD_CC`
+  (provided by `nix develop`) unless `PROCHEIRO_BIN` is supplied.
 
-Temporary directories default to `/tmp/opencode`: `PROCHEIRO_LIVE_TMP` controls
-run directories for `procheiro/harness/live_smoke.sh`,
+Temporary directories default to `${TMPDIR:-/tmp}`. The dev shell sets
+`TMPDIR=/tmp` so test-created Unix socket paths stay under the 108-byte
+`sun_path` limit. `PROCHEIRO_LIVE_TMP` controls run directories for
+`procheiro/harness/live_smoke.sh`,
 `procheiro/harness/headless_picker_preview.sh`, and the
 `live_smoke_common.sh`-based scripts, while `PROCHEIRO_BUILD_TMP` controls build
-workspaces in `procheiro/build.sh`, `procheiro/build.sh --gallery`,
-`procheiro/verify.sh`, `procheiro/harness/live_smoke.sh`,
+workspaces in `procheiro/build.sh`, `procheiro/verify.sh`,
+`procheiro/harness/live_smoke.sh`,
 `procheiro/harness/live_picker_daemon_smoke.sh`,
 `procheiro/harness/headless_picker_preview.sh`, and `scripts/acceptance.sh`.
 
 ### Windowless UI previews
 
-These commands render picker PNGs without opening a window on Hyprland and
-without modifying the live clipboard, daemon, or user state:
+These commands render picker PNGs without appearing on the live Hyprland
+session or modifying the live clipboard, daemon, or user state:
 
 ```sh
-# 16 deterministic 720x480 picker states -> bin/ui-gallery/*.png
+# 16 gallery states -> bin/ui-gallery/*.png (default preview)
+./procheiro/verify.sh gallery -o bin/ui-gallery
 ./procheiro/harness/render_ui_gallery.sh
 
 # Real picker + fake daemon in isolated headless Sway -> bin/picker-preview.png
+./procheiro/verify.sh preview -o bin/picker-preview.png --type git
 ./procheiro/harness/headless_picker_preview.sh -o bin/picker-preview.png --type git
 ```
 
 `render_ui_gallery.sh` delegates to `procheiro/build.sh --gallery`, which
-assembles the isolated workspace, enables the opt-in gallery test with
-`PROCHEIRO_GALLERY_OUT`, runs `blood test procheiro -k gallery --show-output`
-with cached verdicts disabled, and lists the PNGs in `bin/ui-gallery`. The test
-builds constructed `PickerState` screens through `ui.Window.open(..., .Headless)`,
-`present_offscreen`, and `Window.screenshot` using `Palette.fallback()` (and
-`Palette.fallback_for(.Light)` for the light-theme state), with no daemon, store,
-or host theme input. It requires Linux, wgpu-native v29/Vulkan, and the usual
-`BLOOD_SRC` and `BLOOD_CC` build prerequisites; no `WAYLAND_DISPLAY` or Hyprland
-session is needed. Normal `blood test procheiro` runs return immediately when
-`PROCHEIRO_GALLERY_OUT` is unset.
+assembles the isolated workspace, clears old PNGs in the output directory,
+enables the opt-in gallery test with `PROCHEIRO_GALLERY_OUT`, runs `blood test
+procheiro -k gallery --show-output` with cached verdicts disabled, checks that
+16 PNGs were produced, and lists them. The test builds constructed `PickerState`
+screens through `ui.Window.open(..., .Headless)`, `present_offscreen`, and
+`Window.screenshot` using `Palette.fallback()` (and `Palette.fallback_for(.Light)`
+for the light-theme state), with no daemon, store, or host theme input. It
+requires the dev shell toolchain (wgpu-native v29/Vulkan and `BLOOD_SRC`/
+`BLOOD_CC`); no `WAYLAND_DISPLAY` or Hyprland session is needed. Normal `blood
+test procheiro` runs return immediately when `PROCHEIRO_GALLERY_OUT` is unset.
 
 `headless_picker_preview.sh` starts a private 0700 runtime/state/config/home/cache
-tree, runs Sway with `WLR_BACKENDS=headless WLR_RENDERER=gles2
-WLR_LIBINPUT_NO_DEVICES=1`, serves the fake daemon
-fixtures over the private socket, launches the real picker, optionally types
-text (`--type TEXT`) or sends one key (`--key KEY`) with `wtype`, and captures
-the centered 720x480 region with `grim` (the single `HEADLESS-1` output sits at the
-layout origin). It requires `sway`, `grim`, `wtype`,
-`python3`, and either `PROCHEIRO_BIN` or build prerequisites; available Omarchy
+tree, runs Sway with `WLR_BACKENDS=headless`, `WLR_RENDERER=pixman` (override
+with `WLR_RENDERER`), `WLR_HEADLESS_OUTPUTS=1`, pinned scale 1, and
+`WLR_LIBINPUT_NO_DEVICES=1`, serves the fake daemon fixtures over the private
+socket, launches the real picker, waits for its initial search request, optionally
+types text (`--type TEXT`) and waits for the resulting search request, or sends
+one key (`--key KEY`) with `wtype`, and captures the centered 720x480 region
+with `grim`. It requires `sway`, `grim`, `wtype`, `python3`, and either
+`PROCHEIRO_BIN` or the build toolchain from `nix develop`; available Omarchy
 theme token files (`colors.toml`, `shell.toml`) are copied read-only into the
 private state directory so previews keep the current palette. The output
 defaults to `bin/picker-preview.png` and can be overridden with `-o OUT`.
@@ -583,17 +577,24 @@ Temporary work directories are removed on exit.
 ### Verification commands and troubleshooting
 
 ```sh
-# Compiler/toolchain and build prerequisites
+# Toolchain and build inputs (inside `nix develop`)
+nix develop
 blood --version
-clang --version
-test -x "$BLOOD_CC" && echo "BLOOD_CC ok"
-test -d "$BLOOD_SRC/pkg/ui" && test -d "$BLOOD_SRC/pkg/abi" && test -d "$BLOOD_SRC/pkg/color" && test -d "$BLOOD_SRC/pkg/gpu" && test -d "$BLOOD_SRC/pkg/motion" && test -d "$BLOOD_SRC/pkg/toml" && echo "BLOOD_SRC ok"
+test -x "$BLOOD_CC" && test -d "$BLOOD_SRC/pkg/ui" && echo "toolchain ok"
 
-# Blood checks for the root workspace (core)
-blood check && blood test && blood lint
-
-# Single binary check/test/lint/build + live fake-server smoke
+# Safe checks (core + package), gallery, preview, harnesses
 ./procheiro/verify.sh
+./procheiro/verify.sh gallery -o bin/ui-gallery
+./procheiro/verify.sh preview -o bin/picker-preview.png --type git
+./procheiro/verify.sh headless
+
+# Or from outside the shell
+nix flake check
+nix build
+
+# Opt-in live checks (visible layer/focus; acceptance uses the real clipboard)
+./procheiro/verify.sh live
+./procheiro/verify.sh acceptance
 
 # Unit syntax and live server diagnostics (optional unit; clients auto-start the server)
 systemd-analyze --user verify ~/.config/systemd/user/procheiro.service
@@ -608,10 +609,11 @@ hyprctl layers -j | grep procheiro
 
 Common failures:
 
-- **`missing blood on PATH` / `missing BLOOD_CC wrapper` / `BLOOD_SRC=... has no pkg/ui`**: install Blood 0.0.24, create the `~/.local/bin/wgpu-cc` wrapper, and point `BLOOD_SRC` at a local Blood 0.0.24 checkout with `pkg/ui`, `pkg/abi`, `pkg/color`, `pkg/gpu`, `pkg/motion`, and `pkg/toml`.
-- **`BLOOD_SRC=... has no pkg/color|gpu|motion` or workspace dependency errors**: point `BLOOD_SRC` at a Blood 0.0.24 checkout matching the compiler; `procheiro/build.sh`/`procheiro/verify.sh` copy those UI dependency packages into the isolated workspace.
+- **`missing blood on PATH` / `missing BLOOD_CC` / `missing BLOOD_SRC`**: run inside the dev shell (`nix develop`), or on a non-Nix host set `BLOOD_SRC` to a Blood v0.0.24 source checkout and `BLOOD_CC` to a compiler wrapper with the wgpu-native v29 and UI include/link flags.
+- **`BLOOD_SRC=... has no pkg/color|gpu|motion` or workspace dependency errors**: point `BLOOD_SRC` at a Blood v0.0.24 source checkout matching the compiler; the dev shell pins the exact source commit and copies those UI dependency packages into the isolated workspace.
 - **`procheiro: failed to open layer surface`**: no Hyprland/Wayland layer-shell session (or `WAYLAND_DISPLAY` is wrong). Check `hyprctl version` and `WAYLAND_DISPLAY`.
-- **Picker shows a missing-renderer error**: built without wgpu-native v29 or without `BLOOD_CC`; verify `~/.local/wgpu-native/include/webgpu` and `~/.local/wgpu-native/lib/libwgpu_native.so`, and build through `BLOOD_CC`.
+- **Picker shows a missing-renderer error or gallery fails to open a headless window**: build through the flake dev shell (`nix develop` / `nix build`) so wgpu-native v29 and the Vulkan loader wrapper are linked, and confirm a Vulkan driver is available (RADV or Mesa llvmpipe on NixOS).
+- **CLI package tests fail with `std.sys.IoError` in `blood test procheiro`**: `TMPDIR` is too long for the test Unix socket paths; use the dev shell or set a short temp root such as `TMPDIR=/tmp`.
 - **`daemon: Wayland connection failed`**: start inside Hyprland with `WAYLAND_DISPLAY` pointing at the live compositor; verify the compositor advertises data-control (`hyprctl version`, `ext-data-control-v1`/`wlr-data-control`).
 - **Systemd unit skipped / inactive with condition failure**: `WAYLAND_DISPLAY` is not in the user manager environment; check `systemctl --user show-environment | grep WAYLAND_DISPLAY`, run inside the graphical session, or import the environment in your session setup. `PartOf=graphical-session.target` stops it on session exit.
 - **`daemon: another daemon is already running`**: a foreground `procheiro serve`
@@ -631,4 +633,4 @@ Common failures:
   mode (`0600`) and `journalctl --user -u procheiro.service`. Human CLI mode
   prints `Starting background server...` on stderr when it spawns; `--json`
   mode stays silent.
-- **`acceptance.sh` fails prerequisites**: it exits 2 with the missing tool/path; install `wl-clipboard`, `wtype`, `python3`, run inside Hyprland, and export `BLOOD_SRC`/`BLOOD_CC` or pass `PROCHEIRO_BIN`.
+- **`acceptance.sh` fails prerequisites**: it exits 2 with the missing tool/path; enter `nix develop` (provides `python3`, `wtype`, and build inputs), run inside Hyprland, or pass `PROCHEIRO_BIN` with `wl-clipboard` installed.

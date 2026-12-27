@@ -1,41 +1,50 @@
 # Verification and acceptance notes
 
 Commands and observed outcomes for the single-binary `procheiro`, systemd user
-unit, and acceptance work. Re-run these on a live Hyprland session after changes.
+unit, and acceptance work.
 
-`procheiro/verify.sh`, `scripts/acceptance.sh`, and the live smoke harnesses
-intentionally open the picker layer on the live Hyprland output and take keyboard
-focus. Use the windowless previews described at the end of this document for
-visual inspection without opening a window.
+`./procheiro/verify.sh` defaults to safe headless checks. `./procheiro/verify.sh live`,
+`./procheiro/verify.sh acceptance`, `scripts/acceptance.sh`, and the live smoke
+harnesses intentionally open the picker layer on the live Hyprland output and take
+keyboard focus. Use the invisible previews described at the end of this document for
+visual inspection without appearing on the live session.
 
-## Fresh build from a clean copy
+## Fresh build and headless checks from a clean copy
 
-Run from a copy of the repository with `.blood/` excluded:
+Enter the Nix dev shell (`nix develop`) or use the flake outputs directly:
 
 ```sh
-blood check
-blood test
-blood lint
-
-./procheiro/build.sh -o bin/procheiro
+nix flake check
 ./procheiro/verify.sh
+./procheiro/verify.sh gallery -o /tmp/proch-gallery
+./procheiro/verify.sh preview -o /tmp/proch-picker-preview.png --type git
+./procheiro/verify.sh headless
 ```
 
-Observed with Blood 0.0.19, Clang 23.1.5, Hyprland 0.57.2, and Omarchy 4.6.2:
+Observed on NixOS 26.11 (Blood 0.0.24, Clang 21.1.8, nixpkgs rev
+`a70507a5bf7d2cf17e49402ec3da4471a4d2867d`, Hyprland 0.57.2, Mesa/RADV):
 
-- `blood check` -> `ok: check` (exit 0).
-- `blood test` -> `ok listed=0 picked=83 executed=83 passed=83 failed=0 skipped=0 refused=0` (exit 0).
-- `blood lint` -> exit 0 (advisory lint entries are reported from workspace
-  dependencies and existing harness code; no errors).
-- `./procheiro/build.sh --verify -o bin/procheiro` -> `procheiro` check ok,
-  115 tests passed, `ok: 0 lint findings`, and `procheiro built: bin/procheiro`;
-  the resulting binary links both `libwgpu_native.so` and
-  `libwayland-client.so.0`.
-- `./procheiro/verify.sh` -> `procheiro` `blood check` ok, 115 tests passed,
-  `ok: 0 lint findings`, build ok, and
-  `live smoke ok: layer-shell=procheiro overlay, typed query=git, event refresh=2,
-  copy=id 1, image preview uploaded, layers cleaned up`, then
-  `verify ok: check, test, lint, build, live smoke`.
+- `nix flake check` -> both `checks.x86_64-linux.core` and
+  `checks.x86_64-linux.procheiro` built and passed in the sandbox: core 83
+  passed, package 116 passed, `0 lint findings`.
+- `nix build` -> built `procheiro 0.2.0`; `nix run .# -- --version` printed
+  `procheiro 0.2.0`.
+- `./procheiro/verify.sh` (default `check`) -> core `ok: check`, 83/83 tests,
+  `0 lint findings`; package `ok: check`, 116/116 tests, `0 lint findings`;
+  `verify ok: core and procheiro checks`.
+- `./procheiro/verify.sh gallery -o /tmp/...` -> 16 `720x480` PNGs `01-empty`
+  through `16-status-copied`, exit 0 (RADV warning only).
+- `./procheiro/verify.sh preview -o /tmp/... --type git` -> `720x480` PNG,
+  exit 0.
+- `./procheiro/verify.sh headless` -> `scripted compositor harness passed
+  (dynamic seats, cancellation, device removal, MIME bounds on ext and wlr)`
+  and `headless Wayland harness passed (ext and wlr protocol paths)`.
+- `procheiro/build.sh --gallery` clears old PNGs in the output directory and
+  requires exactly 16 outputs; normal `blood test procheiro` keeps the gallery
+  test early-returning when `PROCHEIRO_GALLERY_OUT` is unset.
+- The package tests require a short `TMPDIR` (the dev shell sets `/tmp`);
+  nested test Unix socket paths exceed the 108-byte `sun_path` limit under
+  longer temp roots.
 
 ## End-to-end acceptance
 
@@ -58,12 +67,12 @@ picker are running to assert neither process holds an INET socket.
 
 Missing prerequisites exit non-zero; for example `BLOOD_CC=/nonexistent/wgpu-cc
 ./scripts/acceptance.sh` exits 2 with
-`acceptance prerequisite missing: BLOOD_CC wrapper /nonexistent/wgpu-cc` before
-starting any server or temporary work.
+`acceptance prerequisite missing: BLOOD_CC wrapper /nonexistent/wgpu-cc is not executable`
+before starting any server or temporary work.
 
 ## Auto-start lifecycle verification
 
-Automated Blood tests (115 total in the single package) cover reuse without
+Automated Blood tests (116 total in the single package) cover reuse without
 spawn, detached spawn with bounded Status polling, concurrent fresh starts
 converging on one server, early lock-loss race tolerance, bounded failure
 reasons from early exit/stderr, timeout without hanging, human notice vs JSON
@@ -89,8 +98,8 @@ Live harnesses were exercised with `PROCHEIRO_BIN=bin/procheiro`:
   preview ready, search+copy, Ctrl+P pin, Delete delete, four clean closes,
   startup failure opened unavailable status with bounded reason, server
   shutdown, host config unchanged`.
-- `procheiro/harness/live_smoke.sh` is run by `procheiro/verify.sh` and passed
-  as recorded above.
+- `procheiro/harness/live_smoke.sh` is run by `./procheiro/verify.sh live` and
+  passed as recorded above.
 - `procheiro/harness/live_hyprland_smoke.sh` was invoked; it skipped because
   the host clipboard had no readable selection.
 - `procheiro/harness/run_fake_compositor.sh` -> `scripted compositor harness
@@ -108,7 +117,7 @@ Clipboard-backed live checks (`scripts/acceptance.sh`,
 used for the test payload and cleared on exit; host config (`~/.config/hypr`,
 `~/.config/omarchy`, `~/.config/systemd/user`, and `~/.local/state/procheiro`)
 is snapshotted before and after and must be unchanged.
-`procheiro/harness/live_smoke.sh` (also run by `procheiro/verify.sh`) uses a fake
+`procheiro/harness/live_smoke.sh` (also run by `./procheiro/verify.sh live`) uses a fake
 server over a temporary Unix socket and temporary runtime/log files, never reads
 or writes the real clipboard, and does not write host configuration.
 
@@ -118,7 +127,7 @@ Syntax check of the committed unit file with a temporary `HOME` containing the
 built single binary so `%h/.local/bin/procheiro` resolves:
 
 ```sh
-tmp=$(mktemp -d /tmp/opencode/proch-unit.XXXXXX)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/proch-unit.XXXXXX")
 mkdir -p "$tmp/.local/bin"
 cp bin/procheiro "$tmp/.local/bin/procheiro"
 HOME="$tmp" systemd-analyze --user verify packaging/systemd/procheiro.service
@@ -144,7 +153,7 @@ Hyprland session (the user manager must have `WAYLAND_DISPLAY` imported; the
 service overrides the runtime/state/config/home paths with the temporary tree):
 
 ```sh
-tmp=$(mktemp -d /tmp/opencode/proch22-systemd.XXXXXX)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/proch22-systemd.XXXXXX")
 mkdir -p "$tmp/state" "$tmp/config" "$tmp/home" "$tmp/cache" "$tmp/runtime"
 chmod 700 "$tmp" "$tmp/state" "$tmp/config" "$tmp/home" "$tmp/cache" "$tmp/runtime"
 case "$WAYLAND_DISPLAY" in
@@ -211,32 +220,37 @@ The committed unit was not installed or enabled under
 config file was left behind. The unit is `Type=simple` with no `.socket` unit;
 `RuntimeDirectory`/`UMask` and server socket binding produce owner-only modes.
 
-## Windowless UI previews
+## Invisible UI previews
 
-Render and inspect picker states without opening a window on Hyprland:
+Render and inspect picker states without appearing on the live Hyprland session:
 
 ```sh
+./procheiro/verify.sh gallery -o /tmp/proch-gallery
+./procheiro/verify.sh preview -o /tmp/proch-picker-preview.png --type git
+# or directly:
 ./procheiro/harness/render_ui_gallery.sh
-./procheiro/harness/headless_picker_preview.sh -o bin/picker-preview.png --type git
+./procheiro/harness/headless_picker_preview.sh -o /tmp/proch-picker-preview.png --type git
 ```
 
-Observed with Blood 0.0.24 and the current worktree:
+Observed with NixOS 26.11 (Blood 0.0.24, Clang 21.1.8) in the dev shell:
 
-- `./procheiro/build.sh --verify -o /tmp/opencode/proch-verify-built` ->
-  `ok: check`, `ok listed=0 picked=116 executed=116 passed=116 failed=0 skipped=0
-  refused=0`, `ok: 0 lint findings`, `procheiro built` (the gallery test returns
-  early when `PROCHEIRO_GALLERY_OUT` is unset).
-- `./procheiro/harness/render_ui_gallery.sh` -> 16 720x480 PNGs in
-  `bin/ui-gallery/` (`01-empty` through `16-status-copied`), including list,
-  query, filter, regex error, preview failure/hidden, unavailable daemon, image
+- `./procheiro/verify.sh gallery -o /tmp/proch-gallery` rendered 16 `720x480`
+  PNGs (`01-empty` through `16-status-copied`), including list, query, filter,
+  regex error, preview failure/hidden, unavailable daemon, image
   loading/decoding/failed/ready, long-list, light-theme, and copied-status
-  states. It ran with `WAYLAND_DISPLAY`, `DISPLAY`, and
-  `HYPRLAND_INSTANCE_SIGNATURE` unset and created no layer on Hyprland.
-- `./procheiro/harness/headless_picker_preview.sh -o /tmp/opencode/proch-preview-git.png --type git`
-  -> `headless picker preview: ...` and a 720x480 PNG showing the filtered
-  picker with the fake daemon preview. The same script with `--key Down`
-  (default build path) produced a 720x480 PNG and left no `sway` or fake-daemon
+  states. Old PNGs in the output directory are cleared first and the script
+  requires exactly 16 PNGs. The gallery test runs with `WAYLAND_DISPLAY`,
+  `DISPLAY`, and `HYPRLAND_INSTANCE_SIGNATURE` unset and creates no layer on
+  Hyprland.
+- `./procheiro/verify.sh preview -o /tmp/proch-picker-preview.png --type git`
+  -> `headless picker preview: ...` and a `720x480` PNG showing the filtered
+  picker with the fake daemon preview. It runs Sway with
+  `WLR_BACKENDS=headless`, `WLR_RENDERER=pixman`, `WLR_HEADLESS_OUTPUTS=1`,
+  scale 1, and `WLR_LIBINPUT_NO_DEVICES=1`, waits for the initial search request
+  and the post-typing search request, and leaves no `sway` or fake-daemon
   process running.
-- Hyprland layers/clients were unchanged during both windowless paths; the live
+- `./procheiro/verify.sh headless` passed both the scripted compositor harness
+  and the headless Wayland harness.
+- Hyprland layers/clients were unchanged during both preview paths; the live
   clipboard and `~/.local/state/procheiro` were not used. Temporary headless
   directories were removed on exit.

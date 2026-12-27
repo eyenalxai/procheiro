@@ -1,8 +1,8 @@
 #!/bin/sh
 # Live Hyprland layer-shell smoke for the Procheiro picker mode.
 #
-# Builds the single procheiro binary in a temporary isolated workspace from a local
-# Blood checkout when PROCHEIRO_BIN is not supplied, opens a fake server socket in a
+# Builds the single procheiro binary in a temporary isolated workspace (BLOOD_SRC
+# and BLOOD_CC from `nix develop`) when PROCHEIRO_BIN is not supplied, opens a fake server socket in a
 # temporary runtime directory, launches `procheiro` with no arguments, verifies the layer
 # appears, types into the focused search field with wtype, verifies the search
 # query and Changed event, presses Enter to copy, then runs a second picker to
@@ -13,15 +13,15 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 BUILD_SH="$ROOT/../build.sh"
-BLOOD_SRC="${BLOOD_SRC:-/home/ulezot/Projects/other/blood}"
-BLOOD_CC="${BLOOD_CC:-$HOME/.local/bin/wgpu-cc}"
+BLOOD_SRC="${BLOOD_SRC:-}"
+BLOOD_CC="${BLOOD_CC:-}"
 
 command -v hyprctl >/dev/null 2>&1 || { echo "skip: hyprctl unavailable" >&2; exit 2; }
 command -v wtype >/dev/null 2>&1 || { echo "skip: wtype unavailable" >&2; exit 2; }
 command -v python3 >/dev/null 2>&1 || { echo "skip: python3 unavailable" >&2; exit 2; }
 [ -n "${WAYLAND_DISPLAY:-}" ] || { echo "skip: WAYLAND_DISPLAY unset" >&2; exit 2; }
 
-WORK_BASE="${PROCHEIRO_LIVE_TMP:-/tmp/opencode}"
+WORK_BASE="${PROCHEIRO_LIVE_TMP:-${TMPDIR:-/tmp}}"
 mkdir -p "$WORK_BASE"
 WORK=$(mktemp -d "$WORK_BASE/proch-live.XXXXXX")
 RUN="$WORK/run"

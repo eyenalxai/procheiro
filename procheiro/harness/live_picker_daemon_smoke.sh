@@ -82,7 +82,8 @@ assert_layer_gone() {
 
 start_picker() {
     label="$1"
-    XDG_RUNTIME_DIR="$RUN" XDG_STATE_HOME="$STATE" WAYLAND_DISPLAY="$WAYLAND_ABS" \
+    XDG_RUNTIME_DIR="$RUN" XDG_STATE_HOME="$STATE" XDG_CONFIG_HOME="$CONFIG" \
+        HOME="$HOME_TMP" XDG_CACHE_HOME="$WORK/cache" WAYLAND_DISPLAY="$WAYLAND_ABS" \
         PROCHEIRO_PICKER_TRACE=1 "$PROCHEIRO_BIN" >"$WORK/$label.out" 2>"$WORK/$label.err" &
     PICKER_PID=$!
 }
