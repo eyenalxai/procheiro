@@ -136,6 +136,8 @@ EOF
 
 unset DISPLAY HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS WAYLAND_DISPLAY WAYLAND_SOCKET SWAYSOCK I3SOCK
 export XDG_RUNTIME_DIR="$RUN"
+# Keep Sway's Nix wrapper on its direct exec path so SWAY_PID is the compositor itself.
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$RUN/bus"
 export XDG_STATE_HOME="$STATE"
 export XDG_CONFIG_HOME="$CONFIG"
 export HOME="$HOMEDIR"
