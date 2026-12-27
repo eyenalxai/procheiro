@@ -113,22 +113,25 @@ priv fn id_filter_mode() -> ui.Id { ui.key("root").child("filters").child("mode"
 priv fn id_body() -> ui.Id { ui.key("root").child("body") }
 priv fn id_preview() -> ui.Id { ui.key("root").child("body").child("preview") }
 priv fn id_preview_sheet() -> ui.Id { ui.key("root").child("preview_sheet") }
-priv fn id_preview_scroll() -> ui.Id { ui.key("root").child("preview_sheet").child("preview_scroll") }
-priv fn id_preview_text() -> ui.Id { ui.key("root").child("preview_sheet").child("preview_scroll").child("preview_text") }
+priv fn id_preview_scroll() -> ui.Id { ui.key("root").child("preview_sheet").child("preview_stage").child("preview_scroll") }
+priv fn id_preview_text() -> ui.Id { id_preview_scroll().child("preview_text") }
 priv fn id_filter_sheet() -> ui.Id { ui.key("root").child("body").child("filter_sheet") }
 priv fn id_trigger() -> ui.Id { ui.key("root").child("filters").child("filter_trigger") }
 priv fn id_footer() -> ui.Id { ui.key("root").child("footer") }
 priv fn id_footer_status() -> ui.Id { ui.key("root").child("footer").child("status") }
 priv fn id_listpane() -> ui.Id { ui.key("root").child("body").child("listpane") }
 priv fn id_sheet_chip(name: str) -> ui.Id { ui.key("root").child("body").child("filter_sheet").child(name) }
-priv fn id_row(index: u64) -> ui.Id {
-    ui.Id.index(ui.key("root").child("body").child("listpane").child("rows"), index)
+priv fn id_row_slot(entry_id: u64) -> ui.Id {
+    ui.Id.index(ui.key("root").child("body").child("listpane").child("rows"), entry_id)
 }
-priv fn id_row_title(index: u64) -> ui.Id {
-    ui.Id.index(ui.key("root").child("body").child("listpane").child("rows"), index).child("title")
+priv fn id_row(entry_id: u64) -> ui.Id {
+    id_row_slot(entry_id).child("surface")
 }
-priv fn id_row_pin(index: u64) -> ui.Id {
-    ui.Id.index(ui.key("root").child("body").child("listpane").child("rows"), index).child("pin")
+priv fn id_row_title(entry_id: u64) -> ui.Id {
+    id_row(entry_id).child("title")
+}
+priv fn id_row_pin(entry_id: u64) -> ui.Id {
+    id_row(entry_id).child("pin")
 }
 priv fn id_chip_ids() -> [ui.Id; 6] {
     [
@@ -970,16 +973,16 @@ test "responsive picker scenes keep controls inside the viewport without overlap
         }
 
         let listpane_rect = layout_rect_of(w, id_listpane()) ?? ui.Rect.zero()
-        let first_row = layout_rect_of(w, id_row(0u64)) ?? ui.Rect.zero()
+        let first_row = layout_rect_of(w, id_row(1u64)) ?? ui.Rect.zero()
         assert first_row.h == PICKER_ROW_HEIGHT
         assert first_row.w == listpane_rect.w
         assert layout_rect_inside(listpane_rect, first_row)
-        let row_title = layout_rect_of(w, id_row_title(0u64)) ?? ui.Rect.zero()
+        let row_title = layout_rect_of(w, id_row_title(1u64)) ?? ui.Rect.zero()
         assert layout_rect_inside(first_row, row_title)
-        let first_pin = layout_rect_of(w, id_row_pin(0u64)) ?? ui.Rect.zero()
+        let first_pin = layout_rect_of(w, id_row_pin(1u64)) ?? ui.Rect.zero()
         assert first_pin.w == PIN_SLOT_WIDTH
         assert layout_rect_inside(first_row, first_pin)
-        assert layout_rect_of(w, id_row_pin(1u64)) is .None
+        assert layout_rect_of(w, id_row_pin(2u64)) is .None
 
         for i in 0..targets.len() {
             for j in i + 1u64..targets.len() {

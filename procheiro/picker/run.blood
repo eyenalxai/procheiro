@@ -274,7 +274,17 @@ priv fn pump_decode(
 priv fn render_frame(mut sh: ui.Window, mut w: ui.Scene<Msg>, s: PickerState) needs { ui.WindowHost } {
     let kind = w.step_host_with(s, mut sh, draw_picker)
     if !(kind is .Idle) || sh.has_pending_submit() {
-        let _ = sh.present(mut w, kind, w.wants_frame())
+        let active = w.wants_frame() || s.motion.needs_frame()
+        let _ = sh.present(mut w, kind, active)
+    }
+}
+
+priv fn advance_motion_frame(mut w: ui.Scene<Msg>, s: PickerState, motion_now: u64) -> u64 {
+    if s.motion.needs_frame() && w.now_ns != motion_now {
+        w.invalidate()
+        w.now_ns
+    } else {
+        motion_now
     }
 }
 
@@ -357,7 +367,7 @@ priv fn run_live(
     mut w: ui.Scene<Msg>,
     mut s: PickerState,
     move client: Client,
-) -> u8 needs { ui.WindowHost, std.tasks.Tasks, std.sys.Env, std.sys.Stdio, std.sys.Net } {
+) -> u8 needs { ui.WindowHost, std.tasks.Tasks, std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Clock } {
     let jobs: std.sync.Channel<DecodeJob> = std.sync.Channel.new<DecodeJob>(1u64)
     let outcomes: std.sync.Channel<DecodeOutcome> = std.sync.Channel.new<DecodeOutcome>(8u64)
     if refresh_picker_metrics(sh, mut s) { w.invalidate() }
@@ -367,14 +377,17 @@ priv fn run_live(
         let worker: std.tasks.Task<(), std.tasks.NoError> = fork {
             decode_worker_loop(jobs, outcomes)
         }
+        w.rebase_clock(std.sys.Clock.now())
         if pump_client(mut s, mut client) { w.invalidate() }
         release_stale_images(mut sh, mut s)
         render_frame(mut sh, mut w, s)
+        if s.motion.mark_entrance_started() { w.invalidate() }
         w.input_with(mut s, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
 
         let empty_ev = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
         let ev_storage: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32u64, empty_ev)
         let decode_seq = 1u64
+        let motion_now = w.now_ns
         loop {
             if sync_picker_viewport(mut s, w) { w.invalidate() }
             if sh.fontset_rev != metrics_rev {
@@ -387,10 +400,14 @@ priv fn run_live(
             decode_seq = next_decode_seq
             release_stale_images(mut sh, mut s)
             if changed || decoded_changed { w.invalidate() }
+            motion_now = advance_motion_frame(mut w, s, motion_now)
             if s.run_state is .Closing { break }
             render_frame(mut sh, mut w, s)
+            release_stale_images(mut sh, mut s)
+            motion_now = advance_motion_frame(mut w, s, motion_now)
             if s.run_state is .Closing { break }
             if !poll_inputs(mut sh, mut w, mut s, mut ev_storage) { break }
+            motion_now = advance_motion_frame(mut w, s, motion_now)
             if sync_picker_viewport(mut s, w) { w.invalidate() }
             if s.run_state is .Closing { break }
         }
@@ -425,6 +442,7 @@ pub fn picker_trace_line(
     layer_shell: bool,
     palette: Palette,
     fonts: PickerFonts,
+    motion_pref: ui.MotionPref,
     logical_w: u32,
     logical_h: u32,
     physical_w: u32,
@@ -437,7 +455,8 @@ pub fn picker_trace_line(
     let contrast_ok = Palette.contrast_ok(palette)
     let rendered_pairs = if contrast_ok { "ok" } else { "fail" }
     let font_set = PickerFonts.trace_label(fonts)
-    "picker: layer_shell=${layer_shell} theme=${theme_source} contrast_ok=${contrast_ok} font_set=${font_set} rendered_pairs=${rendered_pairs} logical_w=${logical_w} logical_h=${logical_h} physical_w=${physical_w} physical_h=${physical_h}"
+    let motion_mode = motion_pref_label(motion_pref)
+    "picker: layer_shell=${layer_shell} theme=${theme_source} contrast_ok=${contrast_ok} font_set=${font_set} motion=${motion_mode} rendered_pairs=${rendered_pairs} logical_w=${logical_w} logical_h=${logical_h} physical_w=${physical_w} physical_h=${physical_h}"
 }
 
 pub fn run_picker() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.WaylandHost } {
@@ -475,18 +494,21 @@ pub fn run_picker() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sy
         },
     }
     let resolved_size = resolve_picker_size(raw_size, frame_size)
+    let raw_motion = std.sys.Env.var("PROCHEIRO_PICKER_MOTION")
+    let motion_pref = resolve_picker_motion(raw_motion)
     let state = PickerState.new(palette)
     state.fonts = fonts
     let w = ui.Scene.open<Msg>(512u64, open_size.width.to_f32(), open_size.height.to_f32())
-    w.prefer(.Instant)
+    w.prefer(motion_pref)
     let _ = state.resize(open_size.width.to_f32(), open_size.height.to_f32())
     let _ = refresh_picker_metrics(sh, mut state)
+    state.motion.begin_entrance()
     if resolved_size.width != open_size.width || resolved_size.height != open_size.height {
         let _ = apply_picker_logical_size(mut sh, mut w, mut state, resolved_size)
     }
     let layer_ok = sh.uses_layer_shell()
     let physical = sh.pixel_size()
-    trace(picker_trace_line(layer_ok, palette, fonts, resolved_size.width, resolved_size.height, physical.w, physical.h))
+    trace(picker_trace_line(layer_ok, palette, fonts, motion_pref, resolved_size.width, resolved_size.height, physical.w, physical.h))
     match connect_daemon() {
         .Ok(client) => {
             subscribe_events(mut client)
