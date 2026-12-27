@@ -15,32 +15,110 @@ pub struct FitSize {
     pub height: u32
 }
 
+/// Reserved media box limits and the settled preview text measure cap.
+pub const PREVIEW_IMAGE_MAX_WIDTH: f32 = 640.0
+pub const PREVIEW_IMAGE_MAX_HEIGHT: f32 = 480.0
+pub const PREVIEW_MEASURE_CHARS: u64 = 65u64
+pub const PREVIEW_MEASURE_RANGE_MIN: u64 = 45u64
+pub const PREVIEW_MEASURE_RANGE_MAX: u64 = 75u64
+
+/// Width available inside a preview plate after padding.
+pub fn preview_content_width(plate_width: f32) -> f32 {
+    std.f32.max(0.0, plate_width - PREVIEW_PADDING * 2.0)
+}
+
+/// Height available above the reserved 16 pt metadata line and plate gaps.
+pub fn preview_content_height(plate_height: f32) -> f32 {
+    std.f32.max(0.0, plate_height - PREVIEW_PADDING * 2.0 - PREVIEW_GAP - META_LINE_HEIGHT)
+}
+
+/// The reserved media box: `min(inner width, 640)` by `min(content height, 480)`.
+pub fn preview_media_box(plate_width: f32, plate_height: f32) -> PreviewBox {
+    let width = std.f32.min(preview_content_width(plate_width), PREVIEW_IMAGE_MAX_WIDTH)
+    let height = std.f32.min(preview_content_height(plate_height), PREVIEW_IMAGE_MAX_HEIGHT)
+    PreviewBox {
+        width: std.f32.floor(std.f32.max(0.0, width)).to_u32()
+        height: std.f32.floor(std.f32.max(0.0, height)).to_u32()
+    }
+}
+
+/// Caps preview text to a readable measure near 65 characters of the active mono face.
+pub fn preview_measure_width(available_width: f32, char_advance: f32) -> f32 {
+    let available = if std.f32.is_finite(available_width) && available_width > 0.0 { available_width } else { 0.0 }
+    if available <= 0.0 { return 0.0 }
+    if !(std.f32.is_finite(char_advance) && char_advance > 0.0) { return available }
+    let cap = PREVIEW_MEASURE_CHARS.to_f32() * char_advance
+    std.f32.min(available, cap)
+}
+
+/// Whole monospace columns that fit in the capped preview measure.
+pub fn preview_text_columns(available_width: f32, char_advance: f32) -> u64 {
+    let width = preview_measure_width(available_width, char_advance)
+    if !(std.f32.is_finite(char_advance) && char_advance > 0.0) { return PREVIEW_MEASURE_CHARS }
+    if width <= 0.0 { return 1u64 }
+    std.f32.max(1.0, std.f32.floor(width / char_advance)).to_u64()
+}
+
+/// Inserts hard break points inside unbroken tokens longer than `max_columns` scalars so
+/// preview text wraps even on the Linux draw path that only breaks at spaces.
+pub fn break_preview_tokens(text: str, max_columns: u64) -> str {
+    if max_columns == 0u64 { return text.clone() }
+    let out: str = ""
+    let column: u64 = 0u64
+    for c: u32 in text.chars() {
+        if c == '\n' || c == '\r' {
+            std.text.push_scalar(mut out, c)
+            column = 0u64
+            continue
+        }
+        if c == ' ' || c == '\t' {
+            std.text.push_scalar(mut out, c)
+            column = 0u64
+            continue
+        }
+        if column >= max_columns {
+            out.push("\n")
+            column = 0u64
+        }
+        std.text.push_scalar(mut out, c)
+        column += 1u64
+    }
+    out
+}
+
+/// Aspect-fits inside the box without upscaling: oversized images shrink to the box,
+/// smaller images keep their source dimensions.
 pub fn fit_dimensions(source_width: u32, source_height: u32, box_width: u32, box_height: u32) -> FitSize {
     if source_width == 0u32 || source_height == 0u32 || box_width == 0u32 || box_height == 0u32 {
         return FitSize { width: 0u32, height: 0u32 }
+    }
+    if source_width <= box_width && source_height <= box_height {
+        return FitSize { width: source_width, height: source_height }
     }
     let source_width_units = source_width.to_u64()
     let source_height_units = source_height.to_u64()
     let box_width_units = box_width.to_u64()
     let box_height_units = box_height.to_u64()
     if box_width_units * source_height_units <= box_height_units * source_width_units {
+        let width = std.num.min<u64>(box_width_units, source_width_units)
         let fitted_height: u64 = std.num.max<u64>(
             1u64,
             std.num.min<u64>(
-                box_height_units,
-                (source_height_units * box_width_units + source_width_units / 2u64) / source_width_units,
+                std.num.min<u64>(box_height_units, source_height_units),
+                (source_height_units * width + source_width_units / 2u64) / source_width_units,
             ),
         )
-        FitSize { width: box_width, height: fitted_height.to_u32() }
+        FitSize { width: width.to_u32(), height: fitted_height.to_u32() }
     } else {
+        let height = std.num.min<u64>(box_height_units, source_height_units)
         let fitted_width: u64 = std.num.max<u64>(
             1u64,
             std.num.min<u64>(
-                box_width_units,
-                (source_width_units * box_height_units + source_height_units / 2u64) / source_height_units,
+                std.num.min<u64>(box_width_units, source_width_units),
+                (source_width_units * height + source_height_units / 2u64) / source_height_units,
             ),
         )
-        FitSize { width: fitted_width.to_u32(), height: box_height }
+        FitSize { width: fitted_width.to_u32(), height: height.to_u32() }
     }
 }
 

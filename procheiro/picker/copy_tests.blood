@@ -160,6 +160,39 @@ test "byte sizes format human-readably and preview metadata joins only present f
 
     let blank_app = entry_with_metadata(4u64, .Text, "note", false, .Some("  "), .None, 9u64)
     assert preview_meta(blank_app) == "9 B"
+
+    let unknown_dims = procheiro_core.ImageInfo {
+        format: "png"
+        mime: "image/png"
+        width: 0u64
+        height: 0u64
+        has_alpha: false
+        animated: false
+        thumbnail_width: 0u64
+        thumbnail_height: 0u64
+    }
+    let no_dims = entry_with_metadata(5u64, .Image, "shot.png", false, .None, .Some(unknown_dims.clone()), 25u64)
+    assert preview_meta(no_dims) == "25 B"
+    let app_only = entry_with_metadata(6u64, .Image, "shot.png", true, .Some("grim"), .Some(unknown_dims.clone()), 25u64)
+    assert preview_meta(app_only) == "grim · 25 B"
+    assert !preview_meta(app_only).contains("×")
+    assert !preview_meta(app_only).contains("unknown")
+
+    assert PREVIEW_LOADING_IMAGE == "Loading image..."
+    assert !PREVIEW_LOADING_IMAGE.contains("…")
+    assert PREVIEW_IMAGE_UNAVAILABLE == "Image preview unavailable"
+    assert PreviewPresentation.message(.ImageLoading) is .Some("Loading image...")
+    assert PreviewPresentation.message(.ImageUnavailable) is .Some("Image preview unavailable")
+    assert PreviewPresentation.message(.ImageReady) is .None
+    let labels = [PreviewPresentation.ImageLoading, PreviewPresentation.ImageUnavailable, PreviewPresentation.ImageReady]
+    for label in labels {
+        if PreviewPresentation.message(label) is .Some(text) {
+            assert !text.contains("unknown")
+            assert !text.contains("image/png")
+            assert !text.contains("pinned")
+            assert !text.contains("used")
+        }
+    }
 }
 
 priv fn ten_per_scalar_width(s: str) -> f32 {

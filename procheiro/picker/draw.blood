@@ -210,59 +210,84 @@ priv fn draw_list_row(
     })
 }
 
+priv fn draw_preview_text(
+    s: PickerState,
+    mut v: ui.View<Msg>,
+    text: str,
+    limit: u64,
+    st: PickerStyles,
+) {
+    let (plate_width, _plate_height) = s.preview_plate_size()
+    let content_width = preview_content_width(plate_width)
+    let preview_face = preview_font(s.fonts)
+    let char_advance = v.measure_text("0", preview_face)
+    let measure_width = preview_measure_width(content_width, char_advance)
+    let text_width = if measure_width > 0.0 { measure_width } else { content_width }
+    let columns = preview_text_columns(content_width, char_advance)
+    let clipped = clip_preview_text(text, limit)
+    let wrapped = break_preview_tokens(clipped, columns)
+    v.scroll("preview_scroll", ui.Box { w: .Fill, h: .Fill }) { v =>
+        v.text_box("preview_text", wrapped, .Fixed { pt: text_width }, .Hug, st.preview_mono)
+    }
+}
+
 priv fn draw_preview(s: PickerState, mut v: ui.View<Msg>, st: PickerStyles) {
     let presentation = s.preview_presentation()
     if presentation is .Blank { return }
     let .Some(ix) = s.selected_slot() else { return }
     let entry = s.entries[ix]
+    let (plate_width, plate_height) = s.preview_plate_size()
+    let box = preview_media_box(plate_width, plate_height)
     match presentation {
         .Blank => return,
-        .Url => {
-            let url = clip_preview_text(entry.preview, PREVIEW_URL_LIMIT)
-            v.scroll("preview_scroll", ui.Box { w: .Fill, h: .Fill }) { v =>
-                v.text("preview_text", url, st.preview_mono)
-            }
-        }
+        .Url => draw_preview_text(s, mut v, entry.preview, PREVIEW_URL_LIMIT, st),
         .Text => match s.preview.stage() {
             .Failed => {
                 show_preview_notice(mut v, "preview_error", presentation, st.danger)
-                v.space()
             }
             .TextReady => {
                 let text = match s.preview.text() {
-                    .Some(t) => clip_preview_text(t, PREVIEW_TEXT_LIMIT),
+                    .Some(t) => t,
                     .None => entry.preview.clone(),
                 }
-                v.scroll("preview_scroll", ui.Box { w: .Fill, h: .Fill }) { v =>
-                    v.text("preview_text", text, st.preview_mono)
-                }
+                draw_preview_text(s, mut v, text, PREVIEW_TEXT_LIMIT, st)
             }
             .Idle | .NeedFetch | .Fetching | .ImageNeedDecode | .ImageDecoding { .. } | .ImageReady { .. } => {
-                v.scroll("preview_scroll", ui.Box { w: .Fill, h: .Fill }) { v =>
-                    v.text("preview_text", entry.preview.clone(), st.preview_mono)
-                }
+                draw_preview_text(s, mut v, entry.preview, PREVIEW_TEXT_LIMIT, st)
             }
         },
         .PreviewUnavailable => {
             show_preview_notice(mut v, "preview_error", presentation, st.danger)
-            v.space()
         }
         .ImageLoading => {
-            show_preview_notice(mut v, "thumb_loading", presentation, st.detail)
-            v.space()
+            if presentation.message() is .Some(text) {
+                let box_w = std.f32.max(0.0, box.width.to_f32())
+                let box_h = std.f32.max(0.0, box.height.to_f32())
+                v.text_box("thumb_loading", text, .Fixed { pt: box_w }, .Fixed { pt: box_h }, st.detail)
+            }
         }
         .ImageUnavailable => {
-            show_preview_notice(mut v, "thumb_error", presentation, st.danger)
-            v.space()
+            if presentation.message() is .Some(text) {
+                let box_w = std.f32.max(0.0, box.width.to_f32())
+                let box_h = std.f32.max(0.0, box.height.to_f32())
+                v.text_box("thumb_error", text, .Fixed { pt: box_w }, .Fixed { pt: box_h }, st.danger)
+            }
         }
         .ImageReady => {
-            match s.preview.stage() {
-                .ImageReady { image_id, width, height } => {
-                    v.image("thumb", ui.Size { w: width, h: height }, image_id)
+            match s.preview.display_image() {
+                .Some(image) => {
+                    let fitted = fit_dimensions(
+                        image.width.to_u32(),
+                        image.height.to_u32(),
+                        box.width,
+                        box.height,
+                    )
+                    if fitted.width > 0u32 && fitted.height > 0u32 {
+                        v.image("thumb", ui.Size { w: fitted.width.to_f32(), h: fitted.height.to_f32() }, image.image_id)
+                    }
                 }
-                .Idle | .NeedFetch | .Fetching | .TextReady | .ImageNeedDecode | .ImageDecoding { .. } | .Failed => (),
+                .None => (),
             }
-            v.space()
         }
     }
     v.text_box("pmeta", preview_meta(entry), .Fill, .Fixed(META_LINE_HEIGHT), st.detail)
@@ -381,7 +406,7 @@ priv fn draw_body(s: PickerState, mut v: ui.View<Msg>, pal: Palette, layout: Pic
                 v.col("listpane", ui.Box { w: .Fixed(layout.list_width), h: .Fill }) { v =>
                     draw_list(s, mut v, layout.list_width, pal, st)
                 }
-                v.col("preview", ui.Box { w: .Fixed(layout.preview_width), h: .Fill, style: st.preview, gap: PREVIEW_GAP }) { v =>
+                v.col("preview", ui.Box { w: .Fixed(layout.preview_width), h: .Fill, style: st.preview, gap: PREVIEW_GAP, justify: .SpaceBetween }) { v =>
                     draw_preview(s, mut v, st)
                 }
             } else {
@@ -395,7 +420,7 @@ priv fn draw_body(s: PickerState, mut v: ui.View<Msg>, pal: Palette, layout: Pic
                 v.col("listpane", ui.Box { w: .Fill, h: .Fixed(layout.list_height) }) { v =>
                     draw_list(s, mut v, list_width, pal, st)
                 }
-                v.col("preview", ui.Box { w: .Fill, h: .Fixed(layout.preview_height), style: st.preview, gap: PREVIEW_GAP }) { v =>
+                v.col("preview", ui.Box { w: .Fill, h: .Fixed(layout.preview_height), style: st.preview, gap: PREVIEW_GAP, justify: .SpaceBetween }) { v =>
                     draw_preview(s, mut v, st)
                 }
             } else {
@@ -644,7 +669,7 @@ priv fn draw_root_contents(
         return
     }
     if sheet_open {
-        v.col("preview_sheet", ui.Box { w: .Fill, h: .Fixed(layout.sheet_height), style: st.preview, gap: PREVIEW_GAP }) { v =>
+        v.col("preview_sheet", ui.Box { w: .Fill, h: .Fixed(layout.sheet_height), style: st.preview, gap: PREVIEW_GAP, justify: .SpaceBetween }) { v =>
             draw_preview(s, mut v, st)
         }
         return

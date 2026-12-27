@@ -87,7 +87,7 @@ test "keyboard messages update state while an image decode job is queued" {
 }
 
 test "the decode worker returns fitted pixels over channels and joins cleanly" {
-    let b64 = solid_png_b64(4u32, 2u32)?
+    let b64 = solid_png_b64(8u32, 4u32)?
     provide { std.tasks.PoolTasks } {
         let jobs: std.sync.Channel<procheiro.DecodeJob> = std.sync.Channel.new<procheiro.DecodeJob>(1u64)
         let outcomes: std.sync.Channel<procheiro.DecodeOutcome> = std.sync.Channel.new<procheiro.DecodeOutcome>(4u64)
@@ -99,8 +99,8 @@ test "the decode worker returns fitted pixels over channels and joins cleanly" {
                 job_id: 11u64
                 entry_id: 1u64
                 thumbnail_base64: b64
-                box_width: 8u32
-                box_height: 8u32
+                box_width: 4u32
+                box_height: 4u32
             })
             assert sent is .Ok(_)
             let outcome_res: Result<procheiro.DecodeOutcome, std.sync.ChannelClosed> = try { .Ok(outcomes.recv()?) } catch { e => .Err(e) }
@@ -110,8 +110,8 @@ test "the decode worker returns fitted pixels over channels and joins cleanly" {
             match outcome_res {
                 .Ok(outcome) => match outcome.image {
                     .Some(image) => {
-                        assert image.width == 8u64
-                        assert image.height == 4u64
+                        assert image.width == 4u64
+                        assert image.height == 2u64
                         .Some(image.width)
                     }
                     .None => .None,
@@ -119,8 +119,251 @@ test "the decode worker returns fitted pixels over channels and joins cleanly" {
                 .Err(_) => .None,
             }
         }
-        assert width is .Some(8u64)
+        assert width is .Some(4u64)
         std.sync.Channel.release(jobs)
         std.sync.Channel.release(outcomes)
+    }
+}
+
+test "resize re-decodes at the new reserved box and keeps the prior upload until replacement" {
+    let b64 = solid_png_b64(16u32, 8u32)?
+    let state = ready_image_state(b64)
+    let jobs: std.sync.Channel<procheiro.DecodeJob> = std.sync.Channel.new<procheiro.DecodeJob>(2u64)
+    defer std.sync.Channel.release(jobs)
+    let first_id = ui.ImageId { raw: 9u32 }
+    let second_id = ui.ImageId { raw: 10u32 }
+
+    assert state.try_enqueue_decode(jobs, 1u64) is .Queued
+    match jobs.try_recv() {
+        .Ok(job) => {
+            assert job.job_id == 1u64
+            assert job.box_width == 344u32
+            assert job.box_height == 272u32
+        },
+        .Err(_) => assert false,
+    }
+    assert state.preview.stage() is .ImageDecoding { job_id: 1u64 }
+    let first_outcome = procheiro.DecodeOutcome {
+        job_id: 1u64
+        entry_id: 1u64
+        image: .Some(procheiro.DecodedPreview { width: 160u64, height: 80u64, pixels: Vec.new<u8>() })
+    }
+    assert state.accept_decode_outcome(move first_outcome) is .Image(_)
+    state.complete_image_upload(first_id, 160.0, 80.0)
+    assert state.preview.image_id() == .Some(first_id)
+    assert state.preview_presentation() is .ImageReady
+    let _ = state.take_stale_images()
+
+    assert state.resize(1024.0, 768.0)
+    assert state.preview.stage() is .ImageNeedDecode
+    assert state.preview.image_id() == .Some(first_id)
+    assert state.preview_presentation() is .ImageReady
+    assert state.take_stale_images().len() == 0u64
+    let job2 = state.preview_decode_job(2u64)
+    let .Some(job2_value) = job2 else { assert false; return }
+    assert job2_value.box_width == 592u32
+    assert job2_value.box_height == 480u32
+    assert state.try_enqueue_decode(jobs, 2u64) is .Queued
+    match jobs.try_recv() {
+        .Ok(job) => {
+            assert job.job_id == 2u64
+            assert job.box_width == 592u32
+            assert job.box_height == 480u32
+        },
+        .Err(_) => assert false,
+    }
+    assert state.preview.stage() is .ImageDecoding { job_id: 2u64 }
+    assert state.preview.image_id() == .Some(first_id)
+    assert state.preview_presentation() is .ImageReady
+
+    assert state.resize(1600.0, 900.0)
+    assert state.preview.stage() is .ImageDecoding { job_id: 2u64 }
+    assert state.preview.image_id() == .Some(first_id)
+    assert state.try_enqueue_decode(jobs, 3u64) is .Idle
+    assert state.preview.image_id() == .Some(first_id)
+    assert state.take_stale_images().len() == 0u64
+
+    let stale_outcome = procheiro.DecodeOutcome {
+        job_id: 2u64
+        entry_id: 1u64
+        image: .Some(procheiro.DecodedPreview { width: 1u64, height: 1u64, pixels: Vec.new<u8>() })
+    }
+    assert state.accept_decode_outcome(move stale_outcome) is .Stale
+    assert state.preview.stage() is .ImageNeedDecode
+    assert state.preview.image_id() == .Some(first_id)
+    assert state.take_stale_images().len() == 0u64
+
+    let job3 = state.preview_decode_job(3u64)
+    let .Some(job3_value) = job3 else { assert false; return }
+    assert job3_value.box_width == 640u32
+    assert job3_value.box_height == 480u32
+    assert state.try_enqueue_decode(jobs, 3u64) is .Queued
+    match jobs.try_recv() {
+        .Ok(job) => {
+            assert job.job_id == 3u64
+            assert job.box_width == 640u32
+            assert job.box_height == 480u32
+        },
+        .Err(_) => assert false,
+    }
+    assert state.preview.stage() is .ImageDecoding { job_id: 3u64 }
+
+    let fresh = procheiro.DecodedPreview { width: 200u64, height: 100u64, pixels: Vec.new<u8>() }
+    let fresh_outcome = procheiro.DecodeOutcome { job_id: 3u64, entry_id: 1u64, image: .Some(move fresh) }
+    assert state.accept_decode_outcome(move fresh_outcome) is .Image(_)
+    assert state.take_stale_images().len() == 0u64
+    state.complete_image_upload(second_id, 200.0, 100.0)
+    assert state.preview.image_id() == .Some(second_id)
+    assert state.preview_presentation() is .ImageReady
+    let stale = state.take_stale_images()
+    assert stale.len() == 1u64
+    assert stale[0u64] == first_id
+}
+
+test "failed replacement decode shows unavailable and releases the retained upload" {
+    let b64 = solid_png_b64(16u32, 8u32)?
+    let state = ready_image_state(b64)
+    let jobs: std.sync.Channel<procheiro.DecodeJob> = std.sync.Channel.new<procheiro.DecodeJob>(1u64)
+    defer std.sync.Channel.release(jobs)
+    let first_id = ui.ImageId { raw: 19u32 }
+    assert state.try_enqueue_decode(jobs, 1u64) is .Queued
+    match jobs.try_recv() {
+        .Ok(item) => { let _ = item }
+        .Err(_) => assert false,
+    }
+    let ok = procheiro.DecodeOutcome {
+        job_id: 1u64
+        entry_id: 1u64
+        image: .Some(procheiro.DecodedPreview { width: 160u64, height: 80u64, pixels: Vec.new<u8>() })
+    }
+    assert state.accept_decode_outcome(move ok) is .Image(_)
+    state.complete_image_upload(first_id, 160.0, 80.0)
+    let _ = state.take_stale_images()
+
+    assert state.resize(1024.0, 768.0)
+    assert state.preview.image_id() == .Some(first_id)
+    assert state.try_enqueue_decode(jobs, 2u64) is .Queued
+    match jobs.try_recv() {
+        .Ok(item) => { let _ = item }
+        .Err(_) => assert false,
+    }
+    assert state.preview.stage() is .ImageDecoding { job_id: 2u64 }
+    let failed = state.accept_decode_outcome(procheiro.DecodeOutcome { job_id: 2u64, entry_id: 1u64, image: .None })
+    assert failed is .Failed
+    assert state.preview.stage() is .Failed
+    assert state.preview.image_id() is .None
+    assert state.preview_presentation() is .ImageUnavailable
+    match PreviewPresentation.message(state.preview_presentation()) {
+        .Some(text) => assert text == PREVIEW_IMAGE_UNAVAILABLE,
+        .None => assert false,
+    }
+    let stale = state.take_stale_images()
+    assert stale.len() == 1u64
+    assert stale[0u64] == first_id
+}
+
+test "multiple resizes while decoding coalesce into one latest-box job" {
+    let b64 = solid_png_b64(16u32, 8u32)?
+    let state = ready_image_state(b64)
+    let jobs: std.sync.Channel<procheiro.DecodeJob> = std.sync.Channel.new<procheiro.DecodeJob>(4u64)
+    defer std.sync.Channel.release(jobs)
+    assert state.try_enqueue_decode(jobs, 1u64) is .Queued
+    match jobs.try_recv() {
+        .Ok(item) => { let _ = item }
+        .Err(_) => assert false,
+    }
+    assert state.preview.stage() is .ImageDecoding { job_id: 1u64 }
+    assert state.resize(1024.0, 768.0)
+    assert state.resize(1600.0, 900.0)
+    assert state.resize(360.0, 600.0)
+    assert state.try_enqueue_decode(jobs, 2u64) is .Idle
+    match jobs.try_recv() {
+        .Ok(item) => { let _ = item; assert false }
+        .Err(_) => (),
+    }
+    let stale = procheiro.DecodeOutcome {
+        job_id: 1u64
+        entry_id: 1u64
+        image: .Some(procheiro.DecodedPreview { width: 1u64, height: 1u64, pixels: Vec.new<u8>() })
+    }
+    assert state.accept_decode_outcome(move stale) is .Stale
+    assert state.preview.stage() is .ImageNeedDecode
+    let job = state.preview_decode_job(2u64)
+    let .Some(value) = job else { assert false; return }
+    assert value.box_width == 304u32
+    assert value.box_height == 136u32
+    assert state.try_enqueue_decode(jobs, 2u64) is .Queued
+    match jobs.try_recv() {
+        .Ok(sent) => {
+            assert sent.job_id == 2u64
+            assert sent.box_width == 304u32
+            assert sent.box_height == 136u32
+        },
+        .Err(_) => assert false,
+    }
+    match jobs.try_recv() {
+        .Ok(item) => { let _ = item; assert false }
+        .Err(_) => (),
+    }
+    assert state.preview.stage() is .ImageDecoding { job_id: 2u64 }
+}
+
+test "collapsed preview sheet uses the sheet box and re-decodes after close and open" {
+    let b64 = solid_png_b64(16u32, 8u32)?
+    let state = ready_image_state(b64)
+    let _ = state.resize(320.0, 280.0)
+    assert state.layout.preview_mode is .Collapsed
+    let sheet_box = state.preview_box()
+    assert sheet_box.width == 264u32
+    assert sheet_box.height == 152u32
+    assert !state.preview_active()
+    let jobs: std.sync.Channel<procheiro.DecodeJob> = std.sync.Channel.new<procheiro.DecodeJob>(2u64)
+    defer std.sync.Channel.release(jobs)
+    assert state.try_enqueue_decode(jobs, 1u64) is .Idle
+
+    let open_cmds = ui.Cmds.new<procheiro.Msg>()
+    let _ = procheiro.on_picker(mut state, procheiro.Msg.TogglePreview, move open_cmds)
+    assert state.preview_sheet_active()
+    assert state.preview_active()
+    assert state.try_enqueue_decode(jobs, 2u64) is .Queued
+    match jobs.try_recv() {
+        .Ok(job) => {
+            assert job.job_id == 2u64
+            assert job.box_width == 264u32
+            assert job.box_height == 152u32
+        },
+        .Err(_) => assert false,
+    }
+    assert state.preview.stage() is .ImageDecoding { job_id: 2u64 }
+    let image = procheiro.DecodeOutcome {
+        job_id: 2u64
+        entry_id: 1u64
+        image: .Some(procheiro.DecodedPreview { width: 120u64, height: 80u64, pixels: Vec.new<u8>() })
+    }
+    assert state.accept_decode_outcome(move image) is .Image(_)
+    let first_id = ui.ImageId { raw: 31u32 }
+    state.complete_image_upload(first_id, 120.0, 80.0)
+    assert state.preview_presentation() is .ImageReady
+
+    let close_cmds = ui.Cmds.new<procheiro.Msg>()
+    let _ = procheiro.on_picker(mut state, procheiro.Msg.TogglePreview, move close_cmds)
+    assert !state.preview_sheet_active()
+    assert state.preview.stage() is .ImageNeedDecode
+    assert state.preview.image_id() is .None
+    let stale = state.take_stale_images()
+    assert stale.len() == 1u64
+    assert stale[0u64] == first_id
+
+    let reopen_cmds = ui.Cmds.new<procheiro.Msg>()
+    let _ = procheiro.on_picker(mut state, procheiro.Msg.TogglePreview, move reopen_cmds)
+    assert state.preview_sheet_active()
+    assert state.try_enqueue_decode(jobs, 3u64) is .Queued
+    match jobs.try_recv() {
+        .Ok(job) => {
+            assert job.job_id == 3u64
+            assert job.box_width == 264u32
+            assert job.box_height == 152u32
+        },
+        .Err(_) => assert false,
     }
 }
