@@ -5,18 +5,11 @@ namespace procheiro
 
 pub const WINDOW_WIDTH: f32 = 720.0
 pub const WINDOW_HEIGHT: f32 = 480.0
-priv const SEARCH_BAR_HEIGHT: f32 = 52.0
-priv const FILTER_BAR_HEIGHT: f32 = 32.0
-priv const FOOTER_HEIGHT: f32 = 34.0
-priv const LIST_PANE_WIDTH: f32 = 300.0
-priv const LIST_VIEW_HEIGHT: f32 = 354.0
 priv const PREVIEW_IMAGE_WIDTH: u32 = 340u32
 priv const PREVIEW_IMAGE_HEIGHT: u32 = 200u32
 priv const SEARCH_LIMIT: u64 = 50u64
 
-priv const ROW_HEIGHT: f32 = 44.0
 priv const LIST_OVERSCAN: f32 = 0.0
-priv const PAGE_ROWS: u64 = 8u64
 priv const PREVIEW_TEXT_LIMIT: u64 = 8192u64
 priv const NO_THUMBNAIL: str = "No thumbnail available"
 priv const PREVIEW_UNAVAILABLE: str = "Preview unavailable"
@@ -206,6 +199,7 @@ pub enum Msg {
     ToggleRegex
     CycleCase
     TogglePreview
+    ToggleFilterSheet
     Pin
     Delete
     Confirm
@@ -219,6 +213,11 @@ pub struct PickerState {
     pub search_mode: procheiro_core.SearchPatternMode
     pub case_mode: procheiro_core.SearchCaseMode
     pub preview_visibility: PreviewVisibility
+    pub layout: PickerLayout
+    pub list_height: f32
+    pub preview_sheet_open: bool
+    pub filter_sheet_open: bool
+    pub list_rebuilds: u64
     pub entries: Vec<procheiro_core.Entry>
     pub regex_error: Option<str>
     pub visible: Vec<u64>
@@ -236,11 +235,17 @@ pub struct PickerState {
     priv stale_images: Vec<ui.ImageId>
 }
 
-priv fn empty_list() -> ui.VList {
-    ui.VList.from(64u64, 0u64, Vec.new<i64>(), Vec.new<bool>(), LIST_VIEW_HEIGHT, LIST_OVERSCAN)
+priv fn empty_list(view_height: f32) -> ui.VList {
+    ui.VList.from(64u64, 0u64, Vec.new<i64>(), Vec.new<bool>(), view_height, LIST_OVERSCAN)
+}
+
+priv fn list_height_for(layout: PickerLayout, visibility: PreviewVisibility) -> f32 {
+    if layout.preview_mode is .Stacked && visibility is .Shown { layout.list_h } else { layout.body_h }
 }
 
 pub fn PickerState.new(pal: Palette) -> PickerState {
+    let layout = layout_picker(WINDOW_WIDTH, WINDOW_HEIGHT)
+    let list_height = list_height_for(layout, .Shown)
     PickerState {
         palette: pal.clone()
         query: ""
@@ -248,11 +253,16 @@ pub fn PickerState.new(pal: Palette) -> PickerState {
         search_mode: procheiro_core.SearchPatternMode.Fuzzy
         case_mode: .Smart
         preview_visibility: .Shown
+        layout
+        list_height
+        preview_sheet_open: false
+        filter_sheet_open: false
+        list_rebuilds: 0u64
         entries: Vec.new<procheiro_core.Entry>()
         regex_error: .None
         visible: Vec.new<u64>()
         selected: 0u64
-        list: empty_list()
+        list: empty_list(list_height)
         preview: PreviewState.idle()
         pending_search: .Some(.First)
         pending_actions: Vec.new<PickerAction>()
@@ -321,6 +331,26 @@ priv fn reset_preview_for(mut s: PickerState, entry_id: Option<u64>) {
     }
 }
 
+priv fn PickerState.rebuild_list(mut s: PickerState, offset: i64) {
+    let count = s.visible.len()
+    if count == 0u64 {
+        s.list = empty_list(s.list_height)
+        s.list_rebuilds += 1u64
+        return
+    }
+    let heights: Vec<i64> = Vec.with_capacity(count)
+    let heads: Vec<bool> = Vec.with_capacity(count)
+    let unit_height = ui.engine.units(PICKER_ROW_HEIGHT)
+    for _ in 0..count {
+        heights.push(unit_height)
+        heads.push(false)
+    }
+    let next = ui.VList.from(count + 64u64, 0u64, heights, heads, s.list_height, LIST_OVERSCAN)
+    if offset > 0i64 { let _ = next.scroll_to(offset) }
+    s.list = move next
+    s.list_rebuilds += 1u64
+}
+
 priv fn PickerState.rebuild_visible(mut s: PickerState) {
     let next: Vec<u64> = Vec.with_capacity(s.entries.len())
     let n = s.entries.len()
@@ -330,25 +360,50 @@ priv fn PickerState.rebuild_visible(mut s: PickerState) {
     s.visible = move next
     let count = s.visible.len()
     if count == 0u64 {
-        s.list = empty_list()
+        s.rebuild_list(0i64)
         s.selected = 0u64
         return
     }
-    let heights: Vec<i64> = Vec.with_capacity(count)
-    let heads: Vec<bool> = Vec.with_capacity(count)
-    let unit_height = ui.engine.units(ROW_HEIGHT)
-    for _ in 0..count {
-        heights.push(unit_height)
-        heads.push(false)
-    }
-    s.list = ui.VList.from(count + 64u64, 0u64, heights, heads, LIST_VIEW_HEIGHT, LIST_OVERSCAN)
+    s.rebuild_list(0i64)
     if s.selected >= count { s.selected = count - 1u64 }
+}
+
+priv fn PickerState.sync_list_height(mut s: PickerState) {
+    let next = list_height_for(s.layout, s.preview_visibility)
+    if next == s.list_height { return }
+    let old_offset = s.list.offset()
+    s.list_height = next
+    s.rebuild_list(old_offset)
+    s.ensure_selected_visible()
+}
+
+pub fn PickerState.page_rows(s: PickerState) -> u64 {
+    let rows = std.f32.floor(s.list_height / PICKER_ROW_HEIGHT).to_u64()
+    if rows < 1u64 { 1u64 } else { rows }
+}
+
+/// Applies a new viewport size, preserving query, selection, focus, scroll anchor, and
+/// preview intent. The virtual list is rebuilt only when the visible list height changes.
+pub fn PickerState.resize(mut s: PickerState, width: f32, height: f32) -> bool {
+    let next = layout_picker(width, height)
+    if next.width == s.layout.width && next.height == s.layout.height { return false }
+    let old_preview = s.layout.preview_mode
+    let old_filter = s.layout.filter_layout
+    s.layout = next
+    if !(s.layout.preview_mode is .Collapsed) || !(old_preview is .Collapsed) {
+        s.preview_sheet_open = false
+    }
+    if !(s.layout.filter_layout is .Trigger) || !(old_filter is .Trigger) {
+        s.filter_sheet_open = false
+    }
+    s.sync_list_height()
+    true
 }
 
 priv fn PickerState.ensure_selected_visible(mut s: PickerState) {
     if s.visible.is_empty() { return }
-    let row_units = ui.engine.units(ROW_HEIGHT)
-    let view_units = ui.engine.height_units(LIST_VIEW_HEIGHT)
+    let row_units = ui.engine.units(PICKER_ROW_HEIGHT)
+    let view_units = ui.engine.height_units(s.list_height)
     let top = s.selected.to_i64() * row_units
     let bottom = top + row_units
     let off = s.list.offset()
@@ -422,8 +477,15 @@ pub fn PickerState.apply_search(mut s: PickerState, move results: procheiro_core
     s.refresh_after_update(prev_id, policy)
 }
 
+/// Whether preview content is currently active for fetch/decode work: the user's
+/// preview intent is on and either a Side/Stacked pane or the Collapsed sheet is visible.
+pub fn PickerState.preview_active(s: PickerState) -> bool {
+    if s.preview_visibility is .Hidden { return false }
+    if s.layout.preview_mode is .Collapsed { s.preview_sheet_open } else { true }
+}
+
 priv fn PickerState.preview_should_fetch(s: PickerState) -> bool {
-    s.preview_visibility is .Shown && s.preview.stage is .NeedFetch
+    s.preview_active() && s.preview.stage is .NeedFetch
 }
 
 pub fn PickerState.mark_preview_fetching(mut s: PickerState) -> bool {
@@ -468,7 +530,7 @@ pub fn PickerState.apply_preview(mut s: PickerState, move info: procheiro_core.P
 }
 
 pub fn PickerState.preview_decode_job(s: PickerState, job_id: u64) -> Option<DecodeJob> {
-    if !(s.preview_visibility is .Shown) { return .None }
+    if !s.preview_active() { return .None }
     if !(s.preview.stage is .ImageNeedDecode) { return .None }
     let .Some(entry_id) = s.preview.entry_id else { return .None }
     let encoded = match s.preview.thumbnail_base64 {
@@ -485,7 +547,7 @@ pub fn PickerState.preview_decode_job(s: PickerState, job_id: u64) -> Option<Dec
 }
 
 pub fn PickerState.mark_decode_started(mut s: PickerState, job_id: u64) -> bool {
-    if !(s.preview_visibility is .Shown) { return false }
+    if !s.preview_active() { return false }
     if !(s.preview.stage is .ImageNeedDecode) { return false }
     s.preview.stage = .ImageDecoding { job_id }
     true
@@ -608,6 +670,7 @@ priv fn on_query(mut s: PickerState, next: str) {
 }
 
 priv fn on_filter(mut s: PickerState, f: FilterKind) {
+    s.filter_sheet_open = false
     if s.filter == f { return }
     s.filter = f
     s.last_action = .Some("filter")
@@ -634,7 +697,7 @@ priv fn on_page(mut s: PickerState, direction: i64, label: str) {
     if s.visible.is_empty() { return }
     let cur = s.selected.to_i64()
     let last = s.visible.len().to_i64() - 1i64
-    let next = std.num.clamp<i64>(cur + direction * PAGE_ROWS.to_i64(), 0i64, last)
+    let next = std.num.clamp<i64>(cur + direction * s.page_rows().to_i64(), 0i64, last)
     select_slot(mut s, next.to_u64())
 }
 
@@ -660,8 +723,31 @@ priv fn on_cycle_case(mut s: PickerState) {
 }
 
 priv fn on_toggle_preview(mut s: PickerState) {
-    set_preview_shown(mut s, s.preview_visibility is .Hidden)
+    if s.layout.preview_mode is .Collapsed {
+        if s.preview_sheet_open {
+            s.preview_sheet_open = false
+        } else {
+            s.preview_sheet_open = true
+            s.filter_sheet_open = false
+            if s.preview_visibility is .Hidden { set_preview_shown(mut s, true) }
+        }
+    } else {
+        set_preview_shown(mut s, s.preview_visibility is .Hidden)
+        s.preview_sheet_open = false
+    }
     s.last_action = .Some("preview")
+    s.key_events += 1u64
+    s.sync_list_height()
+}
+
+priv fn on_toggle_filter_sheet(mut s: PickerState) {
+    if !(s.layout.filter_layout is .Trigger) {
+        s.filter_sheet_open = false
+        return
+    }
+    s.filter_sheet_open = !s.filter_sheet_open
+    if s.filter_sheet_open { s.preview_sheet_open = false }
+    s.last_action = .Some("filters")
     s.key_events += 1u64
 }
 
@@ -713,6 +799,13 @@ priv fn on_confirm(mut s: PickerState) {
 
 priv fn on_escape(mut s: PickerState) -> bool {
     s.key_events += 1u64
+    if s.preview_sheet_open || s.filter_sheet_open {
+        s.preview_sheet_open = false
+        s.filter_sheet_open = false
+        s.last_action = .Some("close_sheet")
+        s.status = .None
+        return true
+    }
     let active = !s.query.is_empty() || s.filter != .All || s.search_mode is .Regex || !(s.case_mode is .Smart) || s.regex_error is .Some(_)
     if active {
         s.query = ""
@@ -754,6 +847,10 @@ pub fn on_picker(mut s: PickerState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> 
         .ToggleRegex => on_toggle_search_mode(mut s),
         .CycleCase => on_cycle_case(mut s),
         .TogglePreview => on_toggle_preview(mut s),
+        .ToggleFilterSheet => {
+            on_toggle_filter_sheet(mut s)
+            cmds.focus(search_id())
+        }
         .Pin => on_pin(mut s),
         .Delete => on_delete(mut s),
         .Confirm => on_confirm(mut s),
