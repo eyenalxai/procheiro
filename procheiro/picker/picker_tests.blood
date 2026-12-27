@@ -152,7 +152,7 @@ test "focusing the search field after the first frame enables typing" {
     assert state.pending_search is .Some(.First)
 }
 
-test "a fresh picker fits the 720x480 layout without open or list motion" {
+test "a fresh picker fits the 720x480 layout and snaps under instant motion" {
     let state = procheiro.PickerState.new(procheiro.Palette.fallback())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<procheiro.Msg>(256u64, procheiro.WINDOW_WIDTH, procheiro.WINDOW_HEIGHT)
@@ -161,14 +161,13 @@ test "a fresh picker fits the 720x480 layout without open or list motion" {
     assert procheiro.WINDOW_WIDTH == 720.0
     assert procheiro.WINDOW_HEIGHT == 480.0
     assert w.slab.v.decl.styles.len() > 0u64
+    assert w.motion.items.len() == 0u64
+    assert !w.wants_frame()
+    assert picker_style_of(w, ui.key("root")).scale == 1.0
     for st in w.slab.v.decl.styles {
-        assert !st.animate
-        assert !st.fade_enter
-        assert !st.fade_exit
         match st.transition {
-            .Inherit => ()
-            .Snap => ()
-            .Curve(_) => assert false,
+            .Inherit | .Snap => (),
+            .Curve(spring) => assert spring.bounce == 0.0,
         }
     }
 }
@@ -519,6 +518,10 @@ test "picker connect error categories map to display text at the boundary" {
     assert text.contains("Wayland connection failed")
 }
 
+priv fn picker_listpane_id() -> ui.Id {
+    ui.key("root").child("body").child("listpane")
+}
+
 priv fn picker_row_id(ix: u64) -> ui.Id {
     ui.Id.index(ui.key("root").child("body").child("listpane").child("rows"), ix)
 }
@@ -557,8 +560,13 @@ priv fn picker_count_id() -> ui.Id {
 }
 
 
+priv fn picker_preview_text_id_for(entry_id: u64) -> ui.Id {
+    let _ = entry_id
+    ui.key("root").child("body").child("preview").child("preview_stage").child("preview_scroll").child("preview_text")
+}
+
 priv fn picker_preview_text_id() -> ui.Id {
-    ui.key("root").child("body").child("preview").child("preview_scroll").child("preview_text")
+    picker_preview_text_id_for(1u64)
 }
 
 
@@ -639,15 +647,16 @@ priv fn assert_palette_color(c: ui.Color, pal: Palette) {
 
 test "picker trace records font set theme origin contrast and rendered-pair state" {
     let dark = Palette.fallback()
-    let line = picker_trace_line(true, dark, PickerFonts.geist(), 720u32, 480u32, 1440u32, 960u32)
-    assert line == "picker: layer_shell=true theme=fallback contrast_ok=true font_set=geist rendered_pairs=ok logical_w=720 logical_h=480 physical_w=1440 physical_h=960"
+    let line = picker_trace_line(true, dark, PickerFonts.geist(), .Full, 720u32, 480u32, 1440u32, 960u32)
+    assert line == "picker: layer_shell=true theme=fallback contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=1440 physical_h=960"
 
     let colors = "mode = \"dark\"\nbackground = \"#12151b\"\nforeground = \"#e4e8ef\"\naccent = \"#73aef8\"\nred = \"#fb817a\"\n"
     let omarchy = Palette.from_omarchy(colors, "")
-    let omarchy_line = picker_trace_line(false, omarchy, PickerFonts.builtin(), 320u32, 280u32, 640u32, 560u32)
+    let omarchy_line = picker_trace_line(false, omarchy, PickerFonts.builtin(), .Reduced, 320u32, 280u32, 640u32, 560u32)
     assert omarchy_line.contains("theme=omarchy")
     assert omarchy_line.contains("contrast_ok=true")
     assert omarchy_line.contains("font_set=builtin")
+    assert omarchy_line.contains("motion=reduced")
     assert omarchy_line.contains("rendered_pairs=ok")
     assert omarchy_line.contains("logical_w=320 logical_h=280 physical_w=640 physical_h=560")
 }
@@ -735,10 +744,10 @@ test "selection uses reserved accent bar and neutral non-changing text" {
     assert color_is(pin_style.color, pal.muted.ui())
     assert pin_style.font == meta_font(state.fonts)
 
-    let row_node = w.slab.v.decl.find(selected_row) ?? ui.NO_NODE
+    let listpane_node = w.slab.v.decl.find(picker_listpane_id()) ?? ui.NO_NODE
     let selection_marks = 0u64
     for paint in w.slab.v.decl.paints {
-        if paint.node == row_node {
+        if paint.node == listpane_node {
             selection_marks += 1u64
             assert paint.mark.fill == pal.accent.ui()
             assert paint.mark.at.w == MARKER_WIDTH
@@ -847,11 +856,11 @@ test "keyboard focus shows a non-color focus marker on every interactive control
     let selected_focus_style = picker_style_of(w, picker_row_id(0u64))
     assert selected_focus_style.bg == .Some(pal.selected.ui())
     assert picker_style_of(w, picker_row_title_id(0u64)).color == .Some(pal.text.ui())
-    let row_node = w.slab.v.decl.find(picker_row_id(0u64)) ?? ui.NO_NODE
+    let listpane_node = w.slab.v.decl.find(picker_listpane_id()) ?? ui.NO_NODE
     let row_focus_marks = 0u64
     let row_selection_marks = 0u64
     for paint in w.slab.v.decl.paints {
-        if paint.node == row_node {
+        if paint.node == listpane_node {
             if paint.mark.fill == pal.focus.ui() {
                 row_focus_marks += 1u64
                 assert paint.mark.at.x == FOCUS_BAR_X
@@ -875,10 +884,9 @@ test "keyboard focus shows a non-color focus marker on every interactive control
     assert picker_style_of(w, picker_row_id(1u64)).bg == .Some(pal.raised.ui())
     assert picker_style_of(w, picker_row_title_id(1u64)).color == .Some(pal.focus.ui())
     assert picker_style_of(w, picker_row_title_id(0u64)).color == .Some(pal.text.ui())
-    let row1_node = w.slab.v.decl.find(picker_row_id(1u64)) ?? ui.NO_NODE
     let row1_focus_marks = 0u64
     for paint in w.slab.v.decl.paints {
-        if paint.node == row1_node && paint.mark.fill == pal.focus.ui() {
+        if paint.node == listpane_node && paint.mark.fill == pal.focus.ui() {
             row1_focus_marks += 1u64
         }
     }
@@ -987,9 +995,14 @@ test "hover and pressed states add reserved non-color shape cues without geometr
         }
     }
     assert pressed_chip_cues == 1u64
-    assert picker_rect_of(w, chip) == chip_rect
+    assert picker_style_of(w, chip).scale == 0.97
+    let pressed_rect = picker_rect_of(w, chip)
+    assert pressed_rect.w <= chip_rect.w
+    assert pressed_rect.h <= chip_rect.h
     w.input_with(mut state, ui.Input.Cancel, draw_picker, on_picker)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert picker_style_of(w, chip).scale == 1.0
+    assert picker_rect_of(w, chip) == chip_rect
 
     // Hovering an unselected row uses the solid hover step and never takes selection.
     let row1 = picker_row_id(1u64)
@@ -1057,13 +1070,13 @@ test "accent appears only on selection and the active filter indicator" {
             assert id == active_chip
         }
     }
-    let selected_row_node = w.slab.v.decl.find(picker_row_id(0u64)) ?? ui.NO_NODE
+    let selected_row_marker = w.slab.v.decl.find(picker_listpane_id()) ?? ui.NO_NODE
     let accent_marks = 0u64
     let selection_marks = 0u64
     for paint in w.slab.v.decl.paints {
         if paint.mark.fill == pal.accent.ui() {
             accent_marks += 1u64
-            if paint.node == selected_row_node { selection_marks += 1u64 }
+            if paint.node == selected_row_marker { selection_marks += 1u64 }
         }
     }
     assert accent_marks == 1u64
@@ -1148,13 +1161,9 @@ test "picker styles stay on palette types radii and zero-motion tokens for both 
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
 
     for st in w.slab.v.decl.styles {
-        assert !st.animate
-        assert !st.fade_enter
-        assert !st.fade_exit
         match st.transition {
-            .Inherit => (),
-            .Snap => (),
-            .Curve(_) => assert false,
+            .Inherit | .Snap => (),
+            .Curve(spring) => assert spring.bounce == 0.0,
         }
         if st.font.line_height > 0.0 {
             assert_type_size(st.font.effective_pt())
@@ -1240,13 +1249,9 @@ test "picker styles stay on palette types radii and zero-motion tokens for both 
     let _ = w_light.step_with(state_light, mut sh_light, ui.OutlineText {}, draw_picker)
     let light_pal = Palette.fallback_for(.Light)
     for st in w_light.slab.v.decl.styles {
-        assert !st.animate
-        assert !st.fade_enter
-        assert !st.fade_exit
         match st.transition {
-            .Inherit => (),
-            .Snap => (),
-            .Curve(_) => assert false,
+            .Inherit | .Snap => (),
+            .Curve(spring) => assert spring.bounce == 0.0,
         }
     }
     assert picker_style_of(w_light, ui.key("root")).bg == .Some(light_pal.base.ui())
@@ -1416,7 +1421,7 @@ test "preview has no header, keeps one reserved metadata line, and shows URLs on
     let w2 = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w2.prefer(.Instant)
     let _ = w2.step_with(url_state, mut sh2, ui.OutlineText {}, draw_picker)
-    assert picker_text_of(w2, picker_preview_text_id()) is .Some("https://example.com/docs/picker")
+    assert picker_text_of(w2, picker_preview_text_id_for(2u64)) is .Some("https://example.com/docs/picker")
     let preview_node = ui.key("root").child("body").child("preview")
     assert w2.slab.v.decl.find(preview_node.child("url_title")) is .None
     assert w2.slab.v.decl.find(preview_node.child("url_note")) is .None
@@ -1435,7 +1440,7 @@ test "preview has no header, keeps one reserved metadata line, and shows URLs on
     let w3 = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w3.prefer(.Instant)
     let _ = w3.step_with(long_state, mut sh3, ui.OutlineText {}, draw_picker)
-    let clipped = picker_text_of(w3, picker_preview_text_id()) ?? ""
+    let clipped = picker_text_of(w3, picker_preview_text_id_for(3u64)) ?? ""
     assert clipped.contains("\n")
     let compact_url = clipped.replace("\n", "")
     assert compact_url.ends_with("…")
@@ -1460,7 +1465,7 @@ test "preview has no header, keeps one reserved metadata line, and shows URLs on
     let w4 = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w4.prefer(.Instant)
     let _ = w4.step_with(text_state, mut sh4, ui.OutlineText {}, draw_picker)
-    let clipped_text = picker_text_of(w4, picker_preview_text_id()) ?? ""
+    let clipped_text = picker_text_of(w4, picker_preview_text_id_for(4u64)) ?? ""
     assert clipped_text.contains("\n")
     let compact_text = clipped_text.replace("\n", "")
     assert compact_text.ends_with("…")
@@ -1478,8 +1483,8 @@ test "text previews wrap at the settled measure break tokens scroll and avoid fa
     let w = ui.Scene.open<Msg>(512u64, 1024.0, 768.0)
     w.prefer(.Instant)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    let preview_scroll_id = ui.key("root").child("body").child("preview").child("preview_scroll")
-    let preview_text_id = ui.key("root").child("body").child("preview").child("preview_scroll").child("preview_text")
+    let preview_scroll_id = ui.key("root").child("body").child("preview").child("preview_stage").child("preview_scroll")
+    let preview_text_id = preview_scroll_id.child("preview_text")
     let scroll_rect = picker_rect_of(w, preview_scroll_id)
     let text_rect = picker_rect_of(w, preview_text_id)
     let inner_width = preview_content_width(state.layout.preview_width)
@@ -1533,7 +1538,7 @@ test "image preview reserves the responsive box without upscaling and keeps meta
     let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Instant)
     let _ = w.step_with(ready, mut sh, ui.OutlineText {}, draw_picker)
-    let thumb = ui.key("root").child("body").child("preview").child("thumb")
+    let thumb = ui.key("root").child("body").child("preview").child("preview_stage").child("image_reveal").index(10u64).child("thumb")
     let thumb_rect = picker_rect_of(w, thumb)
     let preview_rect = picker_rect_of(w, picker_preview_id())
     assert thumb_rect.w == 160.0
@@ -1577,7 +1582,7 @@ test "image preview states use Loading image... and Image preview unavailable wi
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     let thumb_loading = ui.key("root").child("body").child("preview").child("thumb_loading")
     let thumb_error = ui.key("root").child("body").child("preview").child("thumb_error")
-    let thumb = ui.key("root").child("body").child("preview").child("thumb")
+    let thumb = ui.key("root").child("body").child("preview").child("preview_stage").child("image_reveal").index(10u64).child("thumb")
     assert picker_text_of(w, thumb_loading) is .Some("Loading image...")
     assert picker_text_of(w, picker_preview_pmeta_id()) is .Some("grim · 160×100 · 25 B")
     assert w.slab.v.decl.find(ui.key("root").child("body").child("preview").child("imgtitle")) is .None

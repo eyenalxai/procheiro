@@ -113,8 +113,8 @@ priv fn id_filter_mode() -> ui.Id { ui.key("root").child("filters").child("mode"
 priv fn id_body() -> ui.Id { ui.key("root").child("body") }
 priv fn id_preview() -> ui.Id { ui.key("root").child("body").child("preview") }
 priv fn id_preview_sheet() -> ui.Id { ui.key("root").child("preview_sheet") }
-priv fn id_preview_scroll() -> ui.Id { ui.key("root").child("preview_sheet").child("preview_scroll") }
-priv fn id_preview_text() -> ui.Id { ui.key("root").child("preview_sheet").child("preview_scroll").child("preview_text") }
+priv fn id_preview_scroll() -> ui.Id { ui.key("root").child("preview_sheet").child("preview_stage").child("preview_scroll") }
+priv fn id_preview_text() -> ui.Id { id_preview_scroll().child("preview_text") }
 priv fn id_filter_sheet() -> ui.Id { ui.key("root").child("body").child("filter_sheet") }
 priv fn id_trigger() -> ui.Id { ui.key("root").child("filters").child("filter_trigger") }
 priv fn id_footer() -> ui.Id { ui.key("root").child("footer") }

@@ -96,9 +96,9 @@ priv fn is_user_content_node(w: ui.Scene<Msg>, s: PickerState, id: ui.Id, text: 
         let title = ui.Id.index(ui.key("root").child("body").child("listpane").child("rows"), row).child("title")
         if id == title { return true }
     }
-    let preview_text = ui.key("root").child("body").child("preview").child("preview_scroll").child("preview_text")
+    let preview_text = ui.key("root").child("body").child("preview").child("preview_stage").child("preview_scroll").child("preview_text")
     if id == preview_text { return true }
-    let sheet_text = ui.key("root").child("preview_sheet").child("preview_scroll").child("preview_text")
+    let sheet_text = ui.key("root").child("preview_sheet").child("preview_stage").child("preview_scroll").child("preview_text")
     if id == sheet_text { return true }
     let _ = w
     false
