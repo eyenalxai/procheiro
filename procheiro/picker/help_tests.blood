@@ -1,14 +1,14 @@
 namespace procheiro
 
-priv fn help_plain(k: ui.KeyIn) -> ui.Input {
+priv fn plain_key_input(k: ui.KeyIn) -> ui.Input {
     ui.Input.Key { key: k, mods: ui.Mods {} }
 }
 
-priv fn help_boot() -> PickerState {
+priv fn fresh_state() -> PickerState {
     gallery_state(PickerFonts.builtin(), gallery_entries())
 }
 
-priv fn help_step(
+priv fn render_scene(
     mut s: PickerState,
     width: f32,
     height: f32,
@@ -21,13 +21,13 @@ priv fn help_step(
     (w, sh)
 }
 
-priv fn help_rect(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+priv fn node_bounds(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
     let snap = ui.snapshot_rects(w, [id])
     if snap.len() == 0u64 { return ui.Rect.zero() }
     snap[0u64].rect
 }
 
-priv fn help_text_at(w: ui.Scene<Msg>, id: ui.Id) -> Option<str> {
+priv fn element_text(w: ui.Scene<Msg>, id: ui.Id) -> Option<str> {
     let .Some(node) = w.slab.v.decl.find(id) else { return .None }
     let ix = node.to_u64()
     let len = w.slab.v.decl.text_len[ix].to_u64()
@@ -43,32 +43,32 @@ priv fn help_text_at(w: ui.Scene<Msg>, id: ui.Id) -> Option<str> {
     .Some(text)
 }
 
-priv fn help_has_text(w: ui.Scene<Msg>, needle: str) -> bool {
+priv fn scene_contains_text(w: ui.Scene<Msg>, needle: str) -> bool {
     for ix in 0..w.slab.v.decl.len() {
-        let .Some(text) = help_text_at(w, w.slab.v.decl.id[ix]) else { continue }
+        let .Some(text) = element_text(w, w.slab.v.decl.id[ix]) else { continue }
         if text.contains(needle) { return true }
     }
     false
 }
 
-priv fn help_click(mut s: PickerState, mut w: ui.Scene<Msg>, id: ui.Id) {
-    let rect = help_rect(w, id)
+priv fn click_control(mut s: PickerState, mut w: ui.Scene<Msg>, id: ui.Id) {
+    let rect = node_bounds(w, id)
     let x = rect.x + rect.w * 0.5
     let y = rect.y + rect.h * 0.5
     let _ = w.input_with(mut s, ui.Input.Down { x: x, y: y }, draw_picker, on_picker)
     let _ = w.input_with(mut s, ui.Input.Up { x: x, y: y }, draw_picker, on_picker)
 }
 
-priv fn help_id_help_sheet() -> ui.Id { ui.key("root").child("help_sheet") }
-priv fn help_id_help_scroll() -> ui.Id { ui.key("root").child("help_sheet").child("help_scroll") }
-priv fn help_id_help_title() -> ui.Id { ui.key("root").child("help_sheet").child("help_header").child("help_title") }
-priv fn help_id_help_close() -> ui.Id { ui.key("root").child("help_sheet").child("help_header").child("help_close") }
-priv fn help_id_entry_key(i: u64) -> ui.Id {
+priv fn sheet_id() -> ui.Id { ui.key("root").child("help_sheet") }
+priv fn sheet_scroll_id() -> ui.Id { ui.key("root").child("help_sheet").child("help_scroll") }
+priv fn sheet_title_id() -> ui.Id { ui.key("root").child("help_sheet").child("help_header").child("help_title") }
+priv fn sheet_close_id() -> ui.Id { ui.key("root").child("help_sheet").child("help_header").child("help_close") }
+priv fn binding_key_id(i: u64) -> ui.Id {
     ui.key("root").child("help_sheet").child("help_scroll").child("help_entries").child("help_entry_${i}").child("help_key")
 }
 
 test "F1 opens the Shortcuts sheet and Escape closes it before search clear or close" {
-    let state = help_boot()
+    let state = fresh_state()
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Instant)
@@ -77,25 +77,28 @@ test "F1 opens the Shortcuts sheet and Escape closes it before search clear or c
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     assert !state.help_open
 
-    w.input_with(mut state, help_plain(.F { n: 1u8 }), draw_picker, on_picker)
+    w.input_with(mut state, plain_key_input(.F { n: 1u8 }), draw_picker, on_picker)
     assert state.help_open
     assert state.last_action is .Some("help")
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    assert help_text_at(w, help_id_help_title()) is .Some("Shortcuts")
-    assert help_text_at(w, help_id_help_close()) is .Some("Close")
-    let bindings = help_bindings()
+    assert element_text(w, sheet_title_id()) is .Some("Shortcuts")
+    assert element_text(w, sheet_close_id()) is .Some("Close")
+    let bindings = shortcut_bindings()
     for b in bindings {
-        assert help_has_text(w, b.keys)
-        assert help_has_text(w, b.action)
+        assert scene_contains_text(w, b.keys)
+        assert scene_contains_text(w, b.action)
     }
-    assert !help_has_text(w, "Fuzzy")
+    assert !scene_contains_text(w, "Fuzzy")
+    assert !scene_contains_text(w, "Clear search")
+    assert !scene_contains_text(w, "Reset search")
+    assert !scene_contains_text(w, "Select row")
     assert ui.snapshot_rects(w, [ui.key("root").child("filters")]).len() == 0u64
     assert ui.snapshot_rects(w, [ui.key("root").child("body")]).len() == 0u64
     assert ui.snapshot_rects(w, [ui.key("root").child("footer")]).len() == 0u64
 
     state.query = "x"
     state.search_mode = .Regex
-    w.input_with(mut state, help_plain(.Escape), draw_picker, on_picker)
+    w.input_with(mut state, plain_key_input(.Escape), draw_picker, on_picker)
     assert !state.help_open
     assert state.last_action is .Some("close_help")
     assert state.query == "x"
@@ -103,25 +106,25 @@ test "F1 opens the Shortcuts sheet and Escape closes it before search clear or c
     assert state.run_state is .Running
     assert w.focused() == search_id()
 
-    w.input_with(mut state, help_plain(.Escape), draw_picker, on_picker)
+    w.input_with(mut state, plain_key_input(.Escape), draw_picker, on_picker)
     assert state.query == ""
     assert state.search_mode is .Fuzzy
     assert state.run_state is .Running
     assert state.last_action is .Some("clear")
 
-    w.input_with(mut state, help_plain(.Escape), draw_picker, on_picker)
+    w.input_with(mut state, plain_key_input(.Escape), draw_picker, on_picker)
     assert state.run_state is .Closing
     assert state.last_action is .Some("close")
 
     // F1 toggles closed as well.
-    let state2 = help_boot()
+    let state2 = fresh_state()
     let sh2 = ui.Window.headless(ui.tokens.Theme.Dark)
     let w2 = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w2.prefer(.Instant)
     let _ = w2.step_with(state2, mut sh2, ui.OutlineText {}, draw_picker)
-    w2.input_with(mut state2, help_plain(.F { n: 1u8 }), draw_picker, on_picker)
+    w2.input_with(mut state2, plain_key_input(.F { n: 1u8 }), draw_picker, on_picker)
     assert state2.help_open
-    w2.input_with(mut state2, help_plain(.F { n: 1u8 }), draw_picker, on_picker)
+    w2.input_with(mut state2, plain_key_input(.F { n: 1u8 }), draw_picker, on_picker)
     assert !state2.help_open
     assert state2.last_action is .Some("close_help")
     assert w2.focused() == search_id()
@@ -131,56 +134,58 @@ test "Shortcuts sheet switches from two columns to one below 420 pt content widt
     let two: [f32; 2] = [720.0, 480.0]
     let two_h: [f32; 2] = [480.0, 320.0]
     for i in 0..2u64 {
-        let s = help_boot()
+        let s = fresh_state()
         s.help_open = true
-        let (w, _sh) = help_step(mut s, two[i], two_h[i])
-        let a = help_rect(w, help_id_entry_key(0u64))
-        let b = help_rect(w, help_id_entry_key(1u64))
-        assert a.w > 0.0 && b.w > 0.0
+        let (w, _sh) = render_scene(mut s, two[i], two_h[i])
+        let a = node_bounds(w, binding_key_id(0u64))
+        let b = node_bounds(w, binding_key_id(1u64))
+        assert a.w > 0.0
+        assert b.w > 0.0
         assert a.x != b.x
         assert a.y == b.y
     }
 
     // Exact 420 pt content width: 452 wide at the 16 pt inset threshold uses two columns.
-    let boundary_two = help_boot()
+    let boundary_two = fresh_state()
     boundary_two.help_open = true
-    let (bw2, _bs2) = help_step(mut boundary_two, 452.0, 480.0)
+    let (bw2, _bs2) = render_scene(mut boundary_two, 452.0, 480.0)
     assert layout_picker(452.0, 480.0, fallback_filter_metrics()).content_width == 420.0
-    let b2a = help_rect(bw2, help_id_entry_key(0u64))
-    let b2b = help_rect(bw2, help_id_entry_key(1u64))
+    let b2a = node_bounds(bw2, binding_key_id(0u64))
+    let b2b = node_bounds(bw2, binding_key_id(1u64))
     assert b2a.x != b2b.x
 
-    let boundary_one = help_boot()
+    let boundary_one = fresh_state()
     boundary_one.help_open = true
-    let (bw1, _bs1) = help_step(mut boundary_one, 451.0, 480.0)
+    let (bw1, _bs1) = render_scene(mut boundary_one, 451.0, 480.0)
     assert layout_picker(451.0, 480.0, fallback_filter_metrics()).content_width < 420.0
-    let b1a = help_rect(bw1, help_id_entry_key(0u64))
-    let b1b = help_rect(bw1, help_id_entry_key(1u64))
+    let b1a = node_bounds(bw1, binding_key_id(0u64))
+    let b1b = node_bounds(bw1, binding_key_id(1u64))
     assert b1a.x == b1b.x
     assert b1b.y > b1a.y
 
     let small_h: [f32; 2] = [600.0, 280.0]
     let small_w: [f32; 2] = [360.0, 320.0]
     for i in 0..2u64 {
-        let s = help_boot()
+        let s = fresh_state()
         s.help_open = true
-        let (w, _sh) = help_step(mut s, small_w[i], small_h[i])
-        let a = help_rect(w, help_id_entry_key(0u64))
-        let b = help_rect(w, help_id_entry_key(1u64))
+        let (w, _sh) = render_scene(mut s, small_w[i], small_h[i])
+        let a = node_bounds(w, binding_key_id(0u64))
+        let b = node_bounds(w, binding_key_id(1u64))
         assert a.x == b.x
         assert b.y > a.y
-        assert help_rect(w, help_id_help_scroll()).h > 0.0
+        assert node_bounds(w, sheet_scroll_id()).h > 0.0
     }
 
     // At 320x280 the single-column list overflows and wheel scrolling moves entries.
-    let s = help_boot()
+    let s = fresh_state()
     s.help_open = true
-    let (w, _sh) = help_step(mut s, 320.0, 280.0)
-    let scroll = help_rect(w, help_id_help_scroll())
-    let before = help_rect(w, help_id_entry_key(0u64))
-    let sheet = help_rect(w, help_id_help_sheet())
+    let (w, _sh) = render_scene(mut s, 320.0, 280.0)
+    let scroll = node_bounds(w, sheet_scroll_id())
+    let before = node_bounds(w, binding_key_id(0u64))
+    let sheet = node_bounds(w, sheet_id())
     let viewport = ui.Rect.new(0.0, 0.0, 320.0, 280.0)
-    assert sheet.x >= viewport.x && sheet.y >= viewport.y
+    assert sheet.x >= viewport.x
+    assert sheet.y >= viewport.y
     assert sheet.x + sheet.w <= viewport.x + viewport.w + 0.01
     assert sheet.y + sheet.h <= viewport.y + viewport.h + 0.01
     w.input_with(mut s, ui.Input.Wheel {
@@ -190,19 +195,19 @@ test "Shortcuts sheet switches from two columns to one below 420 pt content widt
     }, draw_picker, on_picker)
     let sh2 = ui.Window.headless(ui.tokens.Theme.Dark)
     let _ = w.step_with(s, mut sh2, ui.OutlineText {}, draw_picker)
-    let after = help_rect(w, help_id_entry_key(0u64))
+    let after = node_bounds(w, binding_key_id(0u64))
     assert after.y < before.y
 }
 
 test "question mark typed in focused search edits the query and does not open help" {
-    let state = help_boot()
+    let state = fresh_state()
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Instant)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     w.input_with(mut state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    w.input_with(mut state, help_plain(.Char { ch: 63u32 }), draw_picker, on_picker)
+    w.input_with(mut state, plain_key_input(.Char { ch: 63u32 }), draw_picker, on_picker)
     assert state.query == "?"
     assert !state.help_open
     assert state.last_action is .Some("query")
@@ -223,10 +228,10 @@ test "empty-state Clear search pointer control resets query filter and modes and
     w.input_with(mut state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     let clear_id = ui.key("root").child("body").child("listpane").child("emptylist").child("empty_action")
-    let rect = help_rect(w, clear_id)
+    let rect = node_bounds(w, clear_id)
     assert rect.h >= PICKER_TARGET - 0.01
     assert rect.w >= PICKER_TARGET - 0.01
-    help_click(mut state, mut w, clear_id)
+    click_control(mut state, mut w, clear_id)
     assert state.query == ""
     assert state.filter is .All
     assert state.search_mode is .Fuzzy
@@ -239,7 +244,7 @@ test "empty-state Clear search pointer control resets query filter and modes and
 }
 
 test "Shortcuts close control is pointer operable and refocuses search" {
-    let state = help_boot()
+    let state = fresh_state()
     state.help_open = true
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
@@ -247,10 +252,10 @@ test "Shortcuts close control is pointer operable and refocuses search" {
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     w.input_with(mut state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    let close = help_rect(w, help_id_help_close())
+    let close = node_bounds(w, sheet_close_id())
     assert close.h >= PICKER_TARGET - 0.01
     assert close.w >= PICKER_TARGET - 0.01
-    help_click(mut state, mut w, help_id_help_close())
+    click_control(mut state, mut w, sheet_close_id())
     assert !state.help_open
     assert state.last_action is .Some("close_help")
     assert w.focused() == search_id()
@@ -262,7 +267,7 @@ test "pin delete and confirm with no selection queue nothing and show no copy" {
     let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Instant)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    for key in [help_plain(.Enter), ui.Input.Key { key: .Char { ch: 112u32 }, mods: ui.Mods { cmd: true } }, help_plain(.Delete)] {
+    for key in [plain_key_input(.Enter), ui.Input.Key { key: .Char { ch: 112u32 }, mods: ui.Mods { cmd: true } }, plain_key_input(.Delete)] {
         w.input_with(mut state, key, draw_picker, on_picker)
         assert state.pending_actions.is_empty()
         assert state.status is .None

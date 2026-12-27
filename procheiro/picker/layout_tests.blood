@@ -429,13 +429,48 @@ test "mode labels and regex errors stay at the trailing edge only when active ac
         let regex_bar = layout_rect_of(regex_w, id_searchbar()) ?? ui.Rect.zero()
         assert regex_mode.w == FILTER_MODE_SLOT_WIDTH
         assert layout_rect_inside(regex_bar, regex_mode)
-        assert layout_text_of(regex_w, id_search_mode()) is .Some("! unclosed character class")
-        assert layout_count_text(regex_w, "unclosed character class") == 1u64
+        let fitted_error = layout_text_of(regex_w, id_search_mode()) ?? ""
+        assert fitted_error.starts_with("! ")
+        assert fitted_error.ends_with("…")
+        assert !fitted_error.contains("...")
+        assert layout_text_width(fitted_error, TYPE_META_SIZE, ui.FACE_REGULAR) <= FILTER_MODE_SLOT_WIDTH + 0.01
+        assert layout_count_text(regex_w, "!") == 1u64
         let regex_field = layout_rect_of(regex_w, id_search()) ?? ui.Rect.zero()
         let regex_count = layout_rect_of(regex_w, id_search_count()) ?? ui.Rect.zero()
         assert !layout_rect_overlap(regex_mode, regex_field)
         assert !layout_rect_overlap(regex_mode, regex_count)
     }
+}
+
+test "regex errors fit the mode slot at narrow widths without character clipping" {
+    let narrow = layout_boot(12u64)
+    narrow.query = "[unclosed"
+    narrow.search_mode = .Regex
+    let full_error = "unclosed character class with a detailed trailing diagnostic beyond the narrow slot"
+    narrow.regex_error = .Some(full_error.clone())
+    let (w, _sh) = layout_step(mut narrow, 320.0, 280.0)
+    assert narrow.layout.filter_layout is .Grid
+    let mode_id = id_search_mode()
+    let shown = layout_text_of(w, mode_id) ?? ""
+    assert shown.starts_with("! ")
+    assert shown.ends_with("…")
+    assert !shown.contains("...")
+    assert shown.len() < full_error.len() + 2u64
+    assert layout_text_width(shown, TYPE_META_SIZE, ui.FACE_REGULAR) <= FILTER_MODE_SLOT_WIDTH + 0.01
+    let mode_rect = layout_rect_of(w, mode_id) ?? ui.Rect.zero()
+    assert mode_rect.w == FILTER_MODE_SLOT_WIDTH
+    assert layout_count_text(w, "!") == 1u64
+    // The full diagnostic remains intact in state copy; only rendering fits the slot.
+    let full_shown = narrow.mode_text()
+    assert full_shown == "! ${full_error}"
+
+    let wide = layout_boot(12u64)
+    wide.search_mode = .Regex
+    wide.regex_error = .Some("unclosed character class")
+    let (wide_w, _wide_sh) = layout_step(mut wide, 720.0, 480.0)
+    assert wide.layout.filter_layout is .Row
+    assert layout_text_of(wide_w, id_filter_mode()) is .Some("! unclosed character class")
+    assert layout_count_text(wide_w, "unclosed character class") == 1u64
 }
 
 test "default copy is minimal and trailing slots show settled state only" {

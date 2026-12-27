@@ -22,6 +22,12 @@ pub const GALLERY_CAPTURE_NAMES: [str; 16] = [
 
 pub const GALLERY_SHORTCUTS_STATE: str = "17-shortcuts"
 
+@derive(Copy, Eq, Show)
+pub enum ThumbnailFixture {
+    Present
+    Missing
+}
+
 pub fn gallery_entry(
     id: u64,
     kind: procheiro_core.EntryKind,
@@ -122,11 +128,12 @@ pub fn gallery_text_preview(mut s: PickerState, text: str) {
     })
 }
 
-pub fn gallery_image_preview(mut s: PickerState, with_thumbnail: bool) {
+pub fn gallery_image_preview(mut s: PickerState, thumbnail_fixture: ThumbnailFixture) {
     let _ = s.mark_preview_fetching()
     let entry = s.entries[0u64].clone()
-    let thumbnail: Option<str> = if with_thumbnail { .Some("AA==") } else { .None }
-    let mime: Option<str> = if with_thumbnail { .Some("image/png") } else { .None }
+    let has_thumbnail = thumbnail_fixture is .Present
+    let thumbnail: Option<str> = if has_thumbnail { .Some("AA==") } else { .None }
+    let mime: Option<str> = if has_thumbnail { .Some("image/png") } else { .None }
     s.apply_preview(procheiro_core.PreviewInfo {
         entry
         text: .None
@@ -202,18 +209,18 @@ pub fn gallery_capture_state(name: str, fonts: PickerFonts, image_id: ui.ImageId
         "10-image-loading" => gallery_state(fonts, gallery_image_entries()),
         "11-image-decoding" => {
             let s = gallery_state(fonts, gallery_image_entries())
-            gallery_image_preview(mut s, true)
+            gallery_image_preview(mut s, .Present)
             let _ = s.mark_decode_started(1u64)
             s
         }
         "12-image-failed" => {
             let s = gallery_state(fonts, gallery_image_entries())
-            gallery_image_preview(mut s, false)
+            gallery_image_preview(mut s, .Missing)
             s
         }
         "13-image-preview" => {
             let s = gallery_state(fonts, gallery_image_entries())
-            gallery_image_preview(mut s, true)
+            gallery_image_preview(mut s, .Present)
             let _ = s.mark_decode_started(1u64)
             s.complete_image_upload(image_id, 160.0, 100.0)
             s

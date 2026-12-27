@@ -37,6 +37,12 @@ pub enum FilterLayout {
     Trigger
 }
 
+@derive(Copy, Eq, Show)
+pub enum HelpColumns {
+    One
+    Two
+}
+
 /// Measured filter geometry for the active label face: six chip widths, their total row
 /// width, the widest chip (for 3x2 grid cells), and the widest trigger label button.
 @derive(Copy, Show)

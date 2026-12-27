@@ -75,9 +75,8 @@ test "preview text clipping respects UTF-8 boundaries" {
     assert utf == "é…"
 }
 
-test "list row shortening flattens whitespace and appends an ellipsis" {
-    let line = procheiro.shorten_line("alpha\nbeta\tgamma", 40u64)
+test "list row flattening collapses whitespace to single spaces" {
+    let line = procheiro.flatten_line("alpha\nbeta\tgamma")
     assert line == "alpha beta gamma"
-    let long = procheiro.shorten_line("abcdefghij", 5u64)
-    assert long == "abcde…"
+    assert procheiro.flatten_line("  spaced   out  ") == "spaced out"
 }

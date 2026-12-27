@@ -7,6 +7,22 @@ priv fn mode_style(s: PickerState, st: PickerStyles) -> ui.StyleId {
     if s.regex_error is .Some(_) { st.mode_danger } else { st.mode }
 }
 
+priv fn mode_slot_text(s: PickerState, mut v: ui.View<Msg>, width: f32) -> str {
+    let raw = s.mode_text()
+    if s.regex_error is .None { return raw }
+    if !(width > 0.0) { return "!" }
+    let font = meta_font(s.fonts)
+    let fitted = fit_text_end(raw, width, |candidate| v.measure_text(candidate, font))
+    if fitted.is_empty() { return "!" }
+    fitted
+}
+
+priv fn show_preview_notice(mut v: ui.View<Msg>, key: str, p: PreviewPresentation, style: ui.StyleId) {
+    if p.message() is .Some(text) {
+        v.text(key, text, style)
+    }
+}
+
 priv fn list_pane_width(layout: PickerLayout, visibility: PreviewVisibility) -> f32 {
     if layout.preview_mode is .Side && visibility is .Shown {
         layout.list_width
@@ -107,11 +123,15 @@ priv fn draw_list(s: PickerState, mut v: ui.View<Msg>, list_width: f32, pal: Pal
     let state = s.list_state()
     if state.is_empty() {
         v.col("emptylist", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: SECTION_GAP }) { v =>
-            v.text("empty_title", ListState.title(state), st.empty_title)
-            if ListState.has_clear_search(state) {
-                v.button_box("empty_action", ListState.detail(state), .Hug, .Fixed(PICKER_TARGET), st.trigger, Msg.ClearSearch)
-            } else {
-                v.text("empty_action", ListState.detail(state), st.empty_action)
+            if state.title() is .Some(title) {
+                v.text("empty_title", title, st.empty_title)
+            }
+            if state.detail() is .Some(detail) {
+                if ListState.has_clear_search(state) {
+                    v.button_box("empty_action", detail, .Hug, .Fixed(PICKER_TARGET), st.trigger, Msg.ClearSearch)
+                } else {
+                    v.text("empty_action", detail, st.empty_action)
+                }
             }
         }
         return
@@ -179,7 +199,7 @@ priv fn draw_list_row(
         v.text_box("title", title, .Fill, .Fixed(ROW_TITLE_HEIGHT), title_style)
         if entry.pinned {
             v.text_box("pin", ROW_PIN, .Fixed(PIN_SLOT_WIDTH), .Fixed(ROW_TITLE_HEIGHT), pin_style)
-            v.describe_image(ROW_PIN_LABEL)
+            v.describe_label(ROW_PIN_LABEL)
         }
     }
     v.on_click(Msg.Select(row))
@@ -205,7 +225,7 @@ priv fn draw_preview(s: PickerState, mut v: ui.View<Msg>, st: PickerStyles) {
         }
         .Text => match s.preview.stage() {
             .Failed => {
-                v.text("preview_error", PreviewPresentation.message(presentation), st.danger)
+                show_preview_notice(mut v, "preview_error", presentation, st.danger)
                 v.space()
             }
             .TextReady => {
@@ -224,15 +244,15 @@ priv fn draw_preview(s: PickerState, mut v: ui.View<Msg>, st: PickerStyles) {
             }
         },
         .PreviewUnavailable => {
-            v.text("preview_error", PreviewPresentation.message(presentation), st.danger)
+            show_preview_notice(mut v, "preview_error", presentation, st.danger)
             v.space()
         }
         .ImageLoading => {
-            v.text("thumb_loading", PreviewPresentation.message(presentation), st.detail)
+            show_preview_notice(mut v, "thumb_loading", presentation, st.detail)
             v.space()
         }
         .ImageUnavailable => {
-            v.text("thumb_error", PreviewPresentation.message(presentation), st.danger)
+            show_preview_notice(mut v, "thumb_error", presentation, st.danger)
             v.space()
         }
         .ImageReady => {
@@ -265,7 +285,8 @@ priv fn draw_search_bar(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayou
             _ => .Pass
         })
         if include_mode {
-            v.text_box("mode", s.mode_text(), .Fixed(FILTER_MODE_SLOT_WIDTH), .Fixed(FILTER_MODE_SLOT_HEIGHT), mode_style(s, st))
+            let mode_text = mode_slot_text(s, mut v, FILTER_MODE_SLOT_WIDTH)
+            v.text_box("mode", mode_text, .Fixed(FILTER_MODE_SLOT_WIDTH), .Fixed(FILTER_MODE_SLOT_HEIGHT), mode_style(s, st))
         }
         v.text_box("count", s.count_text(), .Fixed(COUNT_SLOT_WIDTH), .Fixed(COUNT_SLOT_HEIGHT), st.count)
     }
@@ -279,7 +300,9 @@ priv fn draw_filter_bar(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayou
                 let width = ui.Sizing.Fixed { pt: s.filter_metrics.chip_widths[i] }
                 draw_chip(s, mut v, filter, pal, st, width)
             }
-            v.text_box("mode", s.mode_text(), .Fill, .Fixed(FILTER_MODE_SLOT_HEIGHT), mode_style(s, st))
+            let mode_width = std.f32.max(0.0, layout.content_width - s.filter_metrics.row_width - FILTER_CHIP_GAP)
+            let mode_text = mode_slot_text(s, mut v, mode_width)
+            v.text_box("mode", mode_text, .Fill, .Fixed(FILTER_MODE_SLOT_HEIGHT), mode_style(s, st))
         },
         .Grid => v.grid(
             "filters",
@@ -313,36 +336,35 @@ priv fn draw_help_entry(mut v: ui.View<Msg>, binding: HelpBinding, index: u64, s
     }
 }
 
-priv fn draw_help_entries(mut v: ui.View<Msg>, st: PickerStyles, two_columns: bool) {
-    let bindings = help_bindings()
-    if two_columns {
-        v.grid(
+priv fn draw_help_entries(mut v: ui.View<Msg>, st: PickerStyles, columns: HelpColumns) {
+    let bindings = shortcut_bindings()
+    match columns {
+        .Two => v.grid(
             "help_entries",
             ui.Box { w: .Fill, h: .Hug, gap: HELP_ENTRY_GAP },
             [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }],
         ) { v =>
-            for i in 0..HELP_BINDING_COUNT {
+            for i in 0..SHORTCUT_BINDING_COUNT {
                 draw_help_entry(mut v, bindings[i], i, st)
             }
-        }
-    } else {
-        v.col("help_entries", ui.Box { w: .Fill, h: .Hug, gap: HELP_ENTRY_GAP }) { v =>
-            for i in 0..HELP_BINDING_COUNT {
+        },
+        .One => v.col("help_entries", ui.Box { w: .Fill, h: .Hug, gap: HELP_ENTRY_GAP }) { v =>
+            for i in 0..SHORTCUT_BINDING_COUNT {
                 draw_help_entry(mut v, bindings[i], i, st)
             }
-        }
+        },
     }
 }
 
 priv fn draw_help_sheet(mut v: ui.View<Msg>, layout: PickerLayout, st: PickerStyles) {
-    let two_columns = layout.content_width >= HELP_TWO_COLUMN_MIN_WIDTH
+    let columns = if layout.content_width >= HELP_TWO_COLUMN_MIN_WIDTH { HelpColumns.Two } else { HelpColumns.One }
     v.col("help_sheet", ui.Box { w: .Fill, h: .Fixed(layout.sheet_height), style: st.sheet, gap: PREVIEW_GAP }) { v =>
         v.row("help_header", ui.Box { w: .Fill, h: .Fixed(PICKER_TARGET), align: .Center, gap: PREVIEW_GAP }) { v =>
             v.text_box("help_title", HELP_TITLE, .Fill, .Fixed(TYPE_UI_LINE), st.title)
             v.button_box("help_close", HELP_CLOSE, .Hug, .Fixed(PICKER_TARGET), st.trigger, Msg.ToggleHelp)
         }
         v.scroll("help_scroll", ui.Box { w: .Fill, h: .Fill }) { v =>
-            draw_help_entries(mut v, st, two_columns)
+            draw_help_entries(mut v, st, columns)
         }
     }
 }

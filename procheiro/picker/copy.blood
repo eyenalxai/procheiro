@@ -45,7 +45,7 @@ pub const ROW_PIN_LABEL: str = "Pinned"
 
 pub const HELP_TITLE: str = "Shortcuts"
 pub const HELP_CLOSE: str = "Close"
-pub const HELP_BINDING_COUNT: u64 = 15u64
+pub const SHORTCUT_BINDING_COUNT: u64 = 13u64
 
 @derive(Show)
 pub struct HelpBinding {
@@ -53,8 +53,8 @@ pub struct HelpBinding {
     pub action: str
 }
 
-/// The on-demand Shortcuts sheet bindings, including empty-state Clear search and pointer select.
-pub fn help_bindings() -> [HelpBinding; 15] {
+/// The on-demand Shortcuts sheet bindings: existing picker keyboard bindings only.
+pub fn shortcut_bindings() -> [HelpBinding; 13] {
     [
         HelpBinding { keys: "↑ ↓", action: "Move" },
         HelpBinding { keys: "PageUp", action: "Page up" },
@@ -69,8 +69,6 @@ pub fn help_bindings() -> [HelpBinding; 15] {
         HelpBinding { keys: "Ctrl+/", action: "Toggle preview" },
         HelpBinding { keys: "Ctrl+P", action: "Pin or unpin" },
         HelpBinding { keys: "F1", action: "Toggle help" },
-        HelpBinding { keys: "Clear search", action: "Reset search" },
-        HelpBinding { keys: "Click", action: "Select row" },
     ]
 }
 
@@ -145,7 +143,7 @@ struct CopyNote {
     why: str
 }
 
-priv fn inv(mut rows: Vec<CopyInventoryRow>, state: str, node_key: str, string: str, note: CopyNote) {
+priv fn record_inventory_row(mut rows: Vec<CopyInventoryRow>, state: str, node_key: str, string: str, note: CopyNote) {
     rows.push(CopyInventoryRow {
         state: state.clone()
         node_key: node_key.clone()
@@ -155,173 +153,180 @@ priv fn inv(mut rows: Vec<CopyInventoryRow>, state: str, node_key: str, string: 
     })
 }
 
-priv fn copy_note(job: str, why: str) -> CopyNote {
+priv fn inventory_note(job: str, why: str) -> CopyNote {
     CopyNote { job: job.clone(), why: why.clone() }
 }
 
-priv fn inv_search_placeholder(mut rows: Vec<CopyInventoryRow>, state: str) {
-    inv(mut rows, state, "root/searchbar/search", SEARCH_PLACEHOLDER, copy_note("Names the focused search field and its purpose when empty.", "An input needs a readable label; a glyph would imply one fixed search icon and was removed."))
+priv fn record_search_placeholder(mut rows: Vec<CopyInventoryRow>, state: str) {
+    record_inventory_row(mut rows, state, "root/searchbar/search", SEARCH_PLACEHOLDER, inventory_note("Names the focused search field and its purpose when empty.", "An input needs a readable label; a glyph would imply one fixed search icon and was removed."))
 }
 
-priv fn inv_filter_chips(mut rows: Vec<CopyInventoryRow>, state: str) {
+priv fn record_filter_chips(mut rows: Vec<CopyInventoryRow>, state: str) {
     for filter in FILTER_KINDS {
-        inv(mut rows, state, "root/filters/${FilterKind.key(filter)}/label_row/label", FilterKind.label(filter), copy_note("Names the filter category selected by the chip.", "Six categories need unambiguous names; fill or color cannot say which category each chip is."))
+        record_inventory_row(mut rows, state, "root/filters/${FilterKind.key(filter)}/label_row/label", FilterKind.label(filter), inventory_note("Names the filter category selected by the chip.", "Six categories need unambiguous names; fill or color cannot say which category each chip is."))
     }
 }
 
-priv fn inv_pin(mut rows: Vec<CopyInventoryRow>, state: str, row: str) {
-    inv(mut rows, state, "root/body/listpane/rows/${row}/pin", ROW_PIN, copy_note("Marks a pinned entry at the row's trailing edge.", "Pinned state needs one compact per-row cue with accessible label Pinned; a colored dot would be ambiguous."))
+priv fn record_pin(mut rows: Vec<CopyInventoryRow>, state: str, row: str) {
+    record_inventory_row(mut rows, state, "root/body/listpane/rows/${row}/pin", ROW_PIN, inventory_note("Marks a pinned entry at the row's trailing edge.", "Pinned state needs one compact per-row cue with accessible label Pinned; a colored dot would be ambiguous."))
 }
 
-priv fn inv_pins(mut rows: Vec<CopyInventoryRow>, state: str, indices: [u64]) {
+priv fn record_pins(mut rows: Vec<CopyInventoryRow>, state: str, indices: [u64]) {
     for index in indices {
-        inv_pin(mut rows, state, "${index}")
+        record_pin(mut rows, state, "${index}")
     }
 }
 
-priv fn inv_preview_meta(mut rows: Vec<CopyInventoryRow>, state: str, text: str) {
-    inv(mut rows, state, "root/body/preview/pmeta", text,
-        copy_note("Reports only present selected-entry facts: source app, image dimensions, and size.",
+priv fn record_preview_meta(mut rows: Vec<CopyInventoryRow>, state: str, text: str) {
+    record_inventory_row(mut rows, state, "root/body/preview/pmeta", text,
+        inventory_note("Reports only present selected-entry facts: source app, image dimensions, and size.",
             "Exact app names, dimensions, and byte sizes cannot be conveyed by shape or color."))
 }
 
-priv fn inv_preview_message(mut rows: Vec<CopyInventoryRow>, state: str, key: str, text: str, note: CopyNote) {
-    inv(mut rows, state, "root/body/preview/${key}", text, note)
+priv fn record_preview_message(mut rows: Vec<CopyInventoryRow>, state: str, key: str, presentation: PreviewPresentation, note: CopyNote) {
+    if presentation.message() is .Some(text) {
+        record_inventory_row(mut rows, state, "root/body/preview/${key}", text, note)
+    }
 }
 
-priv fn inv_empty(mut rows: Vec<CopyInventoryRow>, state: str, title: str, detail: str) {
-    inv(mut rows, state, "root/body/listpane/emptylist/empty_title", title,
-        copy_note("Names the current empty or error state in the list pane.",
-            "An empty pane cannot distinguish no history, no matches, and daemon failure without words."))
-    let action_note = if detail == EMPTY_CLEAR_SEARCH {
-        copy_note(
+priv fn record_empty_state(mut rows: Vec<CopyInventoryRow>, state: str, list_state: ListState) {
+    if list_state.title() is .Some(title) {
+        record_inventory_row(mut rows, state, "root/body/listpane/emptylist/empty_title", title,
+            inventory_note("Names the current empty or error state in the list pane.",
+                "An empty pane cannot distinguish no history, no matches, and daemon failure without words."))
+    }
+    let action_note = if list_state.has_clear_search() {
+        inventory_note(
             "Interactive control that clears query, filter, and modes and refocuses search.",
             "The reset action must be named to be activated; a glyph would not say what it clears.")
     } else {
-        copy_note(
+        inventory_note(
             "Tells the user how to resolve or leave the empty state.",
             "Recovery needs words; no glyph can name the next step or command.")
     }
-    inv(mut rows, state, "root/body/listpane/emptylist/empty_action", detail, action_note)
+    if list_state.detail() is .Some(detail) {
+        record_inventory_row(mut rows, state, "root/body/listpane/emptylist/empty_action", detail, action_note)
+    }
 }
 
-priv fn copy_inventory() -> Vec<CopyInventoryRow> {
+priv fn inventory_rows() -> Vec<CopyInventoryRow> {
     let rows = Vec.with_capacity<CopyInventoryRow>(320u64)
-    let loading_note = copy_note("Reports that the image preview is loading.",
+    let loading_note = inventory_note("Reports that the image preview is loading.",
         "Loading needs a readable status until the image arrives; a spinner alone cannot name what is loading.")
-    let image_failed_note = copy_note("Reports that an image preview could not be displayed.",
+    let image_failed_note = inventory_note("Reports that an image preview could not be displayed.",
         "Failure needs an explicit message; danger color alone is not a failure explanation.")
-    let preview_failed_note = copy_note("Reports that a text preview could not be fetched.",
+    let preview_failed_note = inventory_note("Reports that a text preview could not be fetched.",
         "Failure needs a readable cause; color alone cannot carry the error.")
 
     // 01-empty: no history, preview blank.
-    inv_search_placeholder(mut rows, "01-empty")
-    inv_filter_chips(mut rows, "01-empty")
-    inv_empty(mut rows, "01-empty", EMPTY_NOTHING_COPIED_TITLE, EMPTY_NOTHING_COPIED_DETAIL)
+    record_search_placeholder(mut rows, "01-empty")
+    record_filter_chips(mut rows, "01-empty")
+    record_empty_state(mut rows, "01-empty", .NothingCopied)
 
     // 02-populated-text-preview
-    inv_search_placeholder(mut rows, "02-populated-text-preview")
-    inv_filter_chips(mut rows, "02-populated-text-preview")
-    inv_pins(mut rows, "02-populated-text-preview", [2u64, 4u64])
-    inv_preview_meta(mut rows, "02-populated-text-preview", "foot · 18 B")
+    record_search_placeholder(mut rows, "02-populated-text-preview")
+    record_filter_chips(mut rows, "02-populated-text-preview")
+    record_pins(mut rows, "02-populated-text-preview", [2u64, 4u64])
+    record_preview_meta(mut rows, "02-populated-text-preview", "foot · 18 B")
 
     // 03-query-typed: query "git" is user content; count slot shows the visible number.
-    inv_filter_chips(mut rows, "03-query-typed")
-    inv(mut rows, "03-query-typed", "root/searchbar/count", "2", copy_note("Shows how many entries match the active query.", "An exact changing count needs fixed-width numerals; shape or color can only signal presence."))
-    inv_preview_meta(mut rows, "03-query-typed", "foot · 18 B")
+    record_filter_chips(mut rows, "03-query-typed")
+    record_inventory_row(mut rows, "03-query-typed", "root/searchbar/count", "2", inventory_note("Shows how many entries match the active query.", "An exact changing count needs fixed-width numerals; shape or color can only signal presence."))
+    record_preview_meta(mut rows, "03-query-typed", "foot · 18 B")
 
     // 04-filter-pinned
-    inv_search_placeholder(mut rows, "04-filter-pinned")
-    inv_filter_chips(mut rows, "04-filter-pinned")
-    inv(mut rows, "04-filter-pinned", "root/searchbar/count", "2", copy_note("Shows how many entries match the active filter.", "An exact changing count needs fixed-width numerals; shape or color can only signal presence."))
-    inv_pins(mut rows, "04-filter-pinned", [0u64, 1u64])
-    inv_preview_message(mut rows, "04-filter-pinned", "thumb_loading", PREVIEW_LOADING_IMAGE, loading_note)
-    inv_preview_meta(mut rows, "04-filter-pinned", "grim · 160×100 · 25 B")
+    record_search_placeholder(mut rows, "04-filter-pinned")
+    record_filter_chips(mut rows, "04-filter-pinned")
+    record_inventory_row(mut rows, "04-filter-pinned", "root/searchbar/count", "2", inventory_note("Shows how many entries match the active filter.", "An exact changing count needs fixed-width numerals; shape or color can only signal presence."))
+    record_pins(mut rows, "04-filter-pinned", [0u64, 1u64])
+    record_preview_message(mut rows, "04-filter-pinned", "thumb_loading", .ImageLoading, loading_note)
+    record_preview_meta(mut rows, "04-filter-pinned", "grim · 160×100 · 25 B")
 
     // 05-filter-images
-    inv_search_placeholder(mut rows, "05-filter-images")
-    inv_filter_chips(mut rows, "05-filter-images")
-    inv(mut rows, "05-filter-images", "root/searchbar/count", "1", copy_note("Shows how many entries match the active filter.", "An exact changing count needs fixed-width numerals; shape or color can only signal presence."))
-    inv_pin(mut rows, "05-filter-images", "0")
-    inv_preview_message(mut rows, "05-filter-images", "thumb_loading", PREVIEW_LOADING_IMAGE, loading_note)
-    inv_preview_meta(mut rows, "05-filter-images", "grim · 160×100 · 25 B")
+    record_search_placeholder(mut rows, "05-filter-images")
+    record_filter_chips(mut rows, "05-filter-images")
+    record_inventory_row(mut rows, "05-filter-images", "root/searchbar/count", "1", inventory_note("Shows how many entries match the active filter.", "An exact changing count needs fixed-width numerals; shape or color can only signal presence."))
+    record_pin(mut rows, "05-filter-images", "0")
+    record_preview_message(mut rows, "05-filter-images", "thumb_loading", .ImageLoading, loading_note)
+    record_preview_meta(mut rows, "05-filter-images", "grim · 160×100 · 25 B")
 
     // 06-regex-error: error appears once at the mode slot; list shows No matches / Clear search.
-    inv_filter_chips(mut rows, "06-regex-error")
-    inv(mut rows, "06-regex-error", "root/filters/mode", "! unclosed character class", copy_note("Reports the invalid regex inline at the mode slot with danger color and !.", "The specific pattern problem is needed to fix the query; color alone cannot explain it."))
-    inv_empty(mut rows, "06-regex-error", EMPTY_NO_MATCHES_TITLE, EMPTY_CLEAR_SEARCH)
+    record_filter_chips(mut rows, "06-regex-error")
+    record_inventory_row(mut rows, "06-regex-error", "root/filters/mode", "! unclosed character class", inventory_note("Reports the invalid regex inline at the mode slot with danger color and !.", "The specific pattern problem is needed to fix the query; color alone cannot explain it."))
+    record_empty_state(mut rows, "06-regex-error", .NoMatches)
 
     // 07-preview-failed
-    inv_search_placeholder(mut rows, "07-preview-failed")
-    inv_filter_chips(mut rows, "07-preview-failed")
-    inv_pins(mut rows, "07-preview-failed", [2u64, 4u64])
-    inv_preview_message(mut rows, "07-preview-failed", "preview_error", PREVIEW_UNAVAILABLE, preview_failed_note)
-    inv_preview_meta(mut rows, "07-preview-failed", "foot · 18 B")
+    record_search_placeholder(mut rows, "07-preview-failed")
+    record_filter_chips(mut rows, "07-preview-failed")
+    record_pins(mut rows, "07-preview-failed", [2u64, 4u64])
+    record_preview_message(mut rows, "07-preview-failed", "preview_error", .PreviewUnavailable, preview_failed_note)
+    record_preview_meta(mut rows, "07-preview-failed", "foot · 18 B")
 
     // 08-preview-hidden
-    inv_search_placeholder(mut rows, "08-preview-hidden")
-    inv_filter_chips(mut rows, "08-preview-hidden")
-    inv_pins(mut rows, "08-preview-hidden", [2u64, 4u64])
+    record_search_placeholder(mut rows, "08-preview-hidden")
+    record_filter_chips(mut rows, "08-preview-hidden")
+    record_pins(mut rows, "08-preview-hidden", [2u64, 4u64])
 
     // 09-daemon-unavailable
-    inv_search_placeholder(mut rows, "09-daemon-unavailable")
-    inv_filter_chips(mut rows, "09-daemon-unavailable")
-    inv_empty(mut rows, "09-daemon-unavailable", EMPTY_DAEMON_TITLE, EMPTY_DAEMON_DETAIL)
+    record_search_placeholder(mut rows, "09-daemon-unavailable")
+    record_filter_chips(mut rows, "09-daemon-unavailable")
+    record_empty_state(mut rows, "09-daemon-unavailable", .DaemonUnavailable)
 
     // 10-image-loading
-    inv_search_placeholder(mut rows, "10-image-loading")
-    inv_filter_chips(mut rows, "10-image-loading")
-    inv_pin(mut rows, "10-image-loading", "0")
-    inv_preview_message(mut rows, "10-image-loading", "thumb_loading", PREVIEW_LOADING_IMAGE, loading_note)
-    inv_preview_meta(mut rows, "10-image-loading", "grim · 160×100 · 25 B")
+    record_search_placeholder(mut rows, "10-image-loading")
+    record_filter_chips(mut rows, "10-image-loading")
+    record_pin(mut rows, "10-image-loading", "0")
+    record_preview_message(mut rows, "10-image-loading", "thumb_loading", .ImageLoading, loading_note)
+    record_preview_meta(mut rows, "10-image-loading", "grim · 160×100 · 25 B")
 
     // 11-image-decoding
-    inv_search_placeholder(mut rows, "11-image-decoding")
-    inv_filter_chips(mut rows, "11-image-decoding")
-    inv_pin(mut rows, "11-image-decoding", "0")
-    inv_preview_message(mut rows, "11-image-decoding", "thumb_loading", PREVIEW_LOADING_IMAGE, loading_note)
-    inv_preview_meta(mut rows, "11-image-decoding", "grim · 160×100 · 25 B")
+    record_search_placeholder(mut rows, "11-image-decoding")
+    record_filter_chips(mut rows, "11-image-decoding")
+    record_pin(mut rows, "11-image-decoding", "0")
+    record_preview_message(mut rows, "11-image-decoding", "thumb_loading", .ImageLoading, loading_note)
+    record_preview_meta(mut rows, "11-image-decoding", "grim · 160×100 · 25 B")
 
     // 12-image-failed
-    inv_search_placeholder(mut rows, "12-image-failed")
-    inv_filter_chips(mut rows, "12-image-failed")
-    inv_pin(mut rows, "12-image-failed", "0")
-    inv_preview_message(mut rows, "12-image-failed", "thumb_error", PREVIEW_IMAGE_UNAVAILABLE, image_failed_note)
-    inv_preview_meta(mut rows, "12-image-failed", "grim · 160×100 · 25 B")
+    record_search_placeholder(mut rows, "12-image-failed")
+    record_filter_chips(mut rows, "12-image-failed")
+    record_pin(mut rows, "12-image-failed", "0")
+    record_preview_message(mut rows, "12-image-failed", "thumb_error", .ImageUnavailable, image_failed_note)
+    record_preview_meta(mut rows, "12-image-failed", "grim · 160×100 · 25 B")
 
     // 13-image-preview: image node has no text; only facts line is interface copy.
-    inv_search_placeholder(mut rows, "13-image-preview")
-    inv_filter_chips(mut rows, "13-image-preview")
-    inv_pin(mut rows, "13-image-preview", "0")
-    inv_preview_meta(mut rows, "13-image-preview", "grim · 160×100 · 25 B")
+    record_search_placeholder(mut rows, "13-image-preview")
+    record_filter_chips(mut rows, "13-image-preview")
+    record_pin(mut rows, "13-image-preview", "0")
+    record_preview_meta(mut rows, "13-image-preview", "grim · 160×100 · 25 B")
 
     // 14-long-list
-    inv_search_placeholder(mut rows, "14-long-list")
-    inv_filter_chips(mut rows, "14-long-list")
-    inv_preview_meta(mut rows, "14-long-list", "foot · 22 B")
+    record_search_placeholder(mut rows, "14-long-list")
+    record_filter_chips(mut rows, "14-long-list")
+    record_preview_meta(mut rows, "14-long-list", "foot · 22 B")
 
     // 15-light-theme
-    inv_search_placeholder(mut rows, "15-light-theme")
-    inv_filter_chips(mut rows, "15-light-theme")
-    inv_pins(mut rows, "15-light-theme", [2u64, 4u64])
-    inv_preview_meta(mut rows, "15-light-theme", "foot · 18 B")
+    record_search_placeholder(mut rows, "15-light-theme")
+    record_filter_chips(mut rows, "15-light-theme")
+    record_pins(mut rows, "15-light-theme", [2u64, 4u64])
+    record_preview_meta(mut rows, "15-light-theme", "foot · 18 B")
 
     // 16-status-copied
-    inv_search_placeholder(mut rows, "16-status-copied")
-    inv_filter_chips(mut rows, "16-status-copied")
-    inv_pins(mut rows, "16-status-copied", [2u64, 4u64])
-    inv_preview_meta(mut rows, "16-status-copied", "foot · 18 B")
-    inv(mut rows, "16-status-copied", "root/footer/status", STATUS_COPIED, copy_note("Confirms the copy action succeeded before the picker closes.", "Outcome must be named; a checkmark alone would not explain a close or a failure."))
+    record_search_placeholder(mut rows, "16-status-copied")
+    record_filter_chips(mut rows, "16-status-copied")
+    record_pins(mut rows, "16-status-copied", [2u64, 4u64])
+    record_preview_meta(mut rows, "16-status-copied", "foot · 18 B")
+    record_inventory_row(mut rows, "16-status-copied", "root/footer/status", STATUS_COPIED, inventory_note("Confirms the copy action succeeded before the picker closes.", "Outcome must be named; a checkmark alone would not explain a close or a failure."))
 
-    // 17-shortcuts: on-demand sheet overlay; only the search row and sheet are built.
-    inv_search_placeholder(mut rows, "17-shortcuts")
-    inv(mut rows, "17-shortcuts", "root/help_sheet/help_header/help_title", HELP_TITLE, copy_note("Names the on-demand keyboard shortcut sheet.", "A sheet needs a visible heading; an icon cannot identify what the overlay contains."))
-    inv(mut rows, "17-shortcuts", "root/help_sheet/help_header/help_close", HELP_CLOSE, copy_note("Pointer-operable control that closes the Shortcuts sheet.", "The close action must be named to be activated by pointer or keyboard; an X glyph would be less clear."))
-    let bindings = help_bindings()
-    for i in 0..HELP_BINDING_COUNT {
+    // 17-shortcuts: inventory rows for the on-demand Shortcuts overlay, staged for
+    // PROCH-50's manifest gallery. PROCH-47 keeps the gallery at 16 captures.
+    record_search_placeholder(mut rows, "17-shortcuts")
+    record_inventory_row(mut rows, "17-shortcuts", "root/help_sheet/help_header/help_title", HELP_TITLE, inventory_note("Names the on-demand keyboard shortcut sheet.", "A sheet needs a visible heading; an icon cannot identify what the overlay contains."))
+    record_inventory_row(mut rows, "17-shortcuts", "root/help_sheet/help_header/help_close", HELP_CLOSE, inventory_note("Pointer-operable control that closes the Shortcuts sheet.", "The close action must be named to be activated by pointer or keyboard; an X glyph would be less clear."))
+    let bindings = shortcut_bindings()
+    for i in 0..SHORTCUT_BINDING_COUNT {
         let b = bindings[i]
-        inv(mut rows, "17-shortcuts", "root/help_sheet/help_scroll/help_entries/help_entry_${i}/help_key", b.keys, copy_note("Names the input for: ${b.action}.", "Shortcut keys and pointer controls must be spelled out; a glyph cannot name the input."))
-        inv(mut rows, "17-shortcuts", "root/help_sheet/help_scroll/help_entries/help_entry_${i}/help_action", b.action, copy_note("Names the action performed by ${b.keys}.", "A shortcut's result must be readable; an icon alone cannot say what it does."))
+        record_inventory_row(mut rows, "17-shortcuts", "root/help_sheet/help_scroll/help_entries/help_entry_${i}/help_key", b.keys, inventory_note("Names the input for: ${b.action}.", "Shortcut keys must be spelled out; a glyph cannot name the key."))
+        record_inventory_row(mut rows, "17-shortcuts", "root/help_sheet/help_scroll/help_entries/help_entry_${i}/help_action", b.action, inventory_note("Names the action performed by ${b.keys}.", "A shortcut's result must be readable; an icon alone cannot say what it does."))
     }
     move rows
 }

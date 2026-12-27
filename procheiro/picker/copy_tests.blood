@@ -1,6 +1,6 @@
 namespace procheiro
 
-priv fn copy_sample_entry(
+priv fn entry_with_metadata(
     id: u64,
     kind: procheiro_core.EntryKind,
     preview: str,
@@ -27,7 +27,7 @@ priv fn copy_sample_entry(
     }
 }
 
-priv fn copy_boot(entries: Vec<procheiro_core.Entry>) -> PickerState {
+priv fn state_from_entries(entries: Vec<procheiro_core.Entry>) -> PickerState {
     let s = PickerState.new(Palette.fallback())
     let results = procheiro_core.SearchResults { entries: entries.clone(), regex_error: .None }
     s.apply_search(move results, .First)
@@ -35,7 +35,7 @@ priv fn copy_boot(entries: Vec<procheiro_core.Entry>) -> PickerState {
     s
 }
 
-priv fn copy_text_of_node(w: ui.Scene<Msg>, ix: u64) -> Option<str> {
+priv fn node_text(w: ui.Scene<Msg>, ix: u64) -> Option<str> {
     let len = w.slab.v.decl.text_len[ix].to_u64()
     if len == 0u64 { return .None }
     let at = w.slab.v.decl.text_at[ix].to_u64()
@@ -49,7 +49,7 @@ priv fn copy_text_of_node(w: ui.Scene<Msg>, ix: u64) -> Option<str> {
     .Some(text)
 }
 
-priv fn copy_path_is_index(part: str) -> bool {
+priv fn path_is_index(part: str) -> bool {
     if part.is_empty() { return false }
     for c: u32 in part.chars() {
         if c < '0' || c > '9' { return false }
@@ -57,7 +57,7 @@ priv fn copy_path_is_index(part: str) -> bool {
     true
 }
 
-priv fn copy_parse_index(part: str) -> u64 {
+priv fn parse_index_number(part: str) -> u64 {
     let value: u64 = 0u64
     for c: u32 in part.chars() {
         value = value * 10u64 + (c - '0').to_u64()
@@ -65,7 +65,7 @@ priv fn copy_parse_index(part: str) -> u64 {
     value
 }
 
-priv fn copy_path_id(path: str) -> ui.Id {
+priv fn path_id(path: str) -> ui.Id {
     let parts = path.split("/")
     let id = ui.Id.none()
     let first = true
@@ -73,8 +73,8 @@ priv fn copy_path_id(path: str) -> ui.Id {
         if first {
             id = ui.key(part)
             first = false
-        } else if copy_path_is_index(part) {
-            id = id.index(copy_parse_index(part))
+        } else if path_is_index(part) {
+            id = id.index(parse_index_number(part))
         } else {
             id = id.child(part)
         }
@@ -82,14 +82,14 @@ priv fn copy_path_id(path: str) -> ui.Id {
     id
 }
 
-priv fn copy_id_in(ids: Vec<ui.Id>, id: ui.Id) -> bool {
+priv fn contains_id(ids: Vec<ui.Id>, id: ui.Id) -> bool {
     for item in ids {
         if item == id { return true }
     }
     false
 }
 
-priv fn copy_is_user_content_node(w: ui.Scene<Msg>, s: PickerState, id: ui.Id, text: str) -> bool {
+priv fn is_user_content_node(w: ui.Scene<Msg>, s: PickerState, id: ui.Id, text: str) -> bool {
     if id == search_id() && text != SEARCH_PLACEHOLDER { return true }
     let at = s.list.shown()
     for row in at.first..at.end {
@@ -104,7 +104,7 @@ priv fn copy_is_user_content_node(w: ui.Scene<Msg>, s: PickerState, id: ui.Id, t
     false
 }
 
-priv fn copy_is_removed_string(text: str) -> bool {
+priv fn is_removed_string(text: str) -> bool {
     if text.contains("Search clipboard") { return true }
     if text.contains("⌕") { return true }
     if text == "TXT" || text == "URL" || text == "IMG" || text == "FILE" { return true }
@@ -134,10 +134,10 @@ test "byte sizes format human-readably and preview metadata joins only present f
     assert format_byte_size(1048576u64) == "1 MB"
     assert format_byte_size(1572864u64) == "1.5 MB"
 
-    let no_app = copy_sample_entry(1u64, .Text, "git status --short", true, .None, .None, 18u64)
+    let no_app = entry_with_metadata(1u64, .Text, "git status --short", true, .None, .None, 18u64)
     assert preview_meta(no_app) == "18 B"
 
-    let text = copy_sample_entry(2u64, .Text, "note", false, .Some("foot"), .None, 18u64)
+    let text = entry_with_metadata(2u64, .Text, "note", false, .Some("foot"), .None, 18u64)
     assert preview_meta(text) == "foot · 18 B"
 
     let image = procheiro_core.ImageInfo {
@@ -150,7 +150,7 @@ test "byte sizes format human-readably and preview metadata joins only present f
         thumbnail_width: 160u64
         thumbnail_height: 100u64
     }
-    let with_image = copy_sample_entry(3u64, .Image, "shot.png", true, .Some("grim"), .Some(image), 25u64)
+    let with_image = entry_with_metadata(3u64, .Image, "shot.png", true, .Some("grim"), .Some(image), 25u64)
     let meta = preview_meta(with_image)
     assert meta == "grim · 160×100 · 25 B"
     assert !meta.contains("unknown")
@@ -158,35 +158,35 @@ test "byte sizes format human-readably and preview metadata joins only present f
     assert !meta.contains("pinned")
     assert !meta.contains("7")
 
-    let blank_app = copy_sample_entry(4u64, .Text, "note", false, .Some("  "), .None, 9u64)
+    let blank_app = entry_with_metadata(4u64, .Text, "note", false, .Some("  "), .None, 9u64)
     assert preview_meta(blank_app) == "9 B"
 }
 
-priv fn copy_width_10(s: str) -> f32 {
+priv fn ten_per_scalar_width(s: str) -> f32 {
     let n: u64 = 0u64
     for _ in s.chars() { n = n + 1u64 }
     n.to_f32() * 10.0
 }
 
 test "measured truncation uses an ellipsis and preserves the distinguishing end for middle cuts" {
-    let end = fit_text_end("abcdefghij", 40.0, |s| copy_width_10(s))
+    let end = fit_text_end("abcdefghij", 40.0, |s| ten_per_scalar_width(s))
     assert end == "abc…"
     assert !end.contains("...")
-    let full = fit_text_end("abc", 80.0, |s| copy_width_10(s))
+    let full = fit_text_end("abc", 80.0, |s| ten_per_scalar_width(s))
     assert full == "abc"
-    assert fit_text_end("abc", 0.0, |s| copy_width_10(s)) == ""
-    let tight = fit_text_end("abcdef", 15.0, |s| copy_width_10(s))
+    assert fit_text_end("abc", 0.0, |s| ten_per_scalar_width(s)) == ""
+    let tight = fit_text_end("abcdef", 15.0, |s| ten_per_scalar_width(s))
     assert tight == "…"
 
-    let middle = fit_text_middle("https://example.com/docs/final-segment", 160.0, |s| copy_width_10(s))
+    let middle = fit_text_middle("https://example.com/docs/final-segment", 160.0, |s| ten_per_scalar_width(s))
     assert middle.contains("…")
     assert !middle.contains("...")
     assert middle.starts_with("https://")
     assert middle.ends_with("segment")
-    assert copy_width_10(middle) <= 160.0
-    assert fit_text_middle("short", 160.0, |s| copy_width_10(s)) == "short"
+    assert ten_per_scalar_width(middle) <= 160.0
+    assert fit_text_middle("short", 160.0, |s| ten_per_scalar_width(s)) == "short"
 
-    let unicode = fit_text_end("ééééé", 30.0, |s| copy_width_10(s))
+    let unicode = fit_text_end("ééééé", 30.0, |s| ten_per_scalar_width(s))
     assert unicode.ends_with("…")
     let _ = unicode
 }
@@ -208,6 +208,9 @@ test "mode, count, list, preview, and status predicates expose settled copy" {
     assert s.mode_text() == "! unclosed character class"
     s.regex_error = .Some("")
     assert s.mode_text() == "!"
+    let long_error = "a very long regex diagnostic that keeps every character instead of stopping at forty eight"
+    s.regex_error = .Some(long_error.clone())
+    assert s.mode_text() == "! ${long_error}"
 
     let c = PickerState.new(Palette.fallback())
     assert c.count_text() == ""
@@ -230,36 +233,49 @@ test "mode, count, list, preview, and status predicates expose settled copy" {
 
     let empty = PickerState.new(Palette.fallback())
     assert empty.list_state() is .NothingCopied
-    assert ListState.title(empty.list_state()) == "Nothing copied yet"
-    assert ListState.detail(empty.list_state()) == "Copy something to start"
+    let content_title = ListState.title(.Content)
+    let content_detail = ListState.detail(.Content)
+    assert content_title is .None
+    assert content_detail is .None
+    let nothing_title = ListState.title(empty.list_state())
+    let nothing_detail = ListState.detail(empty.list_state())
+    assert nothing_title is .Some("Nothing copied yet")
+    assert nothing_detail is .Some("Copy something to start")
     assert !ListState.has_clear_search(empty.list_state())
     empty.query = "zzz"
     assert empty.list_state() is .NoMatches
-    assert ListState.title(empty.list_state()) == "No matches"
-    assert ListState.detail(empty.list_state()) == "Clear search"
+    let matches_title = ListState.title(empty.list_state())
+    let matches_detail = ListState.detail(empty.list_state())
+    assert matches_title is .Some("No matches")
+    assert matches_detail is .Some("Clear search")
     assert ListState.has_clear_search(empty.list_state())
     empty.daemon = .Unavailable { message: "lost" }
     assert empty.list_state() is .DaemonUnavailable
-    assert ListState.title(empty.list_state()) == "Daemon unavailable"
-    assert ListState.detail(empty.list_state()) == "Run procheiro doctor"
+    let daemon_title = ListState.title(empty.list_state())
+    let daemon_detail = ListState.detail(empty.list_state())
+    assert daemon_title is .Some("Daemon unavailable")
+    assert daemon_detail is .Some("Run procheiro doctor")
 
     let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
-    entries.push(copy_sample_entry(1u64, .Text, "git", false, .Some("foot"), .None, 3u64))
-    let state = copy_boot(entries)
+    entries.push(entry_with_metadata(1u64, .Text, "git", false, .Some("foot"), .None, 3u64))
+    let state = state_from_entries(entries)
     assert state.list_state() is .Content
     assert !state.preview_blank()
     assert state.preview_presentation() is .Text
     state.preview_request_failed(PREVIEW_UNAVAILABLE)
     assert state.preview_presentation() is .PreviewUnavailable
-    assert PreviewPresentation.message(state.preview_presentation()) == PREVIEW_UNAVAILABLE
+    let text_message = PreviewPresentation.message(.Text)
+    assert text_message is .None
+    let preview_message = PreviewPresentation.message(state.preview_presentation())
+    assert preview_message is .Some("Preview unavailable")
 
     assert state.status_text() == ""
     state.apply_copy_result(false)
     assert state.status_text() == "Copy failed"
 
-    assert help_bindings().len() == HELP_BINDING_COUNT
+    assert shortcut_bindings().len() == SHORTCUT_BINDING_COUNT
     let needed: [str; 12] = ["PageUp", "PageDown", "Home", "End", "Enter", "Escape", "Delete", "Ctrl+R", "Ctrl+I", "Ctrl+/", "Ctrl+P", "F1"]
-    let bindings = help_bindings()
+    let bindings = shortcut_bindings()
     for key in needed {
         let found = false
         for b in bindings {
@@ -267,8 +283,17 @@ test "mode, count, list, preview, and status predicates expose settled copy" {
         }
         assert found
     }
+    let has_clear_search = false
+    let has_click = false
+    for b in bindings {
+        if b.keys == "Clear search" { has_clear_search = true }
+        if b.keys == "Click" { has_click = true }
+    }
+    assert !has_clear_search
+    assert !has_click
     let arrows = bindings[0u64]
-    assert arrows.keys.contains("↑") && arrows.keys.contains("↓")
+    assert arrows.keys.contains("↑")
+    assert arrows.keys.contains("↓")
 }
 
 test "settled statuses stay within two words and status text never leaks diagnostics" {
@@ -295,7 +320,7 @@ test "settled statuses stay within two words and status text never leaks diagnos
 
 test "every gallery state has an exact copy inventory and removed copy stays gone" {
     let fonts = PickerFonts.geist()
-    let rows = copy_inventory()
+    let rows = inventory_rows()
     assert rows.len() > 0u64
     let fake_image = ui.ImageId { raw: 1u32 }
 
@@ -330,12 +355,12 @@ test "every gallery state has an exact copy inventory and removed copy stays gon
 
         let expected_ids = Vec.with_capacity<ui.Id>(state_rows.len())
         for row in state_rows {
-            let id = copy_path_id(row.node_key)
+            let id = path_id(row.node_key)
             let .Some(ix) = w.slab.v.decl.find(id) else {
                 std.r#test.fail_msg("copy: ${state_name}: missing inventory node ${row.node_key}")
                 return
             }
-            let text = match copy_text_of_node(w, ix.to_u64()) {
+            let text = match node_text(w, ix.to_u64()) {
                 .Some(value) => value,
                 .None => "",
             }
@@ -348,24 +373,24 @@ test "every gallery state has an exact copy inventory and removed copy stays gon
 
         let count = w.slab.v.decl.len()
         for ix in 0..count {
-            let .Some(text) = copy_text_of_node(w, ix) else { continue }
+            let .Some(text) = node_text(w, ix) else { continue }
             let id = w.slab.v.decl.id[ix]
-            if copy_id_in(expected_ids, id) { continue }
-            if copy_is_user_content_node(w, s, id, text) { continue }
+            if contains_id(expected_ids, id) { continue }
+            if is_user_content_node(w, s, id, text) { continue }
             std.r#test.fail_msg("copy: ${state_name}: visible string not in inventory: '${text}'")
             return
         }
 
         let count_id = ui.key("root").child("searchbar").child("count")
         for ix in 0..count {
-            let .Some(text) = copy_text_of_node(w, ix) else { continue }
+            let .Some(text) = node_text(w, ix) else { continue }
             let id = w.slab.v.decl.id[ix]
             if id == count_id && text.contains("/") {
                 std.r#test.fail_msg("copy: ${state_name}: count fraction still visible: '${text}'")
                 return
             }
-            if copy_is_user_content_node(w, s, id, text) { continue }
-            if copy_is_removed_string(text) {
+            if is_user_content_node(w, s, id, text) { continue }
+            if is_removed_string(text) {
                 std.r#test.fail_msg("copy: ${state_name}: removed string still visible: '${text}'")
                 return
             }

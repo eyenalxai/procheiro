@@ -140,21 +140,21 @@ pub enum ListState {
     DaemonUnavailable
 }
 
-pub fn ListState.title(l: ListState) -> str {
+pub fn ListState.title(l: ListState) -> Option<str> {
     match l {
-        .Content => "",
-        .NothingCopied => EMPTY_NOTHING_COPIED_TITLE,
-        .NoMatches => EMPTY_NO_MATCHES_TITLE,
-        .DaemonUnavailable => EMPTY_DAEMON_TITLE,
+        .Content => .None,
+        .NothingCopied => .Some(EMPTY_NOTHING_COPIED_TITLE.clone()),
+        .NoMatches => .Some(EMPTY_NO_MATCHES_TITLE.clone()),
+        .DaemonUnavailable => .Some(EMPTY_DAEMON_TITLE.clone()),
     }
 }
 
-pub fn ListState.detail(l: ListState) -> str {
+pub fn ListState.detail(l: ListState) -> Option<str> {
     match l {
-        .Content => "",
-        .NothingCopied => EMPTY_NOTHING_COPIED_DETAIL,
-        .NoMatches => EMPTY_CLEAR_SEARCH,
-        .DaemonUnavailable => EMPTY_DAEMON_DETAIL,
+        .Content => .None,
+        .NothingCopied => .Some(EMPTY_NOTHING_COPIED_DETAIL.clone()),
+        .NoMatches => .Some(EMPTY_CLEAR_SEARCH.clone()),
+        .DaemonUnavailable => .Some(EMPTY_DAEMON_DETAIL.clone()),
     }
 }
 
@@ -178,12 +178,12 @@ pub enum PreviewPresentation {
     PreviewUnavailable
 }
 
-pub fn PreviewPresentation.message(p: PreviewPresentation) -> str {
+pub fn PreviewPresentation.message(p: PreviewPresentation) -> Option<str> {
     match p {
-        .Blank | .Text | .Url | .ImageReady => "",
-        .ImageLoading => PREVIEW_LOADING_IMAGE,
-        .ImageUnavailable => PREVIEW_IMAGE_UNAVAILABLE,
-        .PreviewUnavailable => PREVIEW_UNAVAILABLE,
+        .Blank | .Text | .Url | .ImageReady => .None,
+        .ImageLoading => .Some(PREVIEW_LOADING_IMAGE.clone()),
+        .ImageUnavailable => .Some(PREVIEW_IMAGE_UNAVAILABLE.clone()),
+        .PreviewUnavailable => .Some(PREVIEW_UNAVAILABLE.clone()),
     }
 }
 
@@ -408,7 +408,7 @@ pub fn PickerState.count_text(s: PickerState) -> str {
 pub fn PickerState.mode_text(s: PickerState) -> str {
     match s.regex_error {
         .Some(err) => {
-            let detail = shorten_line(err, 48u64)
+            let detail = flatten_line(err)
             if detail.is_empty() { return "!" }
             return "${REGEX_ERROR_PREFIX}${detail}"
         }
