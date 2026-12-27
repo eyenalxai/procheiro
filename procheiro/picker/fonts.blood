@@ -1,0 +1,155 @@
+/// Geist font registration and picker type tokens. Geist Sans binds into user slots
+/// 16, 17, and 18 for weights 0, 1, and 2; Geist Mono binds into slot 19 weight 0.
+/// If any bind fails, every UI and mono role falls back together to the built-in
+/// Blood sans and mono faces so no screen mixes families.
+namespace procheiro
+
+pub const FACE_GEIST_REGULAR: u8 = 16u8
+pub const FACE_GEIST_MEDIUM: u8 = 17u8
+pub const FACE_GEIST_SEMIBOLD: u8 = 18u8
+pub const FACE_GEIST_MONO: u8 = 19u8
+pub const FONT_FAMILY_GEIST: str = "Geist"
+pub const FONT_FAMILY_GEIST_MONO: str = "Geist Mono"
+
+pub const TYPE_SEARCH_SIZE: f32 = 14.0
+pub const TYPE_SEARCH_LINE: f32 = 20.0
+pub const TYPE_UI_SIZE: f32 = 13.0
+pub const TYPE_UI_LINE: f32 = 18.0
+pub const TYPE_META_SIZE: f32 = 12.0
+pub const TYPE_META_LINE: f32 = 16.0
+pub const TYPE_PREVIEW_SIZE: f32 = 12.0
+
+@derive(Copy, Eq, Show)
+pub enum PickerFontKind {
+    Geist,
+    Builtin,
+}
+
+@derive(Copy, Eq, Show)
+pub struct PickerFonts {
+    pub kind: PickerFontKind
+    pub regular: u8
+    pub medium: u8
+    pub semibold: u8
+    pub mono: u8
+}
+
+@derive(Copy, Eq, Show)
+pub enum FontRole {
+    Regular,
+    Medium,
+    Semibold,
+    Mono,
+}
+
+@derive(Show)
+pub struct FontBind {
+    pub slot: u8
+    pub family: str
+    pub weight: u8
+    pub role: FontRole
+}
+
+/// The exact user-slot bindings required before the first picker paint.
+pub fn geist_font_binds() -> [FontBind; 4] {
+    [
+        FontBind { slot: FACE_GEIST_REGULAR, family: FONT_FAMILY_GEIST, weight: 0u8, role: .Regular },
+        FontBind { slot: FACE_GEIST_MEDIUM, family: FONT_FAMILY_GEIST, weight: 1u8, role: .Medium },
+        FontBind { slot: FACE_GEIST_SEMIBOLD, family: FONT_FAMILY_GEIST, weight: 2u8, role: .Semibold },
+        FontBind { slot: FACE_GEIST_MONO, family: FONT_FAMILY_GEIST_MONO, weight: 0u8, role: .Mono },
+    ]
+}
+
+pub fn PickerFonts.geist() -> PickerFonts {
+    PickerFonts {
+        kind: .Geist
+        regular: FACE_GEIST_REGULAR
+        medium: FACE_GEIST_MEDIUM
+        semibold: FACE_GEIST_SEMIBOLD
+        mono: FACE_GEIST_MONO
+    }
+}
+
+pub fn PickerFonts.builtin() -> PickerFonts {
+    PickerFonts {
+        kind: .Builtin
+        regular: ui.FACE_REGULAR
+        medium: ui.FACE_MEDIUM
+        semibold: ui.FACE_SEMIBOLD
+        mono: ui.FACE_MONO
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct FontBindResults {
+    pub regular: bool
+    pub medium: bool
+    pub semibold: bool
+    pub mono: bool
+}
+
+/// Chooses one family set only: all four Geist binds must succeed, otherwise every
+/// role uses the built-in faces.
+pub fn PickerFonts.from_results(results: FontBindResults) -> PickerFonts {
+    if results.regular && results.medium && results.semibold && results.mono {
+        PickerFonts.geist()
+    } else {
+        PickerFonts.builtin()
+    }
+}
+
+pub fn PickerFonts.trace_label(fonts: PickerFonts) -> str {
+    match fonts.kind {
+        .Geist => "geist",
+        .Builtin => "builtin",
+    }
+}
+
+/// Registers the Geist family set on a live window before first paint. Returns the
+/// coordinated family set the picker must draw with.
+pub fn register_picker_fonts(mut sh: ui.Window) -> PickerFonts needs { ui.WindowHost } {
+    let results = FontBindResults { regular: false, medium: false, semibold: false, mono: false }
+    for bind in geist_font_binds() {
+        let ok = sh.font(bind.slot, bind.family, bind.weight)
+        match bind.role {
+            .Regular => results.regular = ok,
+            .Medium => results.medium = ok,
+            .Semibold => results.semibold = ok,
+            .Mono => results.mono = ok,
+        }
+    }
+    PickerFonts.from_results(results)
+}
+
+priv fn font_token(size_pt: f32, face: u8, line_height: f32) -> ui.Font {
+    ui.Font { line_height, ..ui.Font.sized(size_pt, face) }
+}
+
+pub fn search_font(fonts: PickerFonts) -> ui.Font {
+    font_token(TYPE_SEARCH_SIZE, fonts.regular, TYPE_SEARCH_LINE)
+}
+
+pub fn ui_medium_font(fonts: PickerFonts) -> ui.Font {
+    font_token(TYPE_UI_SIZE, fonts.medium, TYPE_UI_LINE)
+}
+
+pub fn ui_regular_font(fonts: PickerFonts) -> ui.Font {
+    font_token(TYPE_UI_SIZE, fonts.regular, TYPE_UI_LINE)
+}
+
+pub fn meta_font(fonts: PickerFonts) -> ui.Font {
+    font_token(TYPE_META_SIZE, fonts.regular, TYPE_META_LINE)
+}
+
+pub fn meta_font_right(fonts: PickerFonts) -> ui.Font {
+    ui.Font { line_height: TYPE_META_LINE, align: ui.TextAlign.Right, ..ui.Font.sized(TYPE_META_SIZE, fonts.regular) }
+}
+
+pub fn preview_font(fonts: PickerFonts) -> ui.Font {
+    // Wrapped preview text leaves line_height unset for natural host line advance.
+    ui.Font.sized(TYPE_PREVIEW_SIZE, fonts.mono)
+}
+
+pub fn count_font(fonts: PickerFonts) -> ui.Font {
+    font_token(TYPE_META_SIZE, fonts.mono, TYPE_META_LINE)
+}

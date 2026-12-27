@@ -11,8 +11,7 @@ priv fn label_scalar_count(text: str) -> u64 {
 
 pub fn outline_label_width(text: str, advance: f32) -> f32 {
     if text.is_empty() || !(advance > 0.0) { return 0.0 }
-    let scale = FILTER_LABEL_FONT_PT / FONT_BASELINE_PT
-    advance * scale * label_scalar_count(text).to_f32()
+    advance * label_scalar_count(text).to_f32()
 }
 
 /// Deterministic `OutlineText`-compatible filter metrics for a given per-scalar advance.
@@ -33,22 +32,22 @@ pub fn fallback_filter_metrics() -> FilterMetrics {
     outline_filter_metrics(FILTER_OUTLINE_FALLBACK_ADVANCE)
 }
 
-/// Measures all filter labels and the widest trigger label with the active host label face.
-/// Headless/no-host windows fall back to the deterministic `OutlineText` metrics.
-pub fn measure_filter_metrics(sh: ui.Window) -> FilterMetrics needs { ui.WindowHost } {
+/// Measures all filter labels and the widest trigger label with the active picker font
+/// set and UI label face. Headless/no-host windows fall back to deterministic metrics.
+pub fn measure_filter_metrics(sh: ui.Window, fonts: PickerFonts) -> FilterMetrics needs { ui.WindowHost } {
     if sh.core.host_handle() == 0u64 { return fallback_filter_metrics() }
     let widths: [f32; 6] = [0.0; 6]
     let trigger_max: f32 = 0.0
     for i in 0..6u64 {
         let label = FilterKind.label(FILTER_KINDS[i])
-        let label_width = sh.measure_text(label, FILTER_LABEL_FONT_PT, FILTER_LABEL_FACE, "")
+        let label_width = sh.measure_text(label, TYPE_UI_SIZE, fonts.medium, "")
         widths[i] = if std.f32.is_finite(label_width) && label_width > 0.0 {
             label_width
         } else {
             outline_label_width(label, FILTER_OUTLINE_FALLBACK_ADVANCE)
         }
         let trigger_label = "Filter: ${label}"
-        let trigger_width = sh.measure_text(trigger_label, FILTER_LABEL_FONT_PT, FILTER_LABEL_FACE, "")
+        let trigger_width = sh.measure_text(trigger_label, TYPE_UI_SIZE, fonts.medium, "")
         let trigger = if std.f32.is_finite(trigger_width) && trigger_width > 0.0 {
             trigger_width
         } else {

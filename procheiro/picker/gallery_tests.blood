@@ -67,20 +67,22 @@ priv fn gallery_image_entries() -> Vec<procheiro_core.Entry> {
     entries
 }
 
-priv fn gallery_state_with(palette: Palette, entries: Vec<procheiro_core.Entry>) -> PickerState {
+priv fn gallery_state_with(palette: Palette, fonts: PickerFonts, entries: Vec<procheiro_core.Entry>) -> PickerState {
     let s = PickerState.new(palette)
+    s.fonts = fonts
     let results = procheiro_core.SearchResults { entries: entries.clone(), regex_error: .None }
     s.apply_search(move results, .First)
     s.pending_search = .None
     s
 }
 
-priv fn gallery_state(entries: Vec<procheiro_core.Entry>) -> PickerState {
-    gallery_state_with(Palette.fallback(), entries)
+priv fn gallery_state(fonts: PickerFonts, entries: Vec<procheiro_core.Entry>) -> PickerState {
+    gallery_state_with(Palette.fallback(), fonts, entries)
 }
 
-priv fn gallery_filtered_state(kind: FilterKind) -> PickerState {
+priv fn gallery_filtered_state(kind: FilterKind, fonts: PickerFonts) -> PickerState {
     let s = PickerState.new(Palette.fallback())
+    s.fonts = fonts
     s.filter = kind
     let results = procheiro_core.SearchResults { entries: gallery_entries(), regex_error: .None }
     s.apply_search(move results, .First)
@@ -182,28 +184,31 @@ test "gallery: renders picker states headlessly to PNGs" {
         if size.w != 720u32 || size.h != 480u32 {
             std.r#test.fail_msg("gallery: pixel target ${size.w}x${size.h} expected 720x480")
         }
+        let fonts = register_picker_fonts(mut sh)
 
         let empty = PickerState.new(Palette.fallback())
+        empty.fonts = fonts
         gallery_shot(mut sh, mut empty, out_dir, "01-empty")
 
-        let populated = gallery_state(gallery_entries())
+        let populated = gallery_state(fonts, gallery_entries())
         gallery_text_preview(mut populated, "git status --short\n M procheiro/picker/run.blood\n?? scratch.txt")
         gallery_shot(mut sh, mut populated, out_dir, "02-populated-text-preview")
 
         let git_entries: Vec<procheiro_core.Entry> = Vec.with_capacity(2u64)
         git_entries.push(gallery_entry(1u64, .Text, "text/plain;charset=utf-8", "git status --short", false, .Some("foot")))
         git_entries.push(gallery_entry(4u64, .Text, "text/plain;charset=utf-8", "git rebase -i origin/main", false, .Some("foot")))
-        let queried = gallery_state(git_entries)
+        let queried = gallery_state(fonts, git_entries)
         queried.query = "git"
         queried.query_edits = 3u64
         gallery_shot(mut sh, mut queried, out_dir, "03-query-typed")
 
-        let pinned = gallery_filtered_state(.Pinned)
+        let pinned = gallery_filtered_state(.Pinned, fonts)
         gallery_shot(mut sh, mut pinned, out_dir, "04-filter-pinned")
-        let images = gallery_filtered_state(.Image)
+        let images = gallery_filtered_state(.Image, fonts)
         gallery_shot(mut sh, mut images, out_dir, "05-filter-images")
 
         let regex = PickerState.new(Palette.fallback())
+        regex.fonts = fonts
         regex.search_mode = .Regex
         regex.query = "[unclosed"
         let regex_results = procheiro_core.SearchResults { entries: Vec.new<procheiro_core.Entry>(), regex_error: .Some("unclosed character class") }
@@ -211,28 +216,29 @@ test "gallery: renders picker states headlessly to PNGs" {
         regex.pending_search = .None
         gallery_shot(mut sh, mut regex, out_dir, "06-regex-error")
 
-        let failed = gallery_state(gallery_entries())
+        let failed = gallery_state(fonts, gallery_entries())
         let _ = failed.mark_preview_fetching()
         failed.preview_request_failed("Preview unavailable")
         gallery_shot(mut sh, mut failed, out_dir, "07-preview-failed")
 
-        let hidden = gallery_state(gallery_entries())
+        let hidden = gallery_state(fonts, gallery_entries())
         hidden.preview_visibility = .Hidden
         gallery_shot(mut sh, mut hidden, out_dir, "08-preview-hidden")
 
         let missing = PickerState.new(Palette.fallback())
+        missing.fonts = fonts
         missing.daemon = .Unavailable { message: "Daemon connection lost" }
         gallery_shot(mut sh, mut missing, out_dir, "09-daemon-unavailable")
 
-        let image_loading = gallery_state(gallery_image_entries())
+        let image_loading = gallery_state(fonts, gallery_image_entries())
         gallery_shot(mut sh, mut image_loading, out_dir, "10-image-loading")
 
-        let image_decoding = gallery_state(gallery_image_entries())
+        let image_decoding = gallery_state(fonts, gallery_image_entries())
         gallery_image_preview(mut image_decoding, true)
         let _ = image_decoding.mark_decode_started(1u64)
         gallery_shot(mut sh, mut image_decoding, out_dir, "11-image-decoding")
 
-        let image_failed = gallery_state(gallery_image_entries())
+        let image_failed = gallery_state(fonts, gallery_image_entries())
         gallery_image_preview(mut image_failed, false)
         gallery_shot(mut sh, mut image_failed, out_dir, "12-image-failed")
 
@@ -241,21 +247,21 @@ test "gallery: renders picker states headlessly to PNGs" {
         if image_id.is_none() {
             std.r#test.fail_msg("gallery: image upload failed")
         }
-        let image_ready = gallery_state(gallery_image_entries())
+        let image_ready = gallery_state(fonts, gallery_image_entries())
         gallery_image_preview(mut image_ready, true)
         let _ = image_ready.mark_decode_started(1u64)
         image_ready.complete_image_upload(image_id, 160.0, 100.0)
         gallery_shot(mut sh, mut image_ready, out_dir, "13-image-preview")
         sh.release_image(image_id)
 
-        let long_list = gallery_state(gallery_long_entries())
+        let long_list = gallery_state(fonts, gallery_long_entries())
         gallery_shot(mut sh, mut long_list, out_dir, "14-long-list")
 
-        let light = gallery_state_with(Palette.fallback_for(.Light), gallery_entries())
+        let light = gallery_state_with(Palette.fallback_for(.Light), fonts, gallery_entries())
         gallery_text_preview(mut light, "git status --short\nlight palette preview")
         gallery_shot(mut sh, mut light, out_dir, "15-light-theme")
 
-        let copied = gallery_state(gallery_entries())
+        let copied = gallery_state(fonts, gallery_entries())
         copied.status = .Some("Copied")
         gallery_shot(mut sh, mut copied, out_dir, "16-status-copied")
     }

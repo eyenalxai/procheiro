@@ -7,53 +7,9 @@ pub const WINDOW_WIDTH: f32 = 720.0
 pub const WINDOW_HEIGHT: f32 = 480.0
 pub const PICKER_MIN_FEATURE_WIDTH: f32 = 320.0
 pub const PICKER_MIN_FEATURE_HEIGHT: f32 = 280.0
-pub const SEARCH_ROW_HEIGHT: f32 = 40.0
-pub const PICKER_ROW_HEIGHT: f32 = 40.0
-pub const PICKER_TARGET: f32 = 40.0
-pub const FILTER_ROW_HEIGHT: f32 = 40.0
-pub const FILTER_GRID_HEIGHT: f32 = 84.0
-pub const FOOTER_HEIGHT: f32 = 16.0
-pub const SECTION_GAP: f32 = 8.0
-pub const PANE_GAP: f32 = 12.0
-pub const PREVIEW_PADDING: f32 = 16.0
 
-/// Shared filter row/grid tokens. Label widths are measured at runtime with the active
-/// label face and passed in through `FilterMetrics`.
-pub const FILTER_LABEL_FONT_PT: f32 = 12.0
-pub const FILTER_LABEL_FACE: u8 = ui.FACE_MEDIUM
-pub const FONT_BASELINE_PT: f32 = 13.0
-pub const META_FONT_PT: f32 = 11.0
-pub const FILTER_CHIP_PADDING_X: f32 = 10.0
-pub const FILTER_CHIP_PADDING_Y: f32 = 8.0
-pub const FILTER_TRIGGER_PADDING_X: f32 = 12.0
-pub const FILTER_TRIGGER_PADDING_Y: f32 = 8.0
-pub const FILTER_CHIP_GAP: f32 = 4.0
-pub const FILTER_GRID_GAP: f32 = 4.0
-pub const FILTER_MODE_SLOT_WIDTH: f32 = 104.0
-pub const FILTER_MODE_SLOT_HEIGHT: f32 = 20.0
+/// Filter fallback outline advance at the 13 pt UI body baseline.
 pub const FILTER_OUTLINE_FALLBACK_ADVANCE: f32 = 7.0
-
-/// Shared spacing, padding, radius, and line-height tokens for the picker view.
-pub const WINDOW_RADIUS: f32 = 12.0
-pub const SEARCH_RADIUS: f32 = 8.0
-pub const CHIP_RADIUS: f32 = 8.0
-pub const ROW_RADIUS: f32 = 8.0
-pub const PREVIEW_RADIUS: f32 = 10.0
-pub const SHEET_RADIUS: f32 = 12.0
-pub const SEARCH_PADDING_X: f32 = 10.0
-pub const SEARCH_PADDING_Y: f32 = 8.0
-pub const SEARCH_ROW_GAP: f32 = 8.0
-pub const FOOTER_GAP: f32 = 8.0
-pub const ROW_PADDING_X: f32 = 8.0
-pub const ROW_CONTENT_GAP: f32 = 8.0
-pub const ROW_TEXT_GAP: f32 = 2.0
-pub const ROW_TITLE_HEIGHT: f32 = 18.0
-pub const ROW_DETAIL_HEIGHT: f32 = 16.0
-pub const META_LINE_HEIGHT: f32 = 16.0
-pub const KIND_SLOT_WIDTH: f32 = 34.0
-pub const SHEET_PADDING: f32 = 12.0
-pub const PREVIEW_GAP: f32 = 8.0
-pub const EMPTY_STATE_PADDING: f32 = 14.0
 
 pub const SIDE_MIN_CONTENT_WIDTH: f32 = 612.0
 pub const SIDE_MIN_BODY_HEIGHT: f32 = 180.0
@@ -94,13 +50,13 @@ pub fn FilterMetrics.from_label_widths(label_widths: [f32; 6], trigger_label_wid
     let widest: f32 = PICKER_TARGET
     for i in 0..6u64 {
         let raw = if std.f32.is_finite(label_widths[i]) && label_widths[i] > 0.0 { label_widths[i] } else { 0.0 }
-        let chip = std.f32.max(PICKER_TARGET, std.f32.ceil(raw + FILTER_CHIP_PADDING_X * 2.0))
+        let chip = std.f32.max(PICKER_TARGET, std.f32.ceil(raw + CHIP_PADDING_LEFT + CHIP_PADDING_RIGHT))
         widths[i] = chip
         total += chip
         if chip > widest { widest = chip }
     }
     let raw_trigger = if std.f32.is_finite(trigger_label_width) && trigger_label_width > 0.0 { trigger_label_width } else { 0.0 }
-    let trigger = std.f32.max(PICKER_TARGET, std.f32.ceil(raw_trigger + FILTER_TRIGGER_PADDING_X * 2.0))
+    let trigger = std.f32.max(PICKER_TARGET, std.f32.ceil(raw_trigger + TRIGGER_PADDING_LEFT + TRIGGER_PADDING_RIGHT))
     FilterMetrics {
         chip_widths: widths
         row_width: total

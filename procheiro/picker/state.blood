@@ -186,6 +186,15 @@ pub fn PreviewState.image_id(s: PreviewState) -> Option<ui.ImageId> {
     }
 }
 
+@derive(Copy, Eq, Show)
+pub enum FocusTarget {
+    Unfocused,
+    Search,
+    Row(u64),
+    Chip(FilterKind),
+    FilterTrigger,
+}
+
 pub enum Msg {
     Query(str)
     Select(u64)
@@ -204,10 +213,14 @@ pub enum Msg {
     Delete
     Confirm
     Esc
+    FocusEnter(FocusTarget)
+    FocusLeave(FocusTarget)
 }
 
 pub struct PickerState {
     pub palette: Palette
+    pub fonts: PickerFonts
+    pub focus_target: FocusTarget
     pub query: str
     pub filter: FilterKind
     pub search_mode: procheiro_core.SearchPatternMode
@@ -252,6 +265,8 @@ pub fn PickerState.new(pal: Palette) -> PickerState {
     let list_height = list_height_for(layout, .Shown)
     PickerState {
         palette: pal.clone()
+        fonts: PickerFonts.builtin()
+        focus_target: .Search
         query: ""
         filter: .All
         search_mode: procheiro_core.SearchPatternMode.Fuzzy
@@ -881,6 +896,8 @@ pub fn on_picker(mut s: PickerState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> 
         .Delete => on_delete(mut s),
         .Confirm => on_confirm(mut s),
         .Esc => if on_escape(mut s) { cmds.focus(search_id()) },
+        .FocusEnter(target) => s.focus_target = target,
+        FocusLeave(target) => if s.focus_target == target { s.focus_target = .Unfocused },
     }
     cmds
 }
