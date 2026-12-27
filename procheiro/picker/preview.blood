@@ -91,6 +91,24 @@ pub fn clip_preview_text(text: str, limit: u64) -> str {
     out
 }
 
+/// Collapses whitespace/newlines into single spaces without changing length-based cut behavior.
+pub fn flatten_line(text: str) -> str {
+    let out: str = ""
+    let prev_space = false
+    for c: u32 in text.chars() {
+        if c == '\n' || c == '\r' || c == '\t' || c == ' ' {
+            if !prev_space {
+                out.push(" ")
+                prev_space = true
+            }
+            continue
+        }
+        prev_space = false
+        std.text.push_scalar(mut out, c)
+    }
+    out.trim().clone()
+}
+
 pub fn shorten_line(text: str, max_chars: u64) -> str {
     let one_line: str = ""
     let prev_space = false

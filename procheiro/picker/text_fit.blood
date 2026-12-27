@@ -1,0 +1,90 @@
+/// Measured single-line truncation helpers. Callers pass runtime text measurement
+/// (`View.measure_text`) so row fitting matches the active font and host.
+namespace procheiro
+
+priv fn fit_build_slice(scalars: Vec<u32>, from: u64, count: u64) -> str {
+    let out: str = ""
+    let end = from + count
+    for i in from..end {
+        std.text.push_scalar(mut out, scalars[i])
+    }
+    out
+}
+
+priv fn fit_build_middle(scalars: Vec<u32>, prefix: u64, suffix: u64) -> str {
+    let n = scalars.len()
+    let out: str = ""
+    for i in 0..prefix {
+        std.text.push_scalar(mut out, scalars[i])
+    }
+    out.push("…")
+    if suffix > 0u64 {
+        for i in (n - suffix)..n {
+            std.text.push_scalar(mut out, scalars[i])
+        }
+    }
+    out
+}
+
+priv fn fit_end_scalars(scalars: Vec<u32>, max_width: f32, measure: |str| -> f32) -> str {
+    let n = scalars.len()
+    let best = loop (lo: u64 = 0u64, hi: u64 = n) {
+        if lo >= hi { break lo }
+        let mid = (lo + hi + 1u64) / 2u64
+        let candidate = fit_build_slice(scalars, 0u64, mid)
+        candidate.push("…")
+        if measure(candidate) <= max_width {
+            continue(mid, hi)
+        } else {
+            continue(lo, mid - 1u64)
+        }
+    }
+    let out = fit_build_slice(scalars, 0u64, best)
+    out.push("…")
+    out
+}
+
+/// End-truncates `text` with a single ellipsis so its measured width fits `max_width`.
+pub fn fit_text_end(text: str, max_width: f32, measure: |str| -> f32) -> str {
+    if text.is_empty() { return "" }
+    if !(max_width > 0.0) { return "" }
+    if measure(text) <= max_width { return text.clone() }
+    let scalars: Vec<u32> = Vec.with_capacity(text.len())
+    for c: u32 in text.chars() { scalars.push(c) }
+    let ellipsis: str = "…"
+    if measure(ellipsis) > max_width { return "" }
+    fit_end_scalars(scalars, max_width, measure)
+}
+
+/// Middle-truncates `text` with a single ellipsis, keeping both the leading and trailing
+/// scalars so URLs, paths, and filenames stay distinguishable at the end.
+pub fn fit_text_middle(text: str, max_width: f32, measure: |str| -> f32) -> str {
+    if text.is_empty() { return "" }
+    if !(max_width > 0.0) { return "" }
+    if measure(text) <= max_width { return text.clone() }
+    let ellipsis: str = "…"
+    if measure(ellipsis) > max_width { return "" }
+    let scalars: Vec<u32> = Vec.with_capacity(text.len())
+    for c: u32 in text.chars() { scalars.push(c) }
+    let n = scalars.len()
+    if n <= 2u64 { return fit_end_scalars(scalars, max_width, measure) }
+    let best = loop (lo: u64 = 2u64, hi: u64 = n - 1u64, best: u64 = 0u64) {
+        if lo > hi { break best }
+        let mid = lo + (hi - lo + 1u64) / 2u64
+        let prefix = (mid + 1u64) / 2u64
+        let suffix = mid - prefix
+        let candidate = fit_build_middle(scalars, prefix, suffix)
+        if measure(candidate) <= max_width {
+            continue(mid + 1u64, hi, mid)
+        } else {
+            if mid <= 2u64 { break best }
+            continue(lo, mid - 1u64, best)
+        }
+    }
+    if best >= 2u64 {
+        let prefix = (best + 1u64) / 2u64
+        let suffix = best - prefix
+        return fit_build_middle(scalars, prefix, suffix)
+    }
+    fit_end_scalars(scalars, max_width, measure)
+}

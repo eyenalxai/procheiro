@@ -145,11 +145,12 @@ pub fn meta_font_right(fonts: PickerFonts) -> ui.Font {
     ui.Font { line_height: TYPE_META_LINE, align: ui.TextAlign.Right, ..ui.Font.sized(TYPE_META_SIZE, fonts.regular) }
 }
 
+/// Fixed trailing count numeral face: Geist Mono at the meta size, right aligned.
+pub fn count_font(fonts: PickerFonts) -> ui.Font {
+    ui.Font { line_height: TYPE_META_LINE, align: ui.TextAlign.Right, ..ui.Font.sized(TYPE_META_SIZE, fonts.mono) }
+}
+
 pub fn preview_font(fonts: PickerFonts) -> ui.Font {
     // Wrapped preview text leaves line_height unset for natural host line advance.
     ui.Font.sized(TYPE_PREVIEW_SIZE, fonts.mono)
-}
-
-pub fn count_font(fonts: PickerFonts) -> ui.Font {
-    font_token(TYPE_META_SIZE, fonts.mono, TYPE_META_LINE)
 }

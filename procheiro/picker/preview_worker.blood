@@ -35,7 +35,7 @@ pub fn PickerState.try_enqueue_decode(mut s: PickerState, jobs: std.sync.Channel
         }
         .Err(.Closed { item }) => {
             let _ = item
-            s.preview_request_failed(IMAGE_UNAVAILABLE)
+            s.preview_request_failed(PREVIEW_IMAGE_UNAVAILABLE)
             .Failed
         }
     }
