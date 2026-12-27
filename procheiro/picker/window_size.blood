@@ -1,0 +1,78 @@
+/// Picker initial window sizing: `PROCHEIRO_PICKER_SIZE=WxH` with the 720x480 seed,
+/// falling back to the seed on invalid input and clamping only the missing-env default
+/// to the active output frame minus 32 pt when display metrics exist.
+namespace procheiro
+
+@derive(Copy, Eq, Show)
+pub struct PickerSize {
+    pub width: u32
+    pub height: u32
+}
+
+pub fn PickerSize.seed() -> PickerSize {
+    PickerSize { width: WINDOW_WIDTH.to_u32(), height: WINDOW_HEIGHT.to_u32() }
+}
+
+priv fn size_component(raw: str, start: u64, end: u64) -> Option<u32> {
+    if start >= end || end - start > 10u64 { return .None }
+    let value: u64 = 0u64
+    for i in start..end {
+        let code = raw.byte(i)
+        if code < 48u8 || code > 57u8 { return .None }
+        let digit = (code - 48u8).to_u64()
+        if value > (4294967295u64 - digit) / 10u64 { return .None }
+        value = value * 10u64 + digit
+    }
+    if value == 0u64 { return .None }
+    .Some(value.to_u32())
+}
+
+/// Parses a positive `WxH` logical size. Returns `None` for malformed input.
+pub fn parse_picker_size(raw: str) -> Option<PickerSize> {
+    if raw.is_empty() { return .None }
+    let x_position: u64 = 0u64
+    let found = for i in 0..raw.len() {
+        if raw.byte(i) == 120u8 {
+            x_position = i
+            break true
+        }
+    } else { false }
+    if !found { return .None }
+    let width = match size_component(raw, 0u64, x_position) {
+        .Some(value) => value,
+        .None => return .None,
+    }
+    let height = match size_component(raw, x_position + 1u64, raw.len()) {
+        .Some(value) => value,
+        .None => return .None,
+    }
+    .Some(PickerSize { width, height })
+}
+
+/// The 720x480 seed, clamped to the active output frame minus 32 pt when a frame is known.
+pub fn default_picker_size(frame: Option<ui.Size>) -> PickerSize {
+    let seed = PickerSize.seed()
+    match frame {
+        .None => seed,
+        .Some(size) => if !std.f32.is_finite(size.w) || !std.f32.is_finite(size.h) || size.w <= 0.0 || size.h <= 0.0 {
+            seed
+        } else {
+            let max_width = std.f32.max(1.0, std.f32.floor(size.w - 32.0)).to_u32()
+            let max_height = std.f32.max(1.0, std.f32.floor(size.h - 32.0)).to_u32()
+            PickerSize {
+                width: std.num.min<u32>(seed.width, max_width)
+                height: std.num.min<u32>(seed.height, max_height)
+            }
+        }
+    }
+}
+
+/// Resolves the initial picker size from an optional environment value and output frame size.
+/// A present but invalid value falls back to the exact seed; only a missing value uses the
+/// frame-clamped default.
+pub fn resolve_picker_size(raw: Option<str>, frame: Option<ui.Size>) -> PickerSize {
+    match raw {
+        .Some(value) => parse_picker_size(value) ?? PickerSize.seed(),
+        .None => default_picker_size(frame),
+    }
+}

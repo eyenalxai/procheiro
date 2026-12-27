@@ -1,0 +1,60 @@
+/// Runtime filter label measurement for row, 3x2 grid, and trigger fallback decisions.
+/// Production measures with the active host label face; headless tests use the
+/// `OutlineText`-compatible deterministic advance.
+namespace procheiro
+
+priv fn label_scalar_count(text: str) -> u64 {
+    let count: u64 = 0u64
+    for _ in text.chars() { count += 1u64 }
+    count
+}
+
+pub fn outline_label_width(text: str, advance: f32) -> f32 {
+    if text.is_empty() || !(advance > 0.0) { return 0.0 }
+    let scale = FILTER_LABEL_FONT_PT / FONT_BASELINE_PT
+    advance * scale * label_scalar_count(text).to_f32()
+}
+
+/// Deterministic `OutlineText`-compatible filter metrics for a given per-scalar advance.
+pub fn outline_filter_metrics(advance: f32) -> FilterMetrics {
+    let widths: [f32; 6] = [0.0; 6]
+    let trigger_max: f32 = 0.0
+    for i in 0..6u64 {
+        let label = FilterKind.label(FILTER_KINDS[i])
+        widths[i] = outline_label_width(label, advance)
+        let trigger = outline_label_width("Filter: ${label}", advance)
+        if trigger > trigger_max { trigger_max = trigger }
+    }
+    FilterMetrics.from_label_widths(widths, trigger_max)
+}
+
+/// Deterministic fallback matching `ui.OutlineText`'s default advance.
+pub fn fallback_filter_metrics() -> FilterMetrics {
+    outline_filter_metrics(FILTER_OUTLINE_FALLBACK_ADVANCE)
+}
+
+/// Measures all filter labels and the widest trigger label with the active host label face.
+/// Headless/no-host windows fall back to the deterministic `OutlineText` metrics.
+pub fn measure_filter_metrics(sh: ui.Window) -> FilterMetrics needs { ui.WindowHost } {
+    if sh.core.host_handle() == 0u64 { return fallback_filter_metrics() }
+    let widths: [f32; 6] = [0.0; 6]
+    let trigger_max: f32 = 0.0
+    for i in 0..6u64 {
+        let label = FilterKind.label(FILTER_KINDS[i])
+        let label_width = sh.measure_text(label, FILTER_LABEL_FONT_PT, FILTER_LABEL_FACE, "")
+        widths[i] = if std.f32.is_finite(label_width) && label_width > 0.0 {
+            label_width
+        } else {
+            outline_label_width(label, FILTER_OUTLINE_FALLBACK_ADVANCE)
+        }
+        let trigger_label = "Filter: ${label}"
+        let trigger_width = sh.measure_text(trigger_label, FILTER_LABEL_FONT_PT, FILTER_LABEL_FACE, "")
+        let trigger = if std.f32.is_finite(trigger_width) && trigger_width > 0.0 {
+            trigger_width
+        } else {
+            outline_label_width(trigger_label, FILTER_OUTLINE_FALLBACK_ADVANCE)
+        }
+        if trigger > trigger_max { trigger_max = trigger }
+    }
+    FilterMetrics.from_label_widths(widths, trigger_max)
+}

@@ -1,0 +1,252 @@
+/// Responsive picker layout policy. Geometry is a pure function of viewport size and
+/// measured filter label widths; draw code consumes the settled layout instead of reading
+/// the viewport directly.
+namespace procheiro
+
+pub const WINDOW_WIDTH: f32 = 720.0
+pub const WINDOW_HEIGHT: f32 = 480.0
+pub const PICKER_MIN_FEATURE_WIDTH: f32 = 320.0
+pub const PICKER_MIN_FEATURE_HEIGHT: f32 = 280.0
+pub const SEARCH_ROW_HEIGHT: f32 = 40.0
+pub const PICKER_ROW_HEIGHT: f32 = 40.0
+pub const PICKER_TARGET: f32 = 40.0
+pub const FILTER_ROW_HEIGHT: f32 = 40.0
+pub const FILTER_GRID_HEIGHT: f32 = 84.0
+pub const FOOTER_HEIGHT: f32 = 16.0
+pub const SECTION_GAP: f32 = 8.0
+pub const PANE_GAP: f32 = 12.0
+pub const PREVIEW_PADDING: f32 = 16.0
+
+/// Shared filter row/grid tokens. Label widths are measured at runtime with the active
+/// label face and passed in through `FilterMetrics`.
+pub const FILTER_LABEL_FONT_PT: f32 = 12.0
+pub const FILTER_LABEL_FACE: u8 = ui.FACE_MEDIUM
+pub const FONT_BASELINE_PT: f32 = 13.0
+pub const META_FONT_PT: f32 = 11.0
+pub const FILTER_CHIP_PADDING_X: f32 = 10.0
+pub const FILTER_CHIP_PADDING_Y: f32 = 8.0
+pub const FILTER_TRIGGER_PADDING_X: f32 = 12.0
+pub const FILTER_TRIGGER_PADDING_Y: f32 = 8.0
+pub const FILTER_CHIP_GAP: f32 = 4.0
+pub const FILTER_GRID_GAP: f32 = 4.0
+pub const FILTER_MODE_SLOT_WIDTH: f32 = 104.0
+pub const FILTER_MODE_SLOT_HEIGHT: f32 = 20.0
+pub const FILTER_OUTLINE_FALLBACK_ADVANCE: f32 = 7.0
+
+/// Shared spacing, padding, radius, and line-height tokens for the picker view.
+pub const WINDOW_RADIUS: f32 = 12.0
+pub const SEARCH_RADIUS: f32 = 8.0
+pub const CHIP_RADIUS: f32 = 8.0
+pub const ROW_RADIUS: f32 = 8.0
+pub const PREVIEW_RADIUS: f32 = 10.0
+pub const SHEET_RADIUS: f32 = 12.0
+pub const SEARCH_PADDING_X: f32 = 10.0
+pub const SEARCH_PADDING_Y: f32 = 8.0
+pub const SEARCH_ROW_GAP: f32 = 8.0
+pub const FOOTER_GAP: f32 = 8.0
+pub const ROW_PADDING_X: f32 = 8.0
+pub const ROW_CONTENT_GAP: f32 = 8.0
+pub const ROW_TEXT_GAP: f32 = 2.0
+pub const ROW_TITLE_HEIGHT: f32 = 18.0
+pub const ROW_DETAIL_HEIGHT: f32 = 16.0
+pub const META_LINE_HEIGHT: f32 = 16.0
+pub const KIND_SLOT_WIDTH: f32 = 34.0
+pub const SHEET_PADDING: f32 = 12.0
+pub const PREVIEW_GAP: f32 = 8.0
+pub const EMPTY_STATE_PADDING: f32 = 14.0
+
+pub const SIDE_MIN_CONTENT_WIDTH: f32 = 612.0
+pub const SIDE_MIN_BODY_HEIGHT: f32 = 180.0
+pub const STACKED_MIN_CONTENT_WIDTH: f32 = 280.0
+pub const STACKED_MIN_BODY_HEIGHT: f32 = 288.0
+pub const STACKED_MIN_LIST_HEIGHT: f32 = 120.0
+pub const STACKED_PREVIEW_RESERVE: f32 = 168.0
+pub const LIST_WIDTH_MIN: f32 = 300.0
+pub const LIST_WIDTH_MAX: f32 = 420.0
+
+@derive(Copy, Eq, Show)
+pub enum PreviewMode {
+    Side
+    Stacked
+    Collapsed
+}
+
+@derive(Copy, Eq, Show)
+pub enum FilterLayout {
+    Row
+    Grid
+    Trigger
+}
+
+/// Measured filter geometry for the active label face: six chip widths, their total row
+/// width, the widest chip (for 3x2 grid cells), and the widest trigger label button.
+@derive(Copy, Show)
+pub struct FilterMetrics {
+    pub chip_widths: [f32; 6]
+    pub row_width: f32
+    pub max_chip_width: f32
+    pub trigger_width: f32
+}
+
+pub fn FilterMetrics.from_label_widths(label_widths: [f32; 6], trigger_label_width: f32) -> FilterMetrics {
+    let widths: [f32; 6] = [PICKER_TARGET; 6]
+    let total: f32 = FILTER_CHIP_GAP * 5.0
+    let widest: f32 = PICKER_TARGET
+    for i in 0..6u64 {
+        let raw = if std.f32.is_finite(label_widths[i]) && label_widths[i] > 0.0 { label_widths[i] } else { 0.0 }
+        let chip = std.f32.max(PICKER_TARGET, std.f32.ceil(raw + FILTER_CHIP_PADDING_X * 2.0))
+        widths[i] = chip
+        total += chip
+        if chip > widest { widest = chip }
+    }
+    let raw_trigger = if std.f32.is_finite(trigger_label_width) && trigger_label_width > 0.0 { trigger_label_width } else { 0.0 }
+    let trigger = std.f32.max(PICKER_TARGET, std.f32.ceil(raw_trigger + FILTER_TRIGGER_PADDING_X * 2.0))
+    FilterMetrics {
+        chip_widths: widths
+        row_width: total
+        max_chip_width: widest
+        trigger_width: trigger
+    }
+}
+
+pub fn FilterMetrics.same(a: FilterMetrics, b: FilterMetrics) -> bool {
+    if a.row_width != b.row_width || a.max_chip_width != b.max_chip_width || a.trigger_width != b.trigger_width {
+        return false
+    }
+    for i in 0..6u64 {
+        if a.chip_widths[i] != b.chip_widths[i] { return false }
+    }
+    true
+}
+
+@derive(Copy, Show)
+pub struct PickerLayout {
+    pub width: f32
+    pub height: f32
+    pub inset_x: f32
+    pub inset_y: f32
+    pub content_width: f32
+    pub content_height: f32
+    pub filter_height: f32
+    pub body_height: f32
+    pub list_width: f32
+    pub list_height: f32
+    pub preview_width: f32
+    pub preview_height: f32
+    pub sheet_height: f32
+    pub root_content_height: f32
+    pub preview_mode: PreviewMode
+    pub filter_layout: FilterLayout
+    pub show_footer: bool
+    pub root_scroll: bool
+}
+
+priv fn picker_inset_x(width: f32) -> f32 {
+    if width < 420.0 { 12.0 } else if width < 900.0 { 16.0 } else { 20.0 }
+}
+
+priv fn picker_inset_y(height: f32) -> f32 {
+    if height < 360.0 { 12.0 } else if height < 640.0 { 16.0 } else { 20.0 }
+}
+
+priv fn round_to_four(value: f32) -> f32 {
+    std.f32.round(value / 4.0) * 4.0
+}
+
+priv fn filter_height(kind: FilterLayout) -> f32 {
+    match kind {
+        .Row | .Trigger => FILTER_ROW_HEIGHT,
+        .Grid => FILTER_GRID_HEIGHT,
+    }
+}
+
+/// Computes the settled picker geometry for a viewport size and measured filter metrics.
+pub fn layout_picker(width: f32, height: f32, metrics: FilterMetrics) -> PickerLayout {
+    let w = if std.f32.is_finite(width) && width > 0.0 { width } else { 0.0 }
+    let h = if std.f32.is_finite(height) && height > 0.0 { height } else { 0.0 }
+    let inset_x = picker_inset_x(w)
+    let inset_y = picker_inset_y(h)
+    let content_width = std.f32.max(0.0, w - inset_x * 2.0)
+    let content_height = std.f32.max(0.0, h - inset_y * 2.0)
+
+    let row_total = metrics.row_width + FILTER_CHIP_GAP + FILTER_MODE_SLOT_WIDTH
+    let grid_cell_width = (content_width - FILTER_GRID_GAP * 2.0) / 3.0
+    let grid_fits = content_width >= PICKER_TARGET * 3.0 + FILTER_GRID_GAP * 2.0
+        && metrics.max_chip_width <= grid_cell_width
+    let row_fits = row_total <= content_width
+    let provisional = if row_fits {
+        FilterLayout.Row
+    } else if grid_fits {
+        FilterLayout.Grid
+    } else {
+        FilterLayout.Trigger
+    }
+    let provisional_height = filter_height(provisional)
+    let min_feature = w >= PICKER_MIN_FEATURE_WIDTH && h >= PICKER_MIN_FEATURE_HEIGHT
+    let fits_floor = content_height >= SEARCH_ROW_HEIGHT + SECTION_GAP + provisional_height + SECTION_GAP + PICKER_ROW_HEIGHT
+    let filter_layout = if min_feature && fits_floor { provisional } else { FilterLayout.Trigger }
+    let filter_height = filter_height(filter_layout)
+    let show_footer = !(filter_layout is .Trigger)
+
+    let fixed_sections = SEARCH_ROW_HEIGHT + filter_height + (if show_footer { FOOTER_HEIGHT } else { 0.0 })
+    let gaps = SECTION_GAP * (if show_footer { 3.0 } else { 2.0 })
+    let available_body = content_height - fixed_sections - gaps
+    let root_scroll = available_body < PICKER_ROW_HEIGHT
+    let body_height = if root_scroll { PICKER_ROW_HEIGHT } else { available_body }
+    let root_content_height = if root_scroll { fixed_sections + gaps + body_height } else { content_height }
+    let sheet_height = std.f32.max(0.0, root_content_height - SEARCH_ROW_HEIGHT - SECTION_GAP)
+
+    let preview_mode = if filter_layout is .Trigger {
+        PreviewMode.Collapsed
+    } else if content_width >= SIDE_MIN_CONTENT_WIDTH && body_height >= SIDE_MIN_BODY_HEIGHT {
+        PreviewMode.Side
+    } else if content_width >= STACKED_MIN_CONTENT_WIDTH && body_height >= STACKED_MIN_BODY_HEIGHT {
+        PreviewMode.Stacked
+    } else {
+        PreviewMode.Collapsed
+    }
+
+    let side_list_width = std.f32.clamp(round_to_four(0.36 * (content_width - PANE_GAP)), LIST_WIDTH_MIN, LIST_WIDTH_MAX)
+    let list_width = match preview_mode {
+        .Side => side_list_width,
+        .Stacked | .Collapsed => content_width,
+    }
+    let list_height = match preview_mode {
+        .Side | .Collapsed => body_height,
+        .Stacked => {
+            let target = std.f32.round(0.45 * body_height / PICKER_ROW_HEIGHT) * PICKER_ROW_HEIGHT
+            let upper = std.f32.max(STACKED_MIN_LIST_HEIGHT, body_height - STACKED_PREVIEW_RESERVE)
+            std.f32.clamp(target, STACKED_MIN_LIST_HEIGHT, upper)
+        }
+    }
+    let preview_width = match preview_mode {
+        .Side => std.f32.max(0.0, content_width - PANE_GAP - list_width),
+        .Stacked | .Collapsed => content_width,
+    }
+    let preview_height = match preview_mode {
+        .Side => body_height,
+        .Stacked => std.f32.max(0.0, body_height - list_height - PANE_GAP),
+        .Collapsed => 0.0,
+    }
+
+    PickerLayout {
+        width: w
+        height: h
+        inset_x
+        inset_y
+        content_width
+        content_height
+        filter_height
+        body_height
+        list_width
+        list_height
+        preview_width
+        preview_height
+        sheet_height
+        root_content_height
+        preview_mode
+        filter_layout
+        show_footer
+        root_scroll
+    }
+}

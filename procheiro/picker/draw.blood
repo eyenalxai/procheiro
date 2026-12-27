@@ -1,8 +1,6 @@
 /// Low-level `pkg/ui` picker drawing. Every node is static: no open/close motion,
-/// fades, or list stagger.
+/// fades, or list stagger. Geometry comes from the responsive `PickerLayout`.
 namespace procheiro
-
-priv const FILTER_KINDS: [FilterKind; 6] = [.All, .Pinned, .Text, .Url, .Image, .File]
 
 priv fn detail_line(e: procheiro_core.Entry) -> str {
     let app = match e.app_id {
@@ -31,36 +29,41 @@ priv fn footer_status(s: PickerState) -> str {
     }
 }
 
-priv fn draw_chip(mut v: ui.View<Msg>, filter: FilterKind, active: bool, pal: Palette) {
-    let style = if active {
-        ui.Style {
-            bg: .Some(pal.selected_background.ui())
-            color: .Some(pal.selected_text.ui())
-            radius: 8.0
-            border_w: 1.0
-            border: .Some(pal.selected_border.ui())
-            pad: ui.Insets.xy(10.0, 4.0)
-            font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
-        }
-    } else {
-        ui.Style {
-            bg: .Some(pal.surface.ui())
-            color: .Some(pal.muted.ui())
-            radius: 8.0
-            border_w: 1.0
-            border: .Some(pal.border.ui())
-            pad: ui.Insets.xy(10.0, 4.0)
-            font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
-        }
+priv fn mode_text(s: PickerState) -> str {
+    match s.regex_error {
+        .Some(err) => "Regex: ${shorten_line(err, 48u64)}",
+        .None => "${pattern_label(s.search_mode)} · ${case_label(s.case_mode)}",
     }
-    v.button_styled(FilterKind.key(filter), FilterKind.label(filter), v.style(style), Msg.Filter(filter))
+}
+
+pub const FOOTER_HINTS_COPY: str = "↑↓ Move · Enter Copy · ^R Regex · ^I Case · ^/ Preview · ^P Pin · Del Delete · Esc Clear/Close"
+
+@derive(Copy)
+priv struct PickerStyles {
+    root: ui.StyleId
+    search: ui.StyleId
+    chip_active: ui.StyleId
+    chip_idle: ui.StyleId
+    trigger: ui.StyleId
+    preview: ui.StyleId
+    sheet: ui.StyleId
+    glyph: ui.StyleId
+    detail: ui.StyleId
+    hint: ui.StyleId
+    danger: ui.StyleId
+    status: ui.StyleId
+}
+
+priv fn draw_chip(mut v: ui.View<Msg>, filter: FilterKind, active: bool, st: PickerStyles, width: ui.Sizing) {
+    let style = if active { st.chip_active } else { st.chip_idle }
+    v.button_box(FilterKind.key(filter), FilterKind.label(filter), width, .Fixed(PICKER_TARGET), style, Msg.Filter(filter))
 }
 
 priv fn draw_list(s: PickerState, mut v: ui.View<Msg>, pal: Palette) {
-    let accent_st = v.style(ui.Style { color: .Some(pal.accent.ui()), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) })
+    let accent_st = v.style(ui.Style { color: .Some(pal.accent.ui()), font: ui.Font.sized(META_FONT_PT, ui.FACE_SEMIBOLD) })
     let title_st = v.style(ui.Style { color: .Some(pal.text.ui()), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
-    let detail_st = v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
-    let empty_st = v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.all(14.0) })
+    let detail_st = v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(META_FONT_PT, ui.FACE_REGULAR) })
+    let empty_st = v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.all(EMPTY_STATE_PADDING) })
     if s.visible.is_empty() {
         v.col("emptylist", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
             v.text("empty_msg", empty_message(s), empty_st)
@@ -92,11 +95,11 @@ priv fn draw_list_row(
             bg: .Some(pal.selected_background.ui())
             border_w: 1.0
             border: .Some(pal.selected_border.ui())
-            radius: 8.0
-            pad: ui.Insets.xy(8.0, 0.0)
+            radius: ROW_RADIUS
+            pad: ui.Insets.xy(ROW_PADDING_X, 0.0)
         })
     } else {
-        v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(8.0, 0.0) })
+        v.style(ui.Style { radius: ROW_RADIUS, pad: ui.Insets.xy(ROW_PADDING_X, 0.0) })
     }
     let kind_st = if selected {
         v.style(ui.Style { color: .Some(pal.selected_text.ui()), font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD) })
@@ -105,23 +108,23 @@ priv fn draw_list_row(
         v.style(ui.Style { color: .Some(pal.selected_text.ui()), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
     } else { title_st }
     let row_detail = if selected {
-        v.style(ui.Style { color: .Some(pal.selected_text.ui()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+        v.style(ui.Style { color: .Some(pal.selected_text.ui()), font: ui.Font.sized(META_FONT_PT, ui.FACE_REGULAR) })
     } else { detail_st }
-    v.row_ix(row, ui.Box { w: .Fill, h: .Fixed(ROW_HEIGHT), align: .Center, gap: 8.0, style: entry_row_st }) { v =>
-        v.text_box("kind", kind_label(entry.kind), .Fixed(34.0), .Hug, kind_st)
-        v.col("txt", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { v =>
+    v.row_ix(row, ui.Box { w: .Fill, h: .Fixed(PICKER_ROW_HEIGHT), align: .Center, gap: ROW_CONTENT_GAP, style: entry_row_st }) { v =>
+        v.text_box("kind", kind_label(entry.kind), .Fixed(KIND_SLOT_WIDTH), .Hug, kind_st)
+        v.col("txt", ui.Box { w: .Fill, h: .Hug, gap: ROW_TEXT_GAP }) { v =>
             let title = if entry.pinned { "★ ${entry.preview}" } else { entry.preview.clone() }
-            v.text("title", shorten_line(title, 30u64), row_title)
-            v.text("detail", shorten_line(detail_line(entry), 40u64), row_detail)
+            v.text_box("title", shorten_line(title, 30u64), .Fill, .Fixed(ROW_TITLE_HEIGHT), row_title)
+            v.text_box("detail", shorten_line(detail_line(entry), 40u64), .Fill, .Fixed(ROW_DETAIL_HEIGHT), row_detail)
         }
     }
     v.on_click(Msg.Select(row))
 }
 
-priv fn draw_preview_image(s: PickerState, mut v: ui.View<Msg>, entry: procheiro_core.Entry, pal: Palette) {
-    let detail_st = v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
-    let title_st = v.style(ui.Style { color: .Some(pal.text.ui()), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
-    let err_st = v.style(ui.Style { color: .Some(pal.danger.ui()), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+priv fn draw_preview_image(s: PickerState, mut v: ui.View<Msg>, entry: procheiro_core.Entry) {
+    let detail_st = v.style(ui.Style { color: .Some(s.palette.muted.ui()), font: ui.Font.sized(META_FONT_PT, ui.FACE_REGULAR) })
+    let title_st = v.style(ui.Style { color: .Some(s.palette.text.ui()), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+    let err_st = v.style(ui.Style { color: .Some(s.palette.danger.ui()), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     match s.preview.stage() {
         .ImageReady { image_id, width, height } => {
             v.image("thumb", ui.Size { w: width, h: height }, image_id)
@@ -141,30 +144,35 @@ priv fn draw_preview_image(s: PickerState, mut v: ui.View<Msg>, entry: procheiro
 
 priv fn draw_preview(s: PickerState, mut v: ui.View<Msg>, pal: Palette) {
     let accent_st = v.style(ui.Style { color: .Some(pal.accent.ui()), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
-    let label_st = v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) })
+    let label_st = v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(META_FONT_PT, ui.FACE_SEMIBOLD) })
     let title_st = v.style(ui.Style { color: .Some(pal.text.ui()), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
-    let detail_st = v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+    let detail_st = v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(META_FONT_PT, ui.FACE_REGULAR) })
     let mono_st = v.style(ui.Style { color: .Some(pal.text.ui()), font: ui.Font.sized(12.0, ui.FACE_MONO) })
     let err_st = v.style(ui.Style { color: .Some(pal.danger.ui()), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     match s.selected_slot() {
         .None => v.text("empty_preview", empty_message(s), detail_st),
         .Some(ix) => {
             let entry = s.entries[ix]
-            v.row("phead", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { v =>
+            v.row("phead", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: PREVIEW_GAP }) { v =>
                 v.text("pkind", kind_label(entry.kind), accent_st)
                 if entry.pinned { v.text("ppin", "PINNED", label_st) }
                 v.space()
                 v.text("poffline", "offline preview", label_st)
             }
             if entry.kind is .Image {
-                draw_preview_image(s, mut v, entry, pal)
+                draw_preview_image(s, mut v, entry)
+                v.space()
             } else if entry.kind is .Url {
-                v.text("url_title", shorten_line(entry.preview, 64u64), title_st)
+                v.text_box("url_title", shorten_line(entry.preview, 64u64), .Fill, .Fixed(ROW_TITLE_HEIGHT), title_st)
                 v.text("url_full", clip_preview_text(entry.preview, 1024u64), mono_st)
                 v.text("url_note", "Offline card: no metadata or favicon fetched.", detail_st)
+                v.space()
             } else {
                 match s.preview.stage() {
-                    .Failed => v.text("preview_error", s.preview.error() ?? PREVIEW_UNAVAILABLE, err_st),
+                    .Failed => {
+                        v.text("preview_error", s.preview.error() ?? PREVIEW_UNAVAILABLE, err_st)
+                        v.space()
+                    }
                     .TextReady => {
                         let text = match s.preview.text() {
                             .Some(t) => clip_preview_text(t, PREVIEW_TEXT_LIMIT),
@@ -185,82 +193,118 @@ priv fn draw_preview(s: PickerState, mut v: ui.View<Msg>, pal: Palette) {
                 .Some(value) => value.clone(),
                 .None => "unknown",
             }
-            v.space()
-            v.text("pmeta", "${entry.mime} · ${app} · ${entry.byte_size} bytes · used ${entry.use_count}", label_st)
+            v.text_box("pmeta", "${entry.mime} · ${app} · ${entry.byte_size} bytes · used ${entry.use_count}", .Fill, .Fixed(META_LINE_HEIGHT), label_st)
         }
     }
 }
 
-priv fn draw_search_bar(s: PickerState, mut v: ui.View<Msg>, bar_st: ui.StyleId, field_st: ui.StyleId, glyph_st: ui.StyleId, detail_st: ui.StyleId) {
-    v.row("searchbar", ui.Box { w: .Fill, h: .Fixed(SEARCH_BAR_HEIGHT), align: .Center, gap: 10.0, style: bar_st }) { v =>
-        v.text("glyph", "⌕", glyph_st)
-        v.field("search", "Search clipboard", s.query, ui.FieldSpec { w: .Fill, h: .Fixed(34.0), style: field_st }) { move next => .Query(move next) }
-        v.text("count", "${s.visible.len()} / ${s.entries.len()}", detail_st)
+priv fn draw_search_bar(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayout, st: PickerStyles) {
+    let include_mode = !(layout.filter_layout is .Row) || s.preview_sheet_active()
+    v.row("searchbar", ui.Box { w: .Fill, h: .Fixed(SEARCH_ROW_HEIGHT), align: .Center, gap: SEARCH_ROW_GAP }) { v =>
+        v.text("glyph", "⌕", st.glyph)
+        v.field("search", "Search clipboard", s.query, ui.FieldSpec { w: .Fill, h: .Fixed(PICKER_TARGET), style: st.search }) { move next => .Query(move next) }
+        if include_mode {
+            let mode_style = if s.regex_error is .Some(_) { st.danger } else { st.detail }
+            v.text_box("mode", mode_text(s), .Fixed(FILTER_MODE_SLOT_WIDTH), .Fixed(FILTER_MODE_SLOT_HEIGHT), mode_style)
+        }
+        v.text("count", "${s.visible.len()} / ${s.entries.len()}", st.detail)
     }
 }
 
-priv fn draw_filter_bar(s: PickerState, mut v: ui.View<Msg>, pal: Palette, bar_st: ui.StyleId, detail_st: ui.StyleId, danger_st: ui.StyleId) {
-    v.row("filters", ui.Box { w: .Fill, h: .Fixed(FILTER_BAR_HEIGHT), align: .Center, gap: 6.0, style: bar_st }) { v =>
-        for f in FILTER_KINDS {
-            draw_chip(mut v, f, s.filter == f, pal)
-        }
-        v.space()
-        match s.regex_error {
-            .Some(err) => v.text("mode", "Regex: ${shorten_line(err, 48u64)}", danger_st),
-            .None => v.text("mode", "${pattern_label(s.search_mode)} · ${case_label(s.case_mode)}", detail_st),
+priv fn draw_filter_bar(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayout, st: PickerStyles) {
+    let mode_style = if s.regex_error is .Some(_) { st.danger } else { st.detail }
+    match layout.filter_layout {
+        .Row => v.row("filters", ui.Box { w: .Fill, h: .Fixed(layout.filter_height), align: .Center, gap: FILTER_CHIP_GAP }) { v =>
+            for i in 0..6u64 {
+                let filter = FILTER_KINDS[i]
+                let width = ui.Sizing.Fixed { pt: s.filter_metrics.chip_widths[i] }
+                draw_chip(mut v, filter, s.filter == filter, st, width)
+            }
+            v.text_box("mode", mode_text(s), .Fill, .Fixed(FILTER_MODE_SLOT_HEIGHT), mode_style)
+        },
+        .Grid => v.grid(
+            "filters",
+            ui.Box { w: .Fill, h: .Fixed(layout.filter_height), gap: FILTER_GRID_GAP },
+            [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }],
+        ) { v =>
+            for filter in FILTER_KINDS {
+                draw_chip(mut v, filter, s.filter == filter, st, .Fill)
+            }
+        },
+        .Trigger => v.row("filters", ui.Box { w: .Fill, h: .Fixed(layout.filter_height), align: .Center }) { v =>
+            let label = "Filter: ${FilterKind.label(s.filter)}"
+            let width = std.f32.min(layout.content_width, s.filter_metrics.trigger_width)
+            v.button_box("filter_trigger", label, .Fixed { pt: width }, .Fixed(PICKER_TARGET), st.trigger, Msg.ToggleFilterSheet)
+        },
+    }
+}
+
+priv fn draw_filter_sheet(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayout, st: PickerStyles) {
+    v.col("body", ui.Box { w: .Fill, h: .Fixed(layout.body_height) }) { v =>
+        v.scroll("filter_sheet", ui.Box { w: .Fill, h: .Fill, style: st.sheet, gap: FILTER_CHIP_GAP }) { v =>
+            for filter in FILTER_KINDS {
+                draw_chip(mut v, filter, s.filter == filter, st, .Fill)
+            }
         }
     }
 }
 
-priv fn draw_body(s: PickerState, mut v: ui.View<Msg>, pal: Palette, body_st: ui.StyleId, preview_st: ui.StyleId) {
-    v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: body_st }) { v =>
-        match s.preview_visibility {
-            .Shown => {
-                v.col("listpane", ui.Box { w: .Fixed(LIST_PANE_WIDTH), h: .Fill }) { v =>
+priv fn draw_body(s: PickerState, mut v: ui.View<Msg>, pal: Palette, layout: PickerLayout, st: PickerStyles) {
+    if s.filter_sheet_open && layout.filter_layout is .Trigger {
+        draw_filter_sheet(s, mut v, layout, st)
+        return
+    }
+    match layout.preview_mode {
+        .Side => v.row("body", ui.Box { w: .Fill, h: .Fixed(layout.body_height), gap: PANE_GAP }) { v =>
+            if s.preview_visibility is .Shown {
+                v.col("listpane", ui.Box { w: .Fixed(layout.list_width), h: .Fill }) { v =>
                     draw_list(s, mut v, pal)
                 }
-                v.col("preview", ui.Box { w: .Fill, h: .Fill, style: preview_st, gap: 8.0 }) { v =>
+                v.col("preview", ui.Box { w: .Fixed(layout.preview_width), h: .Fill, style: st.preview, gap: PREVIEW_GAP }) { v =>
                     draw_preview(s, mut v, pal)
                 }
-            }
-            .Hidden => {
+            } else {
                 v.col("listpane", ui.Box { w: .Fill, h: .Fill }) { v =>
                     draw_list(s, mut v, pal)
                 }
             }
-        }
+        },
+        .Stacked => v.col("body", ui.Box { w: .Fill, h: .Fixed(layout.body_height), gap: PANE_GAP }) { v =>
+            if s.preview_visibility is .Shown {
+                v.col("listpane", ui.Box { w: .Fill, h: .Fixed(layout.list_height) }) { v =>
+                    draw_list(s, mut v, pal)
+                }
+                v.col("preview", ui.Box { w: .Fill, h: .Fixed(layout.preview_height), style: st.preview, gap: PREVIEW_GAP }) { v =>
+                    draw_preview(s, mut v, pal)
+                }
+            } else {
+                v.col("listpane", ui.Box { w: .Fill, h: .Fixed(layout.body_height) }) { v =>
+                    draw_list(s, mut v, pal)
+                }
+            }
+        },
+        .Collapsed => v.col("body", ui.Box { w: .Fill, h: .Fixed(layout.body_height) }) { v =>
+            v.col("listpane", ui.Box { w: .Fill, h: .Fill }) { v =>
+                draw_list(s, mut v, pal)
+            }
+        },
     }
 }
 
-priv fn draw_footer(s: PickerState, mut v: ui.View<Msg>, footer_st: ui.StyleId, hint_st: ui.StyleId, detail_st: ui.StyleId) {
-    v.row("footer", ui.Box { w: .Fill, h: .Fixed(FOOTER_HEIGHT), align: .Center, gap: 10.0, style: footer_st }) { v =>
-        v.text("hints", "↑↓ Move · Enter Copy · ^R Regex · ^I Case · ^/ Preview · ^P Pin · Del Delete · Esc Clear/Close", hint_st)
-        v.space()
-        v.text("status", footer_status(s), detail_st)
+priv fn draw_footer(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayout, st: PickerStyles) {
+    v.row("footer", ui.Box { w: .Fill, h: .Fixed(FOOTER_HEIGHT), align: .Center, gap: FOOTER_GAP }) { v =>
+        v.text_box("hints", FOOTER_HINTS_COPY, .Fill, .Fixed(FOOTER_HEIGHT), st.hint)
+        v.text_box("status", footer_status(s), .Hug, .Fixed(FOOTER_HEIGHT), st.status)
     }
-}
-
-@derive(Copy)
-priv struct PickerStyles {
-    root: ui.StyleId
-    search_bar: ui.StyleId
-    search: ui.StyleId
-    filter_bar: ui.StyleId
-    body: ui.StyleId
-    preview: ui.StyleId
-    footer: ui.StyleId
-    glyph: ui.StyleId
-    detail: ui.StyleId
-    hint: ui.StyleId
-    danger: ui.StyleId
 }
 
 priv fn build_styles(mut v: ui.View<Msg>, pal: Palette) -> PickerStyles {
+    let chip_font = ui.Font.sized(FILTER_LABEL_FONT_PT, FILTER_LABEL_FACE)
     PickerStyles {
         root: v.style(ui.Style {
             bg: .Some(pal.background.ui())
             color: .Some(pal.text.ui())
-            radius: 12.0
+            radius: WINDOW_RADIUS
             border_w: 1.0
             border: .Some(pal.border.ui())
             clip_children: true
@@ -268,39 +312,66 @@ priv fn build_styles(mut v: ui.View<Msg>, pal: Palette) -> PickerStyles {
             shadow_dy: 8.0
             shadow_alpha: 0.35
         })
-        search_bar: v.style(ui.Style { pad: ui.Insets.xy(16.0, 8.0) })
         search: v.style(ui.Style {
             bg: .Some(pal.surface.ui())
             color: .Some(pal.text.ui())
-            radius: 8.0
+            radius: SEARCH_RADIUS
             border_w: 1.0
             border: .Some(pal.border.ui())
             font: ui.Font.sized(14.0, ui.FACE_REGULAR)
-            pad: ui.Insets.xy(10.0, 4.0)
+            pad: ui.Insets.xy(SEARCH_PADDING_X, SEARCH_PADDING_Y)
         })
-        filter_bar: v.style(ui.Style {
-            pad: ui.Insets { left: 16.0, right: 16.0, top: 0.0, bottom: 8.0, specified: true }
+        chip_active: v.style(ui.Style {
+            bg: .Some(pal.selected_background.ui())
+            color: .Some(pal.selected_text.ui())
+            radius: CHIP_RADIUS
+            border_w: 1.0
+            border: .Some(pal.selected_border.ui())
+            pad: ui.Insets.xy(FILTER_CHIP_PADDING_X, FILTER_CHIP_PADDING_Y)
+            font: chip_font
         })
-        body: v.style(ui.Style {
-            pad: ui.Insets { left: 12.0, right: 12.0, top: 0.0, bottom: 8.0, specified: true }
+        chip_idle: v.style(ui.Style {
+            bg: .Some(pal.surface.ui())
+            color: .Some(pal.muted.ui())
+            radius: CHIP_RADIUS
+            border_w: 1.0
+            border: .Some(pal.border.ui())
+            pad: ui.Insets.xy(FILTER_CHIP_PADDING_X, FILTER_CHIP_PADDING_Y)
+            font: chip_font
+        })
+        trigger: v.style(ui.Style {
+            bg: .Some(pal.surface.ui())
+            color: .Some(pal.text.ui())
+            radius: CHIP_RADIUS
+            border_w: 1.0
+            border: .Some(pal.border.ui())
+            pad: ui.Insets.xy(FILTER_TRIGGER_PADDING_X, FILTER_TRIGGER_PADDING_Y)
+            font: chip_font
         })
         preview: v.style(ui.Style {
             bg: .Some(pal.surface.ui())
-            radius: 10.0
+            radius: PREVIEW_RADIUS
             border_w: 1.0
             border: .Some(pal.border.ui())
-            pad: ui.Insets.all(14.0)
+            pad: ui.Insets.all(PREVIEW_PADDING)
             clip_children: true
         })
-        footer: v.style(ui.Style {
-            pad: ui.Insets.xy(16.0, 8.0)
+        sheet: v.style(ui.Style {
+            bg: .Some(pal.surface.ui())
+            radius: SHEET_RADIUS
             border_w: 1.0
             border: .Some(pal.border.ui())
+            pad: ui.Insets.all(SHEET_PADDING)
+            clip_children: true
         })
         glyph: v.style(ui.Style { color: .Some(pal.accent.ui()), font: ui.Font.sized(15.0, ui.FACE_MEDIUM) })
-        detail: v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
-        hint: v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
-        danger: v.style(ui.Style { color: .Some(pal.danger.ui()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+        detail: v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(META_FONT_PT, ui.FACE_REGULAR) })
+        hint: v.style(ui.Style { color: .Some(pal.muted.ui()), font: ui.Font.sized(META_FONT_PT, ui.FACE_REGULAR) })
+        danger: v.style(ui.Style { color: .Some(pal.danger.ui()), font: ui.Font.sized(META_FONT_PT, ui.FACE_REGULAR) })
+        status: v.style(ui.Style {
+            color: .Some(pal.muted.ui())
+            font: ui.Font.aligned(META_FONT_PT, ui.FACE_REGULAR, ui.TextAlign.Right)
+        })
     }
 }
 
@@ -308,6 +379,7 @@ priv fn draw_root_contents(
     s: PickerState,
     mut v: ui.View<Msg>,
     pal: Palette,
+    layout: PickerLayout,
     st: PickerStyles,
 ) {
     v.key(.Escape, ui.Mods {}, Msg.Esc)
@@ -324,17 +396,46 @@ priv fn draw_root_contents(
     v.key(.Char { ch: 105u32 }, ui.Mods { cmd: true }, Msg.CycleCase)
     v.key(.Char { ch: 47u32 }, ui.Mods { cmd: true }, Msg.TogglePreview)
     v.key(.Char { ch: 112u32 }, ui.Mods { cmd: true }, Msg.Pin)
-    draw_search_bar(s, mut v, st.search_bar, st.search, st.glyph, st.detail)
-    draw_filter_bar(s, mut v, pal, st.filter_bar, st.detail, st.danger)
-    draw_body(s, mut v, pal, st.body, st.preview)
-    draw_footer(s, mut v, st.footer, st.hint, st.detail)
+    let sheet_open = s.preview_sheet_active()
+    draw_search_bar(s, mut v, layout, st)
+    if sheet_open {
+        v.col("preview_sheet", ui.Box { w: .Fill, h: .Fixed(layout.sheet_height), style: st.preview, gap: PREVIEW_GAP }) { v =>
+            draw_preview(s, mut v, pal)
+        }
+        return
+    }
+    draw_filter_bar(s, mut v, layout, st)
+    draw_body(s, mut v, pal, layout, st)
+    if layout.show_footer {
+        draw_footer(s, mut v, layout, st)
+    }
 }
 
-/// Draws the full 720×480 picker surface with no open/close or list motion.
+/// Draws the responsive picker surface with no open/close or list motion.
 pub fn draw_picker(s: PickerState, mut v: ui.View<Msg>) {
     let pal = s.palette
+    let layout = s.layout
     let st = build_styles(mut v, pal)
-    v.col("root", ui.Box { w: .Fill, h: .Fill, style: st.root }) { v =>
-        draw_root_contents(s, mut v, pal, st)
+    let root_box = ui.Box {
+        w: .Fill
+        h: .Fill
+        gap: SECTION_GAP
+        pad: ui.Insets {
+            left: layout.inset_x
+            right: layout.inset_x
+            top: layout.inset_y
+            bottom: layout.inset_y
+            specified: true
+        }
+        style: st.root
+    }
+    if layout.root_scroll {
+        v.scroll("root", root_box) { v =>
+            draw_root_contents(s, mut v, pal, layout, st)
+        }
+    } else {
+        v.col("root", root_box) { v =>
+            draw_root_contents(s, mut v, pal, layout, st)
+        }
     }
 }

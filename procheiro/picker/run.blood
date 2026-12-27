@@ -278,6 +278,35 @@ priv fn render_frame(mut sh: ui.Window, mut w: ui.Scene<Msg>, s: PickerState) ne
     }
 }
 
+/// Updates picker state after any host or programmatic scene viewport change.
+pub fn sync_picker_viewport(mut s: PickerState, w: ui.Scene<Msg>) -> bool {
+    let vp = ui.Scene.vp(w)
+    s.resize(vp.w, vp.h)
+}
+
+/// Applies a programmatic logical window size: updates the window, feeds resize input into
+/// the scene (the host does not emit EV_RESIZE for programmatic changes), and resizes state.
+pub fn apply_picker_logical_size(
+    mut sh: ui.Window,
+    mut w: ui.Scene<Msg>,
+    mut s: PickerState,
+    size: PickerSize,
+) -> bool needs { ui.WindowHost } {
+    let width = size.width.to_f32()
+    let height = size.height.to_f32()
+    sh.set_logical_size(size.width, size.height)
+    let changed = s.resize(width, height)
+    let _ = w.input_with(mut s, ui.Input.Resize { width: width, height: height }, draw_picker, on_picker)
+    w.invalidate()
+    changed
+}
+
+/// Refreshes runtime-measured filter label metrics from the active host font face.
+pub fn refresh_picker_metrics(sh: ui.Window, mut s: PickerState) -> bool needs { ui.WindowHost } {
+    let metrics = measure_filter_metrics(sh)
+    s.set_filter_metrics(metrics)
+}
+
 priv fn poll_inputs(
     mut sh: ui.Window,
     mut w: ui.Scene<Msg>,
@@ -325,13 +354,14 @@ priv fn connect_daemon() -> Result<Client, str> needs { std.sys.Env, std.sys.Std
 
 priv fn run_live(
     mut sh: ui.Window,
+    mut w: ui.Scene<Msg>,
     mut s: PickerState,
     move client: Client,
 ) -> u8 needs { ui.WindowHost, std.tasks.Tasks, std.sys.Env, std.sys.Stdio, std.sys.Net } {
     let jobs: std.sync.Channel<DecodeJob> = std.sync.Channel.new<DecodeJob>(1u64)
     let outcomes: std.sync.Channel<DecodeOutcome> = std.sync.Channel.new<DecodeOutcome>(8u64)
-    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
-    w.prefer(.Instant)
+    if refresh_picker_metrics(sh, mut s) { w.invalidate() }
+    let metrics_rev = sh.fontset_rev
 
     let code = scope {
         let worker: std.tasks.Task<(), std.tasks.NoError> = fork {
@@ -346,6 +376,11 @@ priv fn run_live(
         let ev_storage: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32u64, empty_ev)
         let decode_seq = 1u64
         loop {
+            if sync_picker_viewport(mut s, w) { w.invalidate() }
+            if sh.fontset_rev != metrics_rev {
+                metrics_rev = sh.fontset_rev
+                if refresh_picker_metrics(sh, mut s) { w.invalidate() }
+            }
             let changed = pump_client(mut s, mut client)
             release_stale_images(mut sh, mut s)
             let (decoded_changed, next_decode_seq) = pump_decode(mut sh, mut s, jobs, outcomes, decode_seq)
@@ -356,6 +391,8 @@ priv fn run_live(
             render_frame(mut sh, mut w, s)
             if s.run_state is .Closing { break }
             if !poll_inputs(mut sh, mut w, mut s, mut ev_storage) { break }
+            if sync_picker_viewport(mut s, w) { w.invalidate() }
+            if s.run_state is .Closing { break }
         }
         std.sync.Channel.close(jobs)
         std.tasks.Task.join_ok(move worker)
@@ -384,7 +421,16 @@ priv fn run_live(
 
 pub fn run_picker() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.WaylandHost } {
     let palette = Palette.load_current()
-    let sh = ui.Window.open_layer(WINDOW_WIDTH, WINDOW_HEIGHT, "Procheiro", palette.ui_theme(), ui.SurfaceMode.FloatingPanel {}, ui.WaylandOptions {
+    let raw_size = std.sys.Env.var("PROCHEIRO_PICKER_SIZE")
+    let explicit_size: Option<PickerSize> = match raw_size {
+        .Some(value) => parse_picker_size(value),
+        .None => .None,
+    }
+    let open_size = match explicit_size {
+        .Some(value) => value,
+        .None => PickerSize.seed(),
+    }
+    let sh = ui.Window.open_layer(open_size.width.to_f32(), open_size.height.to_f32(), "Procheiro", palette.ui_theme(), ui.SurfaceMode.FloatingPanel {}, ui.WaylandOptions {
         layer: .Some(ui.WaylandLayer.Overlay)
         keyboard: ui.WaylandKeyboard.Exclusive
         exclusive_zone: 0
@@ -393,24 +439,46 @@ pub fn run_picker() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sy
         std.sys.Stdio.eprintln(LAYER_OPEN_FAILED)
         return 2u8
     }
+    let frame_size: Option<ui.Size> = match sh.display_at_pointer() {
+        .Some(dm) => {
+            let frame = dm.frame_rect()
+            .Some(ui.Size { w: frame.w, h: frame.h })
+        }
+        .None => match sh.window_display() {
+            .Some(dm) => {
+                let frame = dm.frame_rect()
+                .Some(ui.Size { w: frame.w, h: frame.h })
+            }
+            .None => .None,
+        },
+    }
+    let resolved_size = resolve_picker_size(raw_size, frame_size)
+    let state = PickerState.new(palette)
+    let w = ui.Scene.open<Msg>(512u64, open_size.width.to_f32(), open_size.height.to_f32())
+    w.prefer(.Instant)
+    let _ = state.resize(open_size.width.to_f32(), open_size.height.to_f32())
+    let _ = refresh_picker_metrics(sh, mut state)
+    if resolved_size.width != open_size.width || resolved_size.height != open_size.height {
+        let _ = apply_picker_logical_size(mut sh, mut w, mut state, resolved_size)
+    }
     let layer_ok = sh.uses_layer_shell()
     let theme_source = match palette.origin {
         .Omarchy => "omarchy",
         .Fallback => "fallback",
     }
     let contrast_ok = Palette.contrast_ok(palette)
-    trace("picker: layer_shell=${layer_ok} theme=${theme_source} contrast_ok=${contrast_ok}")
-    let state = PickerState.new(palette)
+    let physical = sh.pixel_size()
+    trace("picker: layer_shell=${layer_ok} theme=${theme_source} contrast_ok=${contrast_ok} logical_w=${resolved_size.width} logical_h=${resolved_size.height} physical_w=${physical.w} physical_h=${physical.h}")
     match connect_daemon() {
         .Ok(client) => {
             subscribe_events(mut client)
-            run_live(mut sh, mut state, move client)
+            run_live(mut sh, mut w, mut state, move client)
         }
         .Err(message) => {
             trace("picker: daemon unavailable reason=${procheiro_core.bound_message(message)}")
             state.mark_daemon_unavailable(message)
             let client = Client.disconnected()
-            run_live(mut sh, mut state, move client)
+            run_live(mut sh, mut w, mut state, move client)
         }
     }
 }
