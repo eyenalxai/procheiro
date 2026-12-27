@@ -9,13 +9,14 @@
 #   --key KEY    send one wtype key name after optional text before capture
 #
 # Environment: PROCHEIRO_BIN prebuilt binary; otherwise builds via build.sh.
-#               BLOOD_SRC, BLOOD_CC, PROCHEIRO_BUILD_TMP as for build.sh.
-#               PROCHEIRO_LIVE_TMP temporary run parent (default /tmp/opencode).
+#               BLOOD_SRC, BLOOD_CC, PROCHEIRO_BUILD_TMP as for build.sh
+#               (supplied inside the Nix dev shell).
+#               PROCHEIRO_LIVE_TMP temporary run parent (default $TMPDIR or /tmp).
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-BLOOD_SRC="${BLOOD_SRC:-/home/ulezot/Projects/other/blood}"
-BLOOD_CC="${BLOOD_CC:-$HOME/.local/bin/wgpu-cc}"
+BLOOD_SRC="${BLOOD_SRC:-}"
+BLOOD_CC="${BLOOD_CC:-}"
 PROCHEIRO_BIN="${PROCHEIRO_BIN:-}"
 OUT="$ROOT/bin/picker-preview.png"
 TYPE_TEXT=""
@@ -68,12 +69,14 @@ for tool in sway wtype grim python3; do
 done
 
 if [ -z "$PROCHEIRO_BIN" ]; then
-    command -v blood >/dev/null 2>&1 || { echo "missing blood on PATH" >&2; exit 2; }
-    [ -x "$BLOOD_CC" ] || { echo "missing BLOOD_CC wrapper: $BLOOD_CC" >&2; exit 2; }
+    command -v blood >/dev/null 2>&1 || { echo "missing blood on PATH (run inside 'nix develop')" >&2; exit 2; }
+    [ -n "$BLOOD_CC" ] || { echo "missing BLOOD_CC; run inside 'nix develop' or set BLOOD_CC" >&2; exit 2; }
+    [ -x "$BLOOD_CC" ] || { echo "BLOOD_CC is not executable: $BLOOD_CC" >&2; exit 2; }
+    [ -n "$BLOOD_SRC" ] || { echo "missing BLOOD_SRC; run inside 'nix develop' or set BLOOD_SRC" >&2; exit 2; }
 fi
 
 mkdir -p "$(dirname -- "$OUT")"
-WORK_BASE="${PROCHEIRO_LIVE_TMP:-/tmp/opencode}"
+WORK_BASE="${PROCHEIRO_LIVE_TMP:-${TMPDIR:-/tmp}}"
 mkdir -p "$WORK_BASE"
 WORK=$(mktemp -d "$WORK_BASE/procheiro-preview.XXXXXX")
 SWAY_PID=0
@@ -84,6 +87,7 @@ cleanup() {
     [ "$FAKE_PID" != 0 ] && kill "$FAKE_PID" 2>/dev/null || true
     [ "$SWAY_PID" != 0 ] && kill "$SWAY_PID" 2>/dev/null || true
     wait 2>/dev/null || true
+    chmod -R u+w "$WORK" 2>/dev/null || true
     rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -126,10 +130,11 @@ Y=$(((OUTPUT_H - PICKER_H) / 2))
 cat > "$WORK/sway.conf" <<EOF
 output HEADLESS-1 {
   mode ${OUTPUT_W}x${OUTPUT_H}
+  scale 1
 }
 EOF
 
-unset DISPLAY HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS WAYLAND_DISPLAY
+unset DISPLAY HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS WAYLAND_DISPLAY WAYLAND_SOCKET SWAYSOCK I3SOCK
 export XDG_RUNTIME_DIR="$RUN"
 export XDG_STATE_HOME="$STATE"
 export XDG_CONFIG_HOME="$CONFIG"
@@ -137,7 +142,9 @@ export HOME="$HOMEDIR"
 export XDG_CACHE_HOME="$CACHE"
 export XDG_CURRENT_DESKTOP=sway
 export WLR_BACKENDS=headless
-export WLR_RENDERER=gles2
+export WLR_RENDERER="${WLR_RENDERER:-pixman}"
+export WLR_RENDERER_ALLOW_SOFTWARE="${WLR_RENDERER_ALLOW_SOFTWARE:-1}"
+export WLR_HEADLESS_OUTPUTS=1
 export WLR_LIBINPUT_NO_DEVICES=1
 
 python3 "$ROOT/procheiro/harness/live_fake_daemon.py" "$RUN/procheiro/procheiro.sock" "$WORK/fake.log" >"$WORK/fake.out" 2>&1 &
@@ -151,18 +158,27 @@ done
 
 sway -c "$WORK/sway.conf" >"$WORK/sway.log" 2>&1 &
 SWAY_PID=$!
+WAYLAND_DISPLAY=""
+READY=0
 i=0
-while [ ! -S "$RUN/wayland-1" ] && [ "$i" -lt 50 ]; do
-    sleep 0.1
+while [ "$i" -lt 50 ] && [ "$READY" = 0 ]; do
+    for sock in "$RUN"/wayland-*; do
+        if [ -S "$sock" ]; then
+            WAYLAND_DISPLAY=$(basename "$sock")
+            READY=1
+            break
+        fi
+    done
+    [ "$READY" = 1 ] || sleep 0.1
     i=$((i + 1))
 done
-if [ ! -S "$RUN/wayland-1" ]; then
+if [ "$READY" != 1 ]; then
     cat "$WORK/sway.log" >&2
-    echo "headless sway did not create wayland-1" >&2
+    echo "headless sway did not create a wayland socket" >&2
     exit 1
 fi
 
-export WAYLAND_DISPLAY=wayland-1
+export WAYLAND_DISPLAY
 PROCHEIRO_PICKER_TRACE=1 "$PROCHEIRO_BIN" >"$WORK/picker.out" 2>"$WORK/picker.err" &
 PICKER_PID=$!
 i=0
@@ -177,7 +193,19 @@ if ! grep -q 'picker: layer_shell=true' "$WORK/picker.err" 2>/dev/null; then
     echo "picker did not open in headless sway" >&2
     exit 1
 fi
-sleep 0.8
+i=0
+while [ "$i" -lt 50 ]; do
+    grep -q '"search"' "$WORK/fake.log" 2>/dev/null && break
+    kill -0 "$PICKER_PID" 2>/dev/null || break
+    sleep 0.1
+    i=$((i + 1))
+done
+grep -q '"search"' "$WORK/fake.log" 2>/dev/null || {
+    cat "$WORK/picker.err" >&2
+    echo "picker did not send an initial search request" >&2
+    exit 1
+}
+sleep 0.2
 kill -0 "$PICKER_PID" 2>/dev/null || {
     cat "$WORK/picker.err" >&2
     echo "picker exited before capture" >&2
@@ -185,13 +213,27 @@ kill -0 "$PICKER_PID" 2>/dev/null || {
 }
 
 if [ "$HAS_TYPE" = 1 ]; then
+    before=$(grep -c '"search"' "$WORK/fake.log" 2>/dev/null || true)
     wtype -- "$TYPE_TEXT"
-    sleep 0.4
+    after="$before"
+    i=0
+    while [ "$i" -lt 50 ]; do
+        after=$(grep -c '"search"' "$WORK/fake.log" 2>/dev/null || true)
+        [ "${after:-0}" -gt "${before:-0}" ] && break
+        kill -0 "$PICKER_PID" 2>/dev/null || break
+        sleep 0.1
+        i=$((i + 1))
+    done
     kill -0 "$PICKER_PID" 2>/dev/null || { echo "picker exited after typing" >&2; exit 1; }
+    [ "${after:-0}" -gt "${before:-0}" ] || {
+        cat "$WORK/picker.err" >&2
+        echo "typing did not trigger a search request" >&2
+        exit 1
+    }
 fi
 if [ "$HAS_KEY" = 1 ]; then
     wtype -k "$KEY"
-    sleep 0.4
+    sleep 0.3
     kill -0 "$PICKER_PID" 2>/dev/null || { echo "picker exited after key" >&2; exit 1; }
 fi
 

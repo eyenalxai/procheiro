@@ -2,8 +2,8 @@
 # Shared setup and assertions for the live Hyprland Procheiro smoke scripts.
 # Source this file after defining ROOT; it uses POSIX sh only.
 
-BLOOD_SRC="${BLOOD_SRC:-/home/ulezot/Projects/other/blood}"
-BLOOD_CC="${BLOOD_CC:-$HOME/.local/bin/wgpu-cc}"
+BLOOD_SRC="${BLOOD_SRC:-}"
+BLOOD_CC="${BLOOD_CC:-}"
 PROCHEIRO_BIN="${PROCHEIRO_BIN:-}"
 
 live_require_prerequisites() {
@@ -27,11 +27,19 @@ live_require_build_prerequisites() {
     label="${1:-live smoke}"
     if [ -z "${PROCHEIRO_BIN:-}" ]; then
         command -v blood >/dev/null 2>&1 || {
-            echo "$label prerequisite missing: blood unavailable" >&2
+            echo "$label prerequisite missing: blood unavailable (run inside 'nix develop')" >&2
+            exit 2
+        }
+        [ -n "$BLOOD_CC" ] || {
+            echo "$label prerequisite missing: BLOOD_CC is not set (run inside 'nix develop')" >&2
             exit 2
         }
         [ -x "$BLOOD_CC" ] || {
-            echo "$label prerequisite missing: BLOOD_CC wrapper $BLOOD_CC" >&2
+            echo "$label prerequisite missing: BLOOD_CC wrapper $BLOOD_CC is not executable" >&2
+            exit 2
+        }
+        [ -n "$BLOOD_SRC" ] || {
+            echo "$label prerequisite missing: BLOOD_SRC is not set (run inside 'nix develop')" >&2
             exit 2
         }
         [ -d "$BLOOD_SRC/pkg/ui" ] || {
@@ -77,7 +85,7 @@ snapshot_host_config() {
 
 live_init_work() {
     prefix="$1"
-    live_work_base="${PROCHEIRO_LIVE_TMP:-/tmp/opencode}"
+    live_work_base="${PROCHEIRO_LIVE_TMP:-${TMPDIR:-/tmp}}"
     mkdir -p "$live_work_base"
     WORK=$(mktemp -d "$live_work_base/$prefix.XXXXXX")
     RUN="$WORK/run"

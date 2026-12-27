@@ -1,37 +1,106 @@
 #!/bin/sh
-# Verifies the single Procheiro binary in an isolated workspace.
+# Safe verification front door for Procheiro.
 #
-# The installed Blood 0.0.24 UI packages resolve to local workspace packages, so
-# build.sh copies the matching local Blood source packages into a temporary
-# workspace, builds with BLOOD_CC (default $HOME/.local/bin/wgpu-cc), and this
-# script runs procheiro check, tests, lint, build, and the live Hyprland
-# layer-shell smoke against a fake daemon.
+# Usage: procheiro/verify.sh [COMMAND] [ARGS...]
+#   check (default)       run core and procheiro check/test/lint without a window
+#   build [ARGS...]       build the single binary via build.sh
+#   gallery [-o DIR]      render the offscreen picker gallery PNGs
+#   headless              run the isolated Wayland shim harnesses
+#   preview [ARGS...]     capture the picker in isolated headless Sway
+#   live [ARGS...]        live Hyprland picker smoke (opens a visible layer)
+#   acceptance [ARGS...]  live end-to-end acceptance (uses the real clipboard)
 #
-# Prerequisites:
-#   - Blood 0.0.24 on PATH
-#   - local Blood 0.0.24 checkout with pkg/ui, pkg/abi, pkg/color, pkg/gpu,
-#     pkg/motion, and pkg/toml at BLOOD_SRC
-#     (default /home/ulezot/Projects/other/blood)
-#   - BLOOD_CC compiler wrapper at $HOME/.local/bin/wgpu-cc
-#   - Hyprland session with hyprctl and wtype, python3, and WAYLAND_DISPLAY for live smoke
-#
-# Environment overrides: BLOOD_SRC, BLOOD_CC, PROCHEIRO_BUILD_TMP (default /tmp/opencode).
+# Commands other than live/acceptance never open the live Hyprland session or
+# touch the live clipboard. Inside the Nix dev shell, `nix develop` provides
+# BLOOD_SRC, BLOOD_CC, the package cache, and headless tools. Outside Nix, set
+# BLOOD_SRC and BLOOD_CC as documented for build.sh.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-BLOOD_SRC="${BLOOD_SRC:-/home/ulezot/Projects/other/blood}"
-BLOOD_CC="${BLOOD_CC:-$HOME/.local/bin/wgpu-cc}"
+REPO_ROOT=$(CDPATH= cd -- "$ROOT/.." && pwd)
 
-WORK_BASE="${PROCHEIRO_BUILD_TMP:-/tmp/opencode}"
-mkdir -p "$WORK_BASE"
-WORK=$(mktemp -d "$WORK_BASE/procheiro-verify.XXXXXX")
-trap 'rm -rf "$WORK"' EXIT
+usage() {
+    cat >&2 <<'EOF'
+usage: procheiro/verify.sh [check|build|gallery|headless|preview|live|acceptance] [args]
+  check (default)       run core and procheiro check/test/lint without a window
+  build [ARGS...]       build the single binary via build.sh
+  gallery [-o DIR]      render the offscreen picker gallery PNGs
+  headless              run the isolated Wayland shim harnesses
+  preview [ARGS...]     capture the picker in isolated headless Sway
+  live [ARGS...]        live Hyprland picker smoke (opens a visible layer)
+  acceptance [ARGS...]  live end-to-end acceptance (uses the real clipboard)
+EOF
+}
 
-BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="$BLOOD_CC" PROCHEIRO_BUILD_TMP="$WORK" \
-    "$ROOT/build.sh" --verify -o "$WORK/procheiro"
+CMD="${1:-check}"
+if [ $# -gt 0 ]; then
+    shift
+fi
 
-echo "== live smoke: procheiro=$WORK/procheiro"
-BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="$BLOOD_CC" PROCHEIRO_BIN="$WORK/procheiro" \
-    PROCHEIRO_LIVE_TMP="$WORK" "$ROOT/harness/live_smoke.sh"
-
-echo "verify ok: check, test, lint, build, live smoke"
+case "$CMD" in
+    -h|--help|help)
+        usage
+        exit 0
+        ;;
+    check)
+        [ $# -eq 0 ] || { echo "check accepts no arguments" >&2; exit 2; }
+        command -v blood >/dev/null 2>&1 || { echo "missing blood on PATH (run inside 'nix develop')" >&2; exit 2; }
+        WORK_BASE="${PROCHEIRO_BUILD_TMP:-${TMPDIR:-/tmp}}"
+        mkdir -p "$WORK_BASE"
+        WORK=$(mktemp -d "$WORK_BASE/procheiro-verify.XXXXXX")
+        cleanup() {
+            chmod -R u+w "$WORK" 2>/dev/null || true
+            rm -rf "$WORK"
+        }
+        trap cleanup EXIT
+        echo "== core checks: procheiro-core"
+        (
+            cd "$REPO_ROOT"
+            blood check
+            blood test
+            blood lint
+        )
+        echo "== package checks: procheiro"
+        PROCHEIRO_BUILD_TMP="$WORK" "$ROOT/build.sh" --check
+        echo "verify ok: core and procheiro checks"
+        ;;
+    build)
+        exec "$ROOT/build.sh" "$@"
+        ;;
+    gallery)
+        out=""
+        if [ $# -gt 0 ]; then
+            if [ "$1" = "-o" ] && [ $# -eq 2 ]; then
+                out="$2"
+                shift 2
+            else
+                echo "usage: $0 gallery [-o DIR]" >&2
+                exit 2
+            fi
+        fi
+        if [ -n "$out" ]; then
+            PROCHEIRO_GALLERY_OUT="$out" exec "$ROOT/build.sh" --gallery
+        fi
+        exec "$ROOT/build.sh" --gallery
+        ;;
+    headless)
+        [ $# -eq 0 ] || { echo "headless accepts no arguments" >&2; exit 2; }
+        "$ROOT/harness/run_fake_compositor.sh"
+        "$ROOT/harness/run_headless.sh"
+        echo "verify ok: headless harnesses"
+        ;;
+    preview)
+        exec "$ROOT/harness/headless_picker_preview.sh" "$@"
+        ;;
+    live)
+        exec "$ROOT/harness/live_smoke.sh" "$@"
+        ;;
+    acceptance)
+        exec "$REPO_ROOT/scripts/acceptance.sh" "$@"
+        ;;
+    *)
+        echo "unknown command: $CMD" >&2
+        usage
+        exit 2
+        ;;
+esac

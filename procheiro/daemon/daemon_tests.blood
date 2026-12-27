@@ -1208,7 +1208,7 @@ test "hyprland source app id provider falls back to none when unavailable" {
         }
         let pairs3: Vec<(str, str)> = [
             ("HYPRLAND_INSTANCE_SIGNATURE", ".."),
-            ("XDG_RUNTIME_DIR", "/tmp/opencode"),
+            ("XDG_RUNTIME_DIR", "/tmp/procheiro-test"),
         ]
         let env3: std.sys.EnvMap = std.sys.EnvMap.from(pairs3)?
         provide { std.sys.Env.Fixed(move env3) } {

@@ -1,42 +1,44 @@
 #!/bin/sh
-# Builds the single Procheiro binary in an isolated temporary workspace, or
-# renders the opt-in headless picker gallery in that same workspace.
+# Builds the single Procheiro binary in an isolated temporary workspace, runs
+# its package checks, or renders the opt-in gallery in that same workspace.
 #
-# The installed Blood 0.0.24 UI packages resolve to local workspace packages, so
-# this script copies the matching local Blood source packages at BLOOD_SRC into a
+# Blood 0.0.24 resolves its UI packages as local workspace packages, so this
+# script copies the matching Blood v0.0.24 source packages at BLOOD_SRC into a
 # temporary workspace together with procheiro-core/procheiro and compiles with
-# the BLOOD_CC wrapper (default $HOME/.local/bin/wgpu-cc). The built binary links
-# both the UI/wgpu-native stack and the Wayland data-control shim.
+# BLOOD_CC. Inside the Nix dev shell (`nix develop`), BLOOD_SRC, BLOOD_CC, and
+# the pinned package cache are provided by the flake; outside Nix, set them to a
+# Blood v0.0.24 source checkout and a compiler wrapper that adds wgpu-native v29
+# and UI library include/link flags. The built binary links both the UI/wgpu
+# stack and the Wayland data-control shim.
 #
-# Usage: procheiro/build.sh [-o OUT] [--verify] [--gallery]
+# Usage: procheiro/build.sh [-o OUT] [--check] [--verify] [--gallery]
 #   -o OUT         output binary path (default: <repo>/bin/procheiro)
-#   --verify       run blood check, test, and lint for procheiro before building
+#   --check        run blood check, test, and lint for procheiro
+#   --verify       run --check, then build the binary
 #   --gallery      render the headless picker gallery PNGs instead of building
 #                  (output dir: $PROCHEIRO_GALLERY_OUT or <repo>/bin/ui-gallery)
 #
 # Environment:
-#   BLOOD_SRC           local Blood 0.0.24 checkout with pkg/ui, pkg/abi, pkg/color,
-#                       pkg/gpu, pkg/motion, pkg/toml (default
-#                       /home/ulezot/Projects/other/blood; override for other
-#                       checkouts)
-#   BLOOD_CC            compiler wrapper adding wgpu-native v29 flags
-#                       (default $HOME/.local/bin/wgpu-cc)
-#   PROCHEIRO_BUILD_TMP temporary workspace parent (default /tmp/opencode)
-#   PROCHEIRO_GALLERY_OUT output directory for --gallery (default bin/ui-gallery)
+#   BLOOD_SRC           Blood v0.0.24 source checkout with pkg/ui, pkg/abi,
+#                       pkg/color, pkg/gpu, pkg/motion, pkg/toml (set by nix develop)
+#   BLOOD_CC            compiler wrapper adding wgpu-native v29 and UI library flags
+#                       (set by nix develop)
+#   PROCHEIRO_BUILD_TMP temporary workspace parent (default: $TMPDIR or /tmp)
+#   PROCHEIRO_GALLERY_OUT output directory for --gallery (default: bin/ui-gallery)
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$ROOT/.." && pwd)
-BLOOD_SRC="${BLOOD_SRC:-/home/ulezot/Projects/other/blood}"
-BLOOD_PKG_ROOT="$BLOOD_SRC/pkg"
-BLOOD_CC="${BLOOD_CC:-$HOME/.local/bin/wgpu-cc}"
+BLOOD_SRC="${BLOOD_SRC:-}"
+BLOOD_CC="${BLOOD_CC:-}"
 OUT="$REPO_ROOT/bin/procheiro"
 OUT_SET=0
+CHECK=0
 VERIFY=0
 GALLERY=0
 
 usage() {
-    echo "usage: $0 [-o OUT] [--verify] [--gallery]" >&2
+    echo "usage: $0 [-o OUT] [--check] [--verify] [--gallery]" >&2
 }
 
 while [ $# -gt 0 ]; do
@@ -47,6 +49,10 @@ while [ $# -gt 0 ]; do
             OUT_SET=1
             shift 2
             ;;
+        --check)
+            CHECK=1
+            shift
+            ;;
         --verify)
             VERIFY=1
             shift
@@ -56,7 +62,7 @@ while [ $# -gt 0 ]; do
             shift
             ;;
         -h|--help)
-            echo "usage: $0 [-o OUT] [--verify] [--gallery]"
+            echo "usage: $0 [-o OUT] [--check] [--verify] [--gallery]"
             exit 0
             ;;
         *)
@@ -67,12 +73,20 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-if [ "$GALLERY" = 1 ] && [ "$VERIFY" = 1 ]; then
-    echo "--gallery and --verify are mutually exclusive" >&2
+if [ "$GALLERY" = 1 ] && { [ "$CHECK" = 1 ] || [ "$VERIFY" = 1 ]; }; then
+    echo "--gallery cannot be combined with --check or --verify" >&2
+    exit 2
+fi
+if [ "$CHECK" = 1 ] && [ "$VERIFY" = 1 ]; then
+    echo "--check and --verify are mutually exclusive" >&2
     exit 2
 fi
 if [ "$GALLERY" = 1 ] && [ "$OUT_SET" = 1 ]; then
     echo "-o cannot be used with --gallery; set PROCHEIRO_GALLERY_OUT instead" >&2
+    exit 2
+fi
+if [ "$CHECK" = 1 ] && [ "$OUT_SET" = 1 ]; then
+    echo "-o cannot be used with --check" >&2
     exit 2
 fi
 
@@ -86,8 +100,11 @@ case "$GALLERY_OUT" in
     *) GALLERY_OUT="$PWD/$GALLERY_OUT" ;;
 esac
 
-command -v blood >/dev/null 2>&1 || { echo "missing blood on PATH" >&2; exit 2; }
-[ -x "$BLOOD_CC" ] || { echo "missing BLOOD_CC wrapper: $BLOOD_CC" >&2; exit 2; }
+command -v blood >/dev/null 2>&1 || { echo "missing blood on PATH (run inside 'nix develop')" >&2; exit 2; }
+[ -n "$BLOOD_CC" ] || { echo "missing BLOOD_CC; run inside 'nix develop' or set BLOOD_CC to an executable compiler wrapper" >&2; exit 2; }
+[ -x "$BLOOD_CC" ] || { echo "BLOOD_CC is not executable: $BLOOD_CC" >&2; exit 2; }
+[ -n "$BLOOD_SRC" ] || { echo "missing BLOOD_SRC; run inside 'nix develop' or set BLOOD_SRC to a Blood v0.0.24 source checkout" >&2; exit 2; }
+BLOOD_PKG_ROOT="$BLOOD_SRC/pkg"
 [ -d "$BLOOD_PKG_ROOT/ui" ] || { echo "BLOOD_SRC=$BLOOD_SRC has no pkg/ui" >&2; exit 2; }
 [ -d "$BLOOD_PKG_ROOT/abi" ] || { echo "BLOOD_SRC=$BLOOD_SRC has no pkg/abi" >&2; exit 2; }
 [ -d "$BLOOD_PKG_ROOT/color" ] || { echo "BLOOD_SRC=$BLOOD_SRC has no pkg/color" >&2; exit 2; }
@@ -95,10 +112,14 @@ command -v blood >/dev/null 2>&1 || { echo "missing blood on PATH" >&2; exit 2; 
 [ -d "$BLOOD_PKG_ROOT/motion" ] || { echo "BLOOD_SRC=$BLOOD_SRC has no pkg/motion" >&2; exit 2; }
 [ -d "$BLOOD_PKG_ROOT/toml" ] || { echo "BLOOD_SRC=$BLOOD_SRC has no pkg/toml" >&2; exit 2; }
 
-WORK_BASE="${PROCHEIRO_BUILD_TMP:-/tmp/opencode}"
+WORK_BASE="${PROCHEIRO_BUILD_TMP:-${TMPDIR:-/tmp}}"
 mkdir -p "$WORK_BASE"
 WORK=$(mktemp -d "$WORK_BASE/procheiro-build.XXXXXX")
-trap 'rm -rf "$WORK"' EXIT
+cleanup() {
+    chmod -R u+w "$WORK" 2>/dev/null || true
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
 
 WS="$WORK/ws"
 mkdir -p "$WS/pkg"
@@ -109,6 +130,7 @@ if [ -d "$BLOOD_PKG_ROOT/verify" ]; then
     MEMBERS="$MEMBERS, \"pkg/verify\""
 fi
 tar -C "$REPO_ROOT" --exclude='.blood' -cf - procheiro-core procheiro package.lock | tar -C "$WS" -xf -
+chmod -R u+w "$WS"
 
 cat > "$WS/workspace.blood" <<WSF
 Workspace {
@@ -122,17 +144,28 @@ WSF
 cd "$WS"
 if [ "$GALLERY" = 1 ]; then
     mkdir -p "$GALLERY_OUT"
+    rm -f "$GALLERY_OUT"/*.png
     env -u WAYLAND_DISPLAY -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE \
         PROCHEIRO_GALLERY_OUT="$GALLERY_OUT" BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS=1 \
         BLOOD_CC="$BLOOD_CC" blood test procheiro -k gallery --show-output
+    count=0
+    for png in "$GALLERY_OUT"/*.png; do
+        [ -e "$png" ] || continue
+        count=$((count + 1))
+    done
+    [ "$count" -eq 16 ] || { echo "gallery produced $count PNGs, expected 16" >&2; exit 1; }
     ls -1 "$GALLERY_OUT"/*.png | sort
     exit 0
 fi
-if [ "$VERIFY" = 1 ]; then
+if [ "$CHECK" = 1 ] || [ "$VERIFY" = 1 ]; then
     echo "== health: procheiro workspace=$WS blood_src=$BLOOD_SRC"
     BLOOD_CC="$BLOOD_CC" blood check procheiro
     BLOOD_CC="$BLOOD_CC" blood test procheiro
     BLOOD_CC="$BLOOD_CC" blood lint procheiro
+    if [ "$CHECK" = 1 ]; then
+        echo "procheiro checks ok"
+        exit 0
+    fi
 fi
 
 BLOOD_CC="$BLOOD_CC" blood build procheiro -o "$WORK/procheiro" || {
