@@ -1,6 +1,6 @@
 /// Picker initial window sizing: `PROCHEIRO_PICKER_SIZE=WxH` with the 720x480 seed,
-/// falling back to the seed on invalid input and clamping the default to the active
-/// output frame minus 32 pt when display metrics exist.
+/// falling back to the seed on invalid input and clamping only the missing-env default
+/// to the active output frame minus 32 pt when display metrics exist.
 namespace procheiro
 
 @derive(Copy, Eq, Show)
@@ -10,7 +10,7 @@ pub struct PickerSize {
 }
 
 pub fn PickerSize.seed() -> PickerSize {
-    PickerSize { width: 720u32, height: 480u32 }
+    PickerSize { width: WINDOW_WIDTH.to_u32(), height: WINDOW_HEIGHT.to_u32() }
 }
 
 priv fn size_component(raw: str, start: u64, end: u64) -> Option<u32> {
@@ -68,12 +68,11 @@ pub fn default_picker_size(frame: Option<ui.Size>) -> PickerSize {
 }
 
 /// Resolves the initial picker size from an optional environment value and output frame size.
+/// A present but invalid value falls back to the exact seed; only a missing value uses the
+/// frame-clamped default.
 pub fn resolve_picker_size(raw: Option<str>, frame: Option<ui.Size>) -> PickerSize {
     match raw {
-        .Some(value) => match parse_picker_size(value) {
-            .Some(size) => size,
-            .None => default_picker_size(frame),
-        },
+        .Some(value) => parse_picker_size(value) ?? PickerSize.seed(),
         .None => default_picker_size(frame),
     }
 }

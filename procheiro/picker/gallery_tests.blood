@@ -145,10 +145,11 @@ priv fn gallery_capture(
 
 priv fn gallery_shot(
     mut sh: ui.Window,
-    s: PickerState,
+    mut s: PickerState,
     out_dir: str,
     name: str,
 ) needs { ui.WindowHost, std.r#test.Asserts, std.sys.Stdio } {
+    let _ = refresh_picker_metrics(sh, mut s)
     let sc = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     sc.prefer(.Instant)
     let kind = sc.step_host_with(s, mut sh, draw_picker)
@@ -182,11 +183,12 @@ test "gallery: renders picker states headlessly to PNGs" {
             std.r#test.fail_msg("gallery: pixel target ${size.w}x${size.h} expected 720x480")
         }
 
-        gallery_shot(mut sh, PickerState.new(Palette.fallback()), out_dir, "01-empty")
+        let empty = PickerState.new(Palette.fallback())
+        gallery_shot(mut sh, mut empty, out_dir, "01-empty")
 
         let populated = gallery_state(gallery_entries())
         gallery_text_preview(mut populated, "git status --short\n M procheiro/picker/run.blood\n?? scratch.txt")
-        gallery_shot(mut sh, populated, out_dir, "02-populated-text-preview")
+        gallery_shot(mut sh, mut populated, out_dir, "02-populated-text-preview")
 
         let git_entries: Vec<procheiro_core.Entry> = Vec.with_capacity(2u64)
         git_entries.push(gallery_entry(1u64, .Text, "text/plain;charset=utf-8", "git status --short", false, .Some("foot")))
@@ -194,10 +196,12 @@ test "gallery: renders picker states headlessly to PNGs" {
         let queried = gallery_state(git_entries)
         queried.query = "git"
         queried.query_edits = 3u64
-        gallery_shot(mut sh, queried, out_dir, "03-query-typed")
+        gallery_shot(mut sh, mut queried, out_dir, "03-query-typed")
 
-        gallery_shot(mut sh, gallery_filtered_state(.Pinned), out_dir, "04-filter-pinned")
-        gallery_shot(mut sh, gallery_filtered_state(.Image), out_dir, "05-filter-images")
+        let pinned = gallery_filtered_state(.Pinned)
+        gallery_shot(mut sh, mut pinned, out_dir, "04-filter-pinned")
+        let images = gallery_filtered_state(.Image)
+        gallery_shot(mut sh, mut images, out_dir, "05-filter-images")
 
         let regex = PickerState.new(Palette.fallback())
         regex.search_mode = .Regex
@@ -205,32 +209,32 @@ test "gallery: renders picker states headlessly to PNGs" {
         let regex_results = procheiro_core.SearchResults { entries: Vec.new<procheiro_core.Entry>(), regex_error: .Some("unclosed character class") }
         regex.apply_search(move regex_results, .First)
         regex.pending_search = .None
-        gallery_shot(mut sh, regex, out_dir, "06-regex-error")
+        gallery_shot(mut sh, mut regex, out_dir, "06-regex-error")
 
         let failed = gallery_state(gallery_entries())
         let _ = failed.mark_preview_fetching()
         failed.preview_request_failed("Preview unavailable")
-        gallery_shot(mut sh, failed, out_dir, "07-preview-failed")
+        gallery_shot(mut sh, mut failed, out_dir, "07-preview-failed")
 
         let hidden = gallery_state(gallery_entries())
         hidden.preview_visibility = .Hidden
-        gallery_shot(mut sh, hidden, out_dir, "08-preview-hidden")
+        gallery_shot(mut sh, mut hidden, out_dir, "08-preview-hidden")
 
         let missing = PickerState.new(Palette.fallback())
         missing.daemon = .Unavailable { message: "Daemon connection lost" }
-        gallery_shot(mut sh, missing, out_dir, "09-daemon-unavailable")
+        gallery_shot(mut sh, mut missing, out_dir, "09-daemon-unavailable")
 
         let image_loading = gallery_state(gallery_image_entries())
-        gallery_shot(mut sh, image_loading, out_dir, "10-image-loading")
+        gallery_shot(mut sh, mut image_loading, out_dir, "10-image-loading")
 
         let image_decoding = gallery_state(gallery_image_entries())
         gallery_image_preview(mut image_decoding, true)
         let _ = image_decoding.mark_decode_started(1u64)
-        gallery_shot(mut sh, image_decoding, out_dir, "11-image-decoding")
+        gallery_shot(mut sh, mut image_decoding, out_dir, "11-image-decoding")
 
         let image_failed = gallery_state(gallery_image_entries())
         gallery_image_preview(mut image_failed, false)
-        gallery_shot(mut sh, image_failed, out_dir, "12-image-failed")
+        gallery_shot(mut sh, mut image_failed, out_dir, "12-image-failed")
 
         let image_pixels = gallery_image_pixels()
         let image_id = sh.upload_image(image_pixels.view_of(), 160u64, 100u64)
@@ -241,18 +245,18 @@ test "gallery: renders picker states headlessly to PNGs" {
         gallery_image_preview(mut image_ready, true)
         let _ = image_ready.mark_decode_started(1u64)
         image_ready.complete_image_upload(image_id, 160.0, 100.0)
-        gallery_shot(mut sh, image_ready, out_dir, "13-image-preview")
+        gallery_shot(mut sh, mut image_ready, out_dir, "13-image-preview")
         sh.release_image(image_id)
 
         let long_list = gallery_state(gallery_long_entries())
-        gallery_shot(mut sh, long_list, out_dir, "14-long-list")
+        gallery_shot(mut sh, mut long_list, out_dir, "14-long-list")
 
         let light = gallery_state_with(Palette.fallback_for(.Light), gallery_entries())
         gallery_text_preview(mut light, "git status --short\nlight palette preview")
-        gallery_shot(mut sh, light, out_dir, "15-light-theme")
+        gallery_shot(mut sh, mut light, out_dir, "15-light-theme")
 
         let copied = gallery_state(gallery_entries())
         copied.status = .Some("Copied")
-        gallery_shot(mut sh, copied, out_dir, "16-status-copied")
+        gallery_shot(mut sh, mut copied, out_dir, "16-status-copied")
     }
 }

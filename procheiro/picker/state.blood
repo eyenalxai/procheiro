@@ -3,8 +3,6 @@
 /// the shared client transport.
 namespace procheiro
 
-pub const WINDOW_WIDTH: f32 = 720.0
-pub const WINDOW_HEIGHT: f32 = 480.0
 priv const PREVIEW_IMAGE_WIDTH: u32 = 340u32
 priv const PREVIEW_IMAGE_HEIGHT: u32 = 200u32
 priv const SEARCH_LIMIT: u64 = 50u64
@@ -24,6 +22,8 @@ pub enum FilterKind {
     Image,
     File,
 }
+
+pub const FILTER_KINDS: [FilterKind; 6] = [.All, .Pinned, .Text, .Url, .Image, .File]
 
 priv struct FilterSpec {
     label: str
@@ -214,9 +214,11 @@ pub struct PickerState {
     pub case_mode: procheiro_core.SearchCaseMode
     pub preview_visibility: PreviewVisibility
     pub layout: PickerLayout
+    pub filter_metrics: FilterMetrics
     pub list_height: f32
     pub preview_sheet_open: bool
     pub filter_sheet_open: bool
+    /// Monotonic count of virtual-list rebuilds, used to verify height-only rebuilds.
     pub list_rebuilds: u64
     pub entries: Vec<procheiro_core.Entry>
     pub regex_error: Option<str>
@@ -240,11 +242,13 @@ priv fn empty_list(view_height: f32) -> ui.VList {
 }
 
 priv fn list_height_for(layout: PickerLayout, visibility: PreviewVisibility) -> f32 {
-    if layout.preview_mode is .Stacked && visibility is .Shown { layout.list_h } else { layout.body_h }
+    if layout.preview_mode is .Stacked && visibility is .Shown { layout.list_height } else { layout.body_height }
 }
 
 pub fn PickerState.new(pal: Palette) -> PickerState {
-    let layout = layout_picker(WINDOW_WIDTH, WINDOW_HEIGHT)
+    let seed = PickerSize.seed()
+    let filter_metrics = fallback_filter_metrics()
+    let layout = layout_picker(seed.width.to_f32(), seed.height.to_f32(), filter_metrics)
     let list_height = list_height_for(layout, .Shown)
     PickerState {
         palette: pal.clone()
@@ -254,6 +258,7 @@ pub fn PickerState.new(pal: Palette) -> PickerState {
         case_mode: .Smart
         preview_visibility: .Shown
         layout
+        filter_metrics
         list_height
         preview_sheet_open: false
         filter_sheet_open: false
@@ -382,11 +387,7 @@ pub fn PickerState.page_rows(s: PickerState) -> u64 {
     if rows < 1u64 { 1u64 } else { rows }
 }
 
-/// Applies a new viewport size, preserving query, selection, focus, scroll anchor, and
-/// preview intent. The virtual list is rebuilt only when the visible list height changes.
-pub fn PickerState.resize(mut s: PickerState, width: f32, height: f32) -> bool {
-    let next = layout_picker(width, height)
-    if next.width == s.layout.width && next.height == s.layout.height { return false }
+priv fn PickerState.apply_layout(mut s: PickerState, next: PickerLayout) {
     let old_preview = s.layout.preview_mode
     let old_filter = s.layout.filter_layout
     s.layout = next
@@ -397,6 +398,24 @@ pub fn PickerState.resize(mut s: PickerState, width: f32, height: f32) -> bool {
         s.filter_sheet_open = false
     }
     s.sync_list_height()
+}
+
+/// Applies a new viewport size, preserving query, selection, focus, scroll anchor, and
+/// preview intent. The virtual list is rebuilt only when the visible list height changes.
+pub fn PickerState.resize(mut s: PickerState, width: f32, height: f32) -> bool {
+    let next = layout_picker(width, height, s.filter_metrics)
+    if next.width == s.layout.width && next.height == s.layout.height { return false }
+    s.apply_layout(next)
+    true
+}
+
+/// Replaces runtime-measured filter label metrics and recomputes layout geometry.
+/// Returns true when the metrics changed (draw should refresh chip widths).
+pub fn PickerState.set_filter_metrics(mut s: PickerState, metrics: FilterMetrics) -> bool {
+    if FilterMetrics.same(s.filter_metrics, metrics) { return false }
+    s.filter_metrics = metrics
+    let next = layout_picker(s.layout.width, s.layout.height, metrics)
+    s.apply_layout(next)
     true
 }
 
@@ -477,11 +496,12 @@ pub fn PickerState.apply_search(mut s: PickerState, move results: procheiro_core
     s.refresh_after_update(prev_id, policy)
 }
 
-/// Whether preview content is currently active for fetch/decode work: the user's
-/// preview intent is on and either a Side/Stacked pane or the Collapsed sheet is visible.
+/// Whether preview content is currently active for fetch/decode work: an explicit Collapsed
+/// sheet is open, or the user's preview intent is on in a Side/Stacked pane.
 pub fn PickerState.preview_active(s: PickerState) -> bool {
+    if s.preview_sheet_open && s.layout.preview_mode is .Collapsed { return true }
     if s.preview_visibility is .Hidden { return false }
-    if s.layout.preview_mode is .Collapsed { s.preview_sheet_open } else { true }
+    !(s.layout.preview_mode is .Collapsed)
 }
 
 priv fn PickerState.preview_should_fetch(s: PickerState) -> bool {
@@ -724,12 +744,13 @@ priv fn on_cycle_case(mut s: PickerState) {
 
 priv fn on_toggle_preview(mut s: PickerState) {
     if s.layout.preview_mode is .Collapsed {
+        // Opening or closing the transient sheet leaves preview_visibility (the pane intent)
+        // untouched so resizing back to Side/Stacked restores the previous intent.
         if s.preview_sheet_open {
             s.preview_sheet_open = false
         } else {
             s.preview_sheet_open = true
             s.filter_sheet_open = false
-            if s.preview_visibility is .Hidden { set_preview_shown(mut s, true) }
         }
     } else {
         set_preview_shown(mut s, s.preview_visibility is .Hidden)
