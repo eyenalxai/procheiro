@@ -587,7 +587,7 @@ Temporary work directories are removed on exit.
 blood --version
 clang --version
 test -x "$BLOOD_CC" && echo "BLOOD_CC ok"
-test -d "$BLOOD_SRC/pkg/ui" && test -d "$BLOOD_SRC/pkg/toml" && echo "BLOOD_SRC ok"
+test -d "$BLOOD_SRC/pkg/ui" && test -d "$BLOOD_SRC/pkg/abi" && test -d "$BLOOD_SRC/pkg/color" && test -d "$BLOOD_SRC/pkg/gpu" && test -d "$BLOOD_SRC/pkg/motion" && test -d "$BLOOD_SRC/pkg/toml" && echo "BLOOD_SRC ok"
 
 # Blood checks for the root workspace (core)
 blood check && blood test && blood lint

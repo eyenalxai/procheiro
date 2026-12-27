@@ -23,7 +23,7 @@ command -v python3 >/dev/null 2>&1 || { echo "skip: python3 unavailable" >&2; ex
 
 WORK_BASE="${PROCHEIRO_LIVE_TMP:-/tmp/opencode}"
 mkdir -p "$WORK_BASE"
-WORK=$(mktemp -d "$WORK_BASE/proch19-live.XXXXXX")
+WORK=$(mktemp -d "$WORK_BASE/proch-live.XXXXXX")
 RUN="$WORK/run"
 PICKER_PID=0
 FAKE_PID=0
