@@ -522,16 +522,20 @@ priv fn picker_listpane_id() -> ui.Id {
     ui.key("root").child("body").child("listpane")
 }
 
-priv fn picker_row_id(ix: u64) -> ui.Id {
-    ui.Id.index(ui.key("root").child("body").child("listpane").child("rows"), ix)
+priv fn picker_row_slot_id(entry_id: u64) -> ui.Id {
+    ui.Id.index(ui.key("root").child("body").child("listpane").child("rows"), entry_id)
 }
 
-priv fn picker_row_title_id(ix: u64) -> ui.Id {
-    picker_row_id(ix).child("title")
+priv fn picker_row_id(entry_id: u64) -> ui.Id {
+    picker_row_slot_id(entry_id).child("surface")
 }
 
-priv fn picker_row_pin_id(ix: u64) -> ui.Id {
-    picker_row_id(ix).child("pin")
+priv fn picker_row_title_id(entry_id: u64) -> ui.Id {
+    picker_row_id(entry_id).child("title")
+}
+
+priv fn picker_row_pin_id(entry_id: u64) -> ui.Id {
+    picker_row_id(entry_id).child("pin")
 }
 
 
@@ -560,13 +564,8 @@ priv fn picker_count_id() -> ui.Id {
 }
 
 
-priv fn picker_preview_text_id_for(entry_id: u64) -> ui.Id {
-    let _ = entry_id
-    ui.key("root").child("body").child("preview").child("preview_stage").child("preview_scroll").child("preview_text")
-}
-
 priv fn picker_preview_text_id() -> ui.Id {
-    picker_preview_text_id_for(1u64)
+    ui.key("root").child("body").child("preview").child("preview_stage").child("preview_scroll").child("preview_text")
 }
 
 
@@ -718,8 +717,8 @@ test "selection uses reserved accent bar and neutral non-changing text" {
     let pal = Palette.fallback()
     assert state.selected == 0u64
 
-    let selected_row = picker_row_id(0u64)
-    let unselected_row = picker_row_id(1u64)
+    let selected_row = picker_row_id(1u64)
+    let unselected_row = picker_row_id(2u64)
     let selected_style = picker_style_of(w, selected_row)
     let unselected_style = picker_style_of(w, unselected_row)
     assert selected_style.bg == .Some(pal.selected.ui())
@@ -735,12 +734,12 @@ test "selection uses reserved accent bar and neutral non-changing text" {
     assert selected_style.pressed_bg == .Some(pal.selected.ui())
     assert unselected_style.pressed_bg == .Some(pal.pressed.ui())
 
-    let selected_title = picker_style_of(w, picker_row_title_id(0u64))
-    let unselected_title = picker_style_of(w, picker_row_title_id(1u64))
+    let selected_title = picker_style_of(w, picker_row_title_id(1u64))
+    let unselected_title = picker_style_of(w, picker_row_title_id(2u64))
     assert selected_title.color == .Some(pal.text.ui())
     assert unselected_title.color == .Some(pal.text.ui())
     assert selected_title.font == unselected_title.font
-    let pin_style = picker_style_of(w, picker_row_pin_id(2u64))
+    let pin_style = picker_style_of(w, picker_row_pin_id(3u64))
     assert color_is(pin_style.color, pal.muted.ui())
     assert pin_style.font == meta_font(state.fonts)
 
@@ -852,10 +851,10 @@ test "keyboard focus shows a non-color focus marker on every interactive control
         let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     }
     assert state.focus_target == FocusTarget.Row(0u64)
-    assert w.focused() == picker_row_id(0u64)
-    let selected_focus_style = picker_style_of(w, picker_row_id(0u64))
+    assert w.focused() == picker_row_id(1u64)
+    let selected_focus_style = picker_style_of(w, picker_row_id(1u64))
     assert selected_focus_style.bg == .Some(pal.selected.ui())
-    assert picker_style_of(w, picker_row_title_id(0u64)).color == .Some(pal.text.ui())
+    assert picker_style_of(w, picker_row_title_id(1u64)).color == .Some(pal.text.ui())
     let listpane_node = w.slab.v.decl.find(picker_listpane_id()) ?? ui.NO_NODE
     let row_focus_marks = 0u64
     let row_selection_marks = 0u64
@@ -880,10 +879,10 @@ test "keyboard focus shows a non-color focus marker on every interactive control
     w.input_with(mut state, plain(.Tab), draw_picker, on_picker)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     assert state.focus_target == FocusTarget.Row(1u64)
-    assert w.focused() == picker_row_id(1u64)
-    assert picker_style_of(w, picker_row_id(1u64)).bg == .Some(pal.raised.ui())
-    assert picker_style_of(w, picker_row_title_id(1u64)).color == .Some(pal.focus.ui())
-    assert picker_style_of(w, picker_row_title_id(0u64)).color == .Some(pal.text.ui())
+    assert w.focused() == picker_row_id(2u64)
+    assert picker_style_of(w, picker_row_id(2u64)).bg == .Some(pal.raised.ui())
+    assert picker_style_of(w, picker_row_title_id(2u64)).color == .Some(pal.focus.ui())
+    assert picker_style_of(w, picker_row_title_id(1u64)).color == .Some(pal.text.ui())
     let row1_focus_marks = 0u64
     for paint in w.slab.v.decl.paints {
         if paint.node == listpane_node && paint.mark.fill == pal.focus.ui() {
@@ -930,7 +929,7 @@ test "hover and pressed states add reserved non-color shape cues without geometr
 
     // Selected row: moving over and pressing keeps the selected fill and geometry, and
     // paints the reserved neutral hover/pressed cue capsule in the trailing slot.
-    let row0 = picker_row_id(0u64)
+    let row0 = picker_row_id(1u64)
     let row0_node = w.slab.v.decl.find(row0) ?? ui.NO_NODE
     let row0_rect = picker_rect_of(w, row0)
     let before_bg = picker_style_of(w, row0).bg
@@ -995,7 +994,7 @@ test "hover and pressed states add reserved non-color shape cues without geometr
         }
     }
     assert pressed_chip_cues == 1u64
-    assert picker_style_of(w, chip).scale == 0.97
+    assert picker_style_of(w, chip).scale == PRESS_SCALE
     let pressed_rect = picker_rect_of(w, chip)
     assert pressed_rect.w <= chip_rect.w
     assert pressed_rect.h <= chip_rect.h
@@ -1005,7 +1004,7 @@ test "hover and pressed states add reserved non-color shape cues without geometr
     assert picker_rect_of(w, chip) == chip_rect
 
     // Hovering an unselected row uses the solid hover step and never takes selection.
-    let row1 = picker_row_id(1u64)
+    let row1 = picker_row_id(2u64)
     let row1_node = w.slab.v.decl.find(row1) ?? ui.NO_NODE
     let row1_rect = picker_rect_of(w, row1)
     w.input_with(mut state, ui.Input.Move { x: row1_rect.x + row1_rect.w * 0.5, y: row1_rect.y + row1_rect.h * 0.5 }, draw_picker, on_picker)
@@ -1150,7 +1149,7 @@ test "footer status keeps neutral muted styling and full copy" {
     assert w.slab.v.decl.find(picker_footer_hints_id()) is .None
 }
 
-test "picker styles stay on palette types radii and zero-motion tokens for both font sets and themes" {
+test "picker styles stay on palette types radii and motion tokens for both font sets and themes" {
     let geist = PickerFonts.geist()
     let pal = Palette.fallback()
     let state = boot(sample_entries())
@@ -1207,13 +1206,13 @@ test "picker styles stay on palette types radii and zero-motion tokens for both 
     assert picker_style_of(w, search_id()).radius == RADIUS_PLATE
     assert picker_style_of(w, ui.key("root").child("body").child("preview")).radius == RADIUS_PLATE
     assert picker_style_of(w, ui.key("root").child("body").child("preview")).pad.left == PREVIEW_PADDING
-    assert picker_style_of(w, picker_row_id(0u64)).radius == RADIUS_CONTROL
+    assert picker_style_of(w, picker_row_id(1u64)).radius == RADIUS_CONTROL
     assert picker_style_of(w, picker_chip_id(.All)).radius == RADIUS_CONTROL
     assert picker_style_of(w, picker_chip_id(.Pinned)).radius == RADIUS_CONTROL
 
     let search_font_of = picker_style_of(w, search_id()).font
     assert search_font_of == search_font(geist)
-    assert picker_style_of(w, picker_row_title_id(0u64)).font == ui_medium_font(geist)
+    assert picker_style_of(w, picker_row_title_id(1u64)).font == ui_medium_font(geist)
     assert picker_style_of(w, ui.key("root").child("body").child("preview").child("pmeta")).font == meta_font(geist)
     let preview_style = picker_style_of(w, picker_preview_text_id())
     assert preview_style.font == preview_font(geist)
@@ -1228,7 +1227,7 @@ test "picker styles stay on palette types radii and zero-motion tokens for both 
     let _ = w_builtin.step_with(state_builtin, mut sh_builtin, ui.OutlineText {}, draw_picker)
     let builtin = PickerFonts.builtin()
     assert picker_style_of(w_builtin, search_id()).font == search_font(builtin)
-    assert picker_style_of(w_builtin, picker_row_title_id(0u64)).font == ui_medium_font(builtin)
+    assert picker_style_of(w_builtin, picker_row_title_id(1u64)).font == ui_medium_font(builtin)
     assert picker_style_of(w_builtin, ui.key("root").child("body").child("preview").child("pmeta")).font == meta_font(builtin)
     assert picker_style_of(w_builtin, picker_preview_text_id()).font == preview_font(builtin)
     assert picker_style_of(w_builtin, picker_count_id()).font == count_font(builtin)
@@ -1257,8 +1256,8 @@ test "picker styles stay on palette types radii and zero-motion tokens for both 
     assert picker_style_of(w_light, ui.key("root")).bg == .Some(light_pal.base.ui())
     assert picker_style_of(w_light, search_id()).bg == .Some(light_pal.raised.ui())
     assert picker_style_of(w_light, search_id()).color == .Some(light_pal.focus.ui())
-    assert picker_style_of(w_light, picker_row_id(0u64)).bg == .Some(light_pal.selected.ui())
-    assert picker_style_of(w_light, picker_row_title_id(0u64)).color == .Some(light_pal.text.ui())
+    assert picker_style_of(w_light, picker_row_id(1u64)).bg == .Some(light_pal.selected.ui())
+    assert picker_style_of(w_light, picker_row_title_id(1u64)).color == .Some(light_pal.text.ui())
 }
 
 test "filter sheet chips use the nested radius rule" {
@@ -1330,23 +1329,24 @@ test "rows are single-line measured targets with middle truncation and one label
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     let list_width = 300.0
     for row in 0..5u64 {
-        let row_id = picker_row_id(row)
+        let entry_id = row + 1u64
+        let row_id = picker_row_id(entry_id)
         let row_rect = picker_rect_of(w, row_id)
         assert row_rect.h == PICKER_ROW_HEIGHT
-        let title = picker_text_of(w, picker_row_title_id(row)) ?? ""
+        let title = picker_text_of(w, picker_row_title_id(entry_id)) ?? ""
         assert !title.contains("...")
         let pinned = row == 4u64
         let reserved = ROW_PADDING_LEFT + ROW_PADDING_RIGHT + (if pinned { PIN_SLOT_WIDTH + ROW_CONTENT_GAP } else { 0.0 })
         let max_width = list_width - reserved
         assert picker_text_width(title, TYPE_UI_SIZE, ui.FACE_MEDIUM) <= max_width + 0.01
-        assert w.slab.v.decl.find(id_row_kind(row)) is .None
-        assert w.slab.v.decl.find(id_row_detail(row)) is .None
-        let pin_id = picker_row_pin_id(row)
+        assert w.slab.v.decl.find(id_row_kind(entry_id)) is .None
+        assert w.slab.v.decl.find(id_row_detail(entry_id)) is .None
+        let pin_id = picker_row_pin_id(entry_id)
         if pinned {
             assert picker_text_of(w, pin_id) is .Some("★")
             assert !title.contains("★")
             let pin_rect = picker_rect_of(w, pin_id)
-            let title_rect = picker_rect_of(w, picker_row_title_id(row))
+            let title_rect = picker_rect_of(w, picker_row_title_id(entry_id))
             assert pin_rect.x >= title_rect.x + title_rect.w - 0.01
             assert pin_rect.w == PIN_SLOT_WIDTH
             let spoken = w.a11y.speak(pin_id)
@@ -1374,17 +1374,17 @@ test "rows are single-line measured targets with middle truncation and one label
             assert title.ends_with("…")
         }
     }
-    let selected_title = picker_style_of(w, picker_row_title_id(0u64)).font
-    let unselected_title = picker_style_of(w, picker_row_title_id(1u64)).font
+    let selected_title = picker_style_of(w, picker_row_title_id(1u64)).font
+    let unselected_title = picker_style_of(w, picker_row_title_id(2u64)).font
     assert selected_title == unselected_title
 }
 
-priv fn id_row_kind(row: u64) -> ui.Id {
-    picker_row_id(row).child("kind")
+priv fn id_row_kind(entry_id: u64) -> ui.Id {
+    picker_row_id(entry_id).child("kind")
 }
 
-priv fn id_row_detail(row: u64) -> ui.Id {
-    picker_row_id(row).child("detail")
+priv fn id_row_detail(entry_id: u64) -> ui.Id {
+    picker_row_id(entry_id).child("detail")
 }
 
 test "preview has no header, keeps one reserved metadata line, and shows URLs once" {
@@ -1421,7 +1421,7 @@ test "preview has no header, keeps one reserved metadata line, and shows URLs on
     let w2 = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w2.prefer(.Instant)
     let _ = w2.step_with(url_state, mut sh2, ui.OutlineText {}, draw_picker)
-    assert picker_text_of(w2, picker_preview_text_id_for(2u64)) is .Some("https://example.com/docs/picker")
+    assert picker_text_of(w2, picker_preview_text_id()) is .Some("https://example.com/docs/picker")
     let preview_node = ui.key("root").child("body").child("preview")
     assert w2.slab.v.decl.find(preview_node.child("url_title")) is .None
     assert w2.slab.v.decl.find(preview_node.child("url_note")) is .None
@@ -1440,7 +1440,7 @@ test "preview has no header, keeps one reserved metadata line, and shows URLs on
     let w3 = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w3.prefer(.Instant)
     let _ = w3.step_with(long_state, mut sh3, ui.OutlineText {}, draw_picker)
-    let clipped = picker_text_of(w3, picker_preview_text_id_for(3u64)) ?? ""
+    let clipped = picker_text_of(w3, picker_preview_text_id()) ?? ""
     assert clipped.contains("\n")
     let compact_url = clipped.replace("\n", "")
     assert compact_url.ends_with("…")
@@ -1465,7 +1465,7 @@ test "preview has no header, keeps one reserved metadata line, and shows URLs on
     let w4 = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w4.prefer(.Instant)
     let _ = w4.step_with(text_state, mut sh4, ui.OutlineText {}, draw_picker)
-    let clipped_text = picker_text_of(w4, picker_preview_text_id_for(4u64)) ?? ""
+    let clipped_text = picker_text_of(w4, picker_preview_text_id()) ?? ""
     assert clipped_text.contains("\n")
     let compact_text = clipped_text.replace("\n", "")
     assert compact_text.ends_with("…")

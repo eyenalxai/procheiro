@@ -279,6 +279,15 @@ priv fn render_frame(mut sh: ui.Window, mut w: ui.Scene<Msg>, s: PickerState) ne
     }
 }
 
+priv fn advance_motion_frame(mut w: ui.Scene<Msg>, s: PickerState, motion_now: u64) -> u64 {
+    if s.motion.needs_frame() && w.now_ns != motion_now {
+        w.invalidate()
+        w.now_ns
+    } else {
+        motion_now
+    }
+}
+
 /// Updates picker state after any host or programmatic scene viewport change.
 pub fn sync_picker_viewport(mut s: PickerState, w: ui.Scene<Msg>) -> bool {
     let vp = ui.Scene.vp(w)
@@ -391,22 +400,14 @@ priv fn run_live(
             decode_seq = next_decode_seq
             release_stale_images(mut sh, mut s)
             if changed || decoded_changed { w.invalidate() }
-            if s.motion.needs_frame() && w.now_ns != motion_now {
-                motion_now = w.now_ns
-                w.invalidate()
-            }
+            motion_now = advance_motion_frame(mut w, s, motion_now)
             if s.run_state is .Closing { break }
             render_frame(mut sh, mut w, s)
-            if s.motion.needs_frame() && w.now_ns != motion_now {
-                motion_now = w.now_ns
-                w.invalidate()
-            }
+            release_stale_images(mut sh, mut s)
+            motion_now = advance_motion_frame(mut w, s, motion_now)
             if s.run_state is .Closing { break }
             if !poll_inputs(mut sh, mut w, mut s, mut ev_storage) { break }
-            if s.motion.needs_frame() && w.now_ns != motion_now {
-                motion_now = w.now_ns
-                w.invalidate()
-            }
+            motion_now = advance_motion_frame(mut w, s, motion_now)
             if sync_picker_viewport(mut s, w) { w.invalidate() }
             if s.run_state is .Closing { break }
         }

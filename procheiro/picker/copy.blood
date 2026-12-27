@@ -168,7 +168,7 @@ priv fn record_filter_chips(mut rows: Vec<CopyInventoryRow>, state: str) {
 }
 
 priv fn record_pin(mut rows: Vec<CopyInventoryRow>, state: str, row: str) {
-    record_inventory_row(mut rows, state, "root/body/listpane/rows/${row}/pin", ROW_PIN, inventory_note("Marks a pinned entry at the row's trailing edge.", "Pinned state needs one compact per-row cue with accessible label Pinned; a colored dot would be ambiguous."))
+    record_inventory_row(mut rows, state, "root/body/listpane/rows/${row}/surface/pin", ROW_PIN, inventory_note("Marks a pinned entry at the row's trailing edge.", "Pinned state needs one compact per-row cue with accessible label Pinned; a colored dot would be ambiguous."))
 }
 
 priv fn record_pins(mut rows: Vec<CopyInventoryRow>, state: str, indices: [u64]) {
@@ -226,7 +226,7 @@ priv fn inventory_rows() -> Vec<CopyInventoryRow> {
     // 02-populated-text-preview
     record_search_placeholder(mut rows, "02-populated-text-preview")
     record_filter_chips(mut rows, "02-populated-text-preview")
-    record_pins(mut rows, "02-populated-text-preview", [2u64, 4u64])
+    record_pins(mut rows, "02-populated-text-preview", [3u64, 5u64])
     record_preview_meta(mut rows, "02-populated-text-preview", "foot · 18 B")
 
     // 03-query-typed: query "git" is user content; count slot shows the visible number.
@@ -238,7 +238,7 @@ priv fn inventory_rows() -> Vec<CopyInventoryRow> {
     record_search_placeholder(mut rows, "04-filter-pinned")
     record_filter_chips(mut rows, "04-filter-pinned")
     record_inventory_row(mut rows, "04-filter-pinned", "root/searchbar/count", "2", inventory_note("Shows how many entries match the active filter.", "An exact changing count needs fixed-width numerals; shape or color can only signal presence."))
-    record_pins(mut rows, "04-filter-pinned", [0u64, 1u64])
+    record_pins(mut rows, "04-filter-pinned", [3u64, 5u64])
     record_preview_message(mut rows, "04-filter-pinned", "thumb_loading", .ImageLoading, loading_note)
     record_preview_meta(mut rows, "04-filter-pinned", "grim · 160×100 · 25 B")
 
@@ -246,7 +246,7 @@ priv fn inventory_rows() -> Vec<CopyInventoryRow> {
     record_search_placeholder(mut rows, "05-filter-images")
     record_filter_chips(mut rows, "05-filter-images")
     record_inventory_row(mut rows, "05-filter-images", "root/searchbar/count", "1", inventory_note("Shows how many entries match the active filter.", "An exact changing count needs fixed-width numerals; shape or color can only signal presence."))
-    record_pin(mut rows, "05-filter-images", "0")
+    record_pin(mut rows, "05-filter-images", "3")
     record_preview_message(mut rows, "05-filter-images", "thumb_loading", .ImageLoading, loading_note)
     record_preview_meta(mut rows, "05-filter-images", "grim · 160×100 · 25 B")
 
@@ -258,14 +258,14 @@ priv fn inventory_rows() -> Vec<CopyInventoryRow> {
     // 07-preview-failed
     record_search_placeholder(mut rows, "07-preview-failed")
     record_filter_chips(mut rows, "07-preview-failed")
-    record_pins(mut rows, "07-preview-failed", [2u64, 4u64])
+    record_pins(mut rows, "07-preview-failed", [3u64, 5u64])
     record_preview_message(mut rows, "07-preview-failed", "preview_error", .PreviewUnavailable, preview_failed_note)
     record_preview_meta(mut rows, "07-preview-failed", "foot · 18 B")
 
     // 08-preview-hidden
     record_search_placeholder(mut rows, "08-preview-hidden")
     record_filter_chips(mut rows, "08-preview-hidden")
-    record_pins(mut rows, "08-preview-hidden", [2u64, 4u64])
+    record_pins(mut rows, "08-preview-hidden", [3u64, 5u64])
 
     // 09-daemon-unavailable
     record_search_placeholder(mut rows, "09-daemon-unavailable")
@@ -275,28 +275,28 @@ priv fn inventory_rows() -> Vec<CopyInventoryRow> {
     // 10-image-loading
     record_search_placeholder(mut rows, "10-image-loading")
     record_filter_chips(mut rows, "10-image-loading")
-    record_pin(mut rows, "10-image-loading", "0")
+    record_pin(mut rows, "10-image-loading", "10")
     record_preview_message(mut rows, "10-image-loading", "thumb_loading", .ImageLoading, loading_note)
     record_preview_meta(mut rows, "10-image-loading", "grim · 160×100 · 25 B")
 
     // 11-image-decoding
     record_search_placeholder(mut rows, "11-image-decoding")
     record_filter_chips(mut rows, "11-image-decoding")
-    record_pin(mut rows, "11-image-decoding", "0")
+    record_pin(mut rows, "11-image-decoding", "10")
     record_preview_message(mut rows, "11-image-decoding", "thumb_loading", .ImageLoading, loading_note)
     record_preview_meta(mut rows, "11-image-decoding", "grim · 160×100 · 25 B")
 
     // 12-image-failed
     record_search_placeholder(mut rows, "12-image-failed")
     record_filter_chips(mut rows, "12-image-failed")
-    record_pin(mut rows, "12-image-failed", "0")
+    record_pin(mut rows, "12-image-failed", "10")
     record_preview_message(mut rows, "12-image-failed", "thumb_error", .ImageUnavailable, image_failed_note)
     record_preview_meta(mut rows, "12-image-failed", "grim · 160×100 · 25 B")
 
     // 13-image-preview: image node has no text; only facts line is interface copy.
     record_search_placeholder(mut rows, "13-image-preview")
     record_filter_chips(mut rows, "13-image-preview")
-    record_pin(mut rows, "13-image-preview", "0")
+    record_pin(mut rows, "13-image-preview", "10")
     record_preview_meta(mut rows, "13-image-preview", "grim · 160×100 · 25 B")
 
     // 14-long-list
@@ -307,13 +307,13 @@ priv fn inventory_rows() -> Vec<CopyInventoryRow> {
     // 15-light-theme
     record_search_placeholder(mut rows, "15-light-theme")
     record_filter_chips(mut rows, "15-light-theme")
-    record_pins(mut rows, "15-light-theme", [2u64, 4u64])
+    record_pins(mut rows, "15-light-theme", [3u64, 5u64])
     record_preview_meta(mut rows, "15-light-theme", "foot · 18 B")
 
     // 16-status-copied
     record_search_placeholder(mut rows, "16-status-copied")
     record_filter_chips(mut rows, "16-status-copied")
-    record_pins(mut rows, "16-status-copied", [2u64, 4u64])
+    record_pins(mut rows, "16-status-copied", [3u64, 5u64])
     record_preview_meta(mut rows, "16-status-copied", "foot · 18 B")
     record_inventory_row(mut rows, "16-status-copied", "root/footer/status", STATUS_COPIED, inventory_note("Confirms the copy action succeeded before the picker closes.", "Outcome must be named; a checkmark alone would not explain a close or a failure."))
 

@@ -499,27 +499,32 @@ pub fn PickerState.preview_blank(s: PickerState) -> bool {
     !(s.list_state() is .Content) || s.selected_slot() is .None
 }
 
-pub fn PickerState.preview_presentation(s: PickerState) -> PreviewPresentation {
-    if s.preview_blank() { return .Blank }
-    let .Some(ix) = s.selected_slot() else { return .Blank }
-    let kind = s.entries[ix].kind
+priv fn preview_presentation_for(
+    kind: procheiro_core.EntryKind,
+    stage: PreviewStage,
+    has_display: bool,
+) -> PreviewPresentation {
     match kind {
-        .Image => match s.preview.stage {
+        .Image => match stage {
             .Failed => .ImageUnavailable,
             .ImageReady { .. } => .ImageReady,
             .Idle | .NeedFetch | .Fetching | .TextReady | .ImageNeedDecode | .ImageDecoding { .. } => {
-                match s.preview.display_image() {
-                    .Some(_) => .ImageReady,
-                    .None => .ImageLoading,
-                }
+                if has_display { .ImageReady } else { .ImageLoading }
             },
         },
         .Url => .Url,
-        .Text | .File => match s.preview.stage {
+        .Text | .File => match stage {
             .Failed => .PreviewUnavailable,
             .Idle | .NeedFetch | .Fetching | .TextReady | .ImageNeedDecode | .ImageDecoding { .. } | .ImageReady { .. } => .Text,
         },
     }
+}
+
+pub fn PickerState.preview_presentation(s: PickerState) -> PreviewPresentation {
+    if s.preview_blank() { return .Blank }
+    let .Some(ix) = s.selected_slot() else { return .Blank }
+    let display = s.preview.display_image()
+    preview_presentation_for(s.entries[ix].kind, s.preview.stage, display is .Some(_))
 }
 
 /// Active preview plate size: Side/Stacked panes use their reserved pane geometry;
@@ -548,20 +553,44 @@ pub fn PickerState.status_text(s: PickerState) -> str {
 pub fn PickerState.take_stale_images(mut s: PickerState) -> Vec<ui.ImageId> {
     let out = move s.stale_images
     s.stale_images = Vec.new<ui.ImageId>()
+    match s.motion.take_expired_ghost_image() {
+        .Some(expired) => {
+            let seen = false
+            for existing in out { if existing == expired { seen = true } }
+            if !seen { out.push(expired) }
+        }
+        .None => (),
+    }
     out
 }
 
 priv fn note_stale_image(mut s: PickerState, image_id: ui.ImageId) {
-    if !image_id.is_none() { s.stale_images.push(image_id) }
+    if image_id.is_none() { return }
+    for existing in s.stale_images {
+        if existing == image_id { return }
+    }
+    s.stale_images.push(image_id)
 }
 
-priv fn reset_preview_for(mut s: PickerState, entry_id: Option<u64>) {
+/// Cancels any preview ghost and queues its owned upload for release.
+priv fn PickerState.clear_preview_ghost(mut s: PickerState) {
+    match s.motion.clear_preview_ghost() {
+        .Some(image_id) => note_stale_image(mut s, image_id),
+        .None => (),
+    }
+}
+
+priv fn reset_preview_for(mut s: PickerState, entry_id: Option<u64>, keep_image: Option<ui.ImageId>) {
     match s.preview.stage {
-        .ImageReady { image_id, .. } => note_stale_image(mut s, image_id),
+        .ImageReady { image_id, .. } => {
+            if keep_image != .Some(image_id) { note_stale_image(mut s, image_id) }
+        },
         .Idle | .NeedFetch | .Fetching | .TextReady | .ImageNeedDecode | .ImageDecoding { .. } | .Failed => (),
     }
     match s.preview.retained {
-        .Some(image) => note_stale_image(mut s, image.image_id),
+        .Some(image) => {
+            if keep_image != .Some(image.image_id) { note_stale_image(mut s, image.image_id) }
+        },
         .None => (),
     }
     s.preview = match entry_id {
@@ -586,7 +615,7 @@ priv fn PickerState.invalidate_preview_decode(mut s: PickerState) {
 
 /// Releases any uploaded image and returns image work to a fresh decode on next activation.
 priv fn PickerState.hide_preview_work(mut s: PickerState) {
-    s.motion.clear_preview_ghost()
+    s.clear_preview_ghost()
     match s.preview.stage {
         .ImageReady { image_id, .. } => {
             note_stale_image(mut s, image_id)
@@ -676,7 +705,7 @@ pub fn PickerState.resize(mut s: PickerState, width: f32, height: f32) -> bool {
     let next = layout_picker(width, height, s.filter_metrics)
     if next.width == s.layout.width && next.height == s.layout.height { return false }
     s.motion.cancel_row_motion()
-    s.motion.clear_preview_ghost()
+    s.clear_preview_ghost()
     s.apply_layout(next)
     s.invalidate_preview_decode()
     true
@@ -692,7 +721,7 @@ pub fn PickerState.set_filter_metrics(mut s: PickerState, metrics: FilterMetrics
     s.apply_layout(next)
     let new_box = s.preview_box()
     if old_box != new_box {
-        s.motion.clear_preview_ghost()
+        s.clear_preview_ghost()
         s.invalidate_preview_decode()
     }
     true
@@ -712,8 +741,8 @@ priv fn PickerState.ensure_selected_visible(mut s: PickerState) {
     }
 }
 
-priv fn PickerState.capture_preview_ghost_before_switch(mut s: PickerState) {
-    let .Some(old_id) = s.preview.entry_id else { return }
+priv fn PickerState.capture_preview_ghost_before_switch(mut s: PickerState) -> Option<ui.ImageId> {
+    let .Some(old_id) = s.preview.entry_id else { return .None }
     let old_idx = 0u64
     let found = for i in 0..s.entries.len() {
         if s.entries[i].id == old_id {
@@ -721,33 +750,21 @@ priv fn PickerState.capture_preview_ghost_before_switch(mut s: PickerState) {
             break true
         }
     } else { false }
-    if !found { return }
+    if !found { return .None }
     let old = s.entries[old_idx].clone()
-    let presentation: PreviewPresentation = if old.kind is .Image {
-        match s.preview.stage {
-            .Failed => .ImageUnavailable,
-            .ImageReady { .. } => .ImageReady,
-            .Idle | .NeedFetch | .Fetching | .TextReady | .ImageNeedDecode | .ImageDecoding { .. } => {
-                match s.preview.display_image() {
-                    .Some(_) => .ImageReady,
-                    .None => .ImageLoading,
-                }
-            },
-        }
-    } else if old.kind is .Url {
-        .Url
-    } else {
-        match s.preview.stage {
-            .Failed => .PreviewUnavailable,
-            .Idle | .NeedFetch | .Fetching | .TextReady | .ImageNeedDecode | .ImageDecoding { .. } | .ImageReady { .. } => .Text,
-        }
-    }
+    let display = s.preview.display_image()
+    let presentation = preview_presentation_for(old.kind, s.preview.stage, display is .Some(_))
     if presentation is .ImageReady {
-        match s.preview.display_image() {
+        match display {
             .Some(image) => {
-                s.motion.capture_preview_ghost(old, presentation, "", image.image_id, image.width, image.height)
+                match s.motion.capture_preview_ghost(old, presentation, "", image.image_id, image.width, image.height) {
+                    .Some(old_ghost) => note_stale_image(mut s, old_ghost),
+                    .None => (),
+                }
+                // The new ghost owns this upload until its SWIFT exit expires.
+                return .Some(image.image_id)
             },
-            .None => (),
+            .None => return .None,
         }
     } else if presentation is .Text || presentation is .Url {
         let body = match s.preview.stage {
@@ -757,19 +774,25 @@ priv fn PickerState.capture_preview_ghost_before_switch(mut s: PickerState) {
             },
             _ => old.preview.clone(),
         }
-        s.motion.capture_preview_ghost(old, presentation, body, ui.ImageId.none(), 0.0, 0.0)
+        match s.motion.capture_preview_ghost(old, presentation, body, ui.ImageId.none(), 0.0, 0.0) {
+            .Some(old_ghost) => note_stale_image(mut s, old_ghost),
+            .None => (),
+        }
     }
+    .None
 }
 
 pub fn PickerState.sync_preview_for_selection(mut s: PickerState) {
+    let suppress_ghost = s.motion.consume_ghost_suppression()
+    if suppress_ghost { s.clear_preview_ghost() }
     match s.selected_id() {
         .Some(id) => if s.preview.entry_id != .Some(id) {
-            s.capture_preview_ghost_before_switch()
-            reset_preview_for(mut s, .Some(id))
+            let keep: Option<ui.ImageId> = if suppress_ghost { Option<ui.ImageId>.None } else { s.capture_preview_ghost_before_switch() }
+            reset_preview_for(mut s, .Some(id), keep)
         },
         .None => if !(s.preview.stage is .Idle) {
-            s.motion.clear_preview_ghost()
-            reset_preview_for(mut s, .None)
+            if !suppress_ghost { s.clear_preview_ghost() }
+            reset_preview_for(mut s, .None, .None)
         },
     }
 }
@@ -1014,7 +1037,6 @@ pub fn PickerState.apply_delete_result(mut s: PickerState, id: u64, deleted: boo
             break true
         }
     } else { false }
-    let offset_pts = ui.engine.points(s.list.offset())
     let old_slot = 0u64
     let slot_found = for i in 0..s.visible.len() {
         if s.entries[s.visible[i]].id == id {
@@ -1022,18 +1044,21 @@ pub fn PickerState.apply_delete_result(mut s: PickerState, id: u64, deleted: boo
             break true
         }
     } else { false }
-    let row_y = old_slot.to_f32() * PICKER_ROW_HEIGHT - offset_pts
+    let offset_pts = ui.engine.points(s.list.offset())
     let removed: Option<procheiro_core.Entry> = .None
     if found {
-        s.motion.cancel_row_motion()
         let removed_entry: Option<procheiro_core.Entry> = try { .Some(s.entries.remove(idx)?) } catch { NotFound {} => .None }
         removed = move removed_entry
-        let _ = slot_found
     }
-    s.motion.cancel_row_motion()
+    if !found || !slot_found {
+        s.motion.cancel_row_motion()
+    }
     s.refresh_after_update(prev_id, .KeepEntry)
     match removed {
-        .Some(entry) => s.motion.record_removed_row(entry, row_y),
+        .Some(entry) => {
+            let row_y = old_slot.to_f32() * PICKER_ROW_HEIGHT - offset_pts
+            s.motion.record_removed_row(old_slot, move entry, row_y)
+        },
         .None => (),
     }
     s.status = .Some(STATUS_DELETED)
@@ -1130,7 +1155,7 @@ priv fn on_toggle_preview(mut s: PickerState) {
             s.preview_sheet_open = true
             s.filter_sheet_open = false
         }
-        s.motion.clear_preview_ghost()
+        s.clear_preview_ghost()
     } else {
         set_preview_shown(mut s, s.preview_visibility is .Hidden)
         s.preview_sheet_open = false
@@ -1217,7 +1242,7 @@ pub fn PickerState.clear_search(mut s: PickerState) {
 priv fn on_toggle_help(mut s: PickerState) {
     s.key_events += 1u64
     s.status = .None
-    s.motion.clear_preview_ghost()
+    s.clear_preview_ghost()
     if s.help_open {
         s.help_open = false
         s.last_action = .Some("close_help")
@@ -1287,27 +1312,27 @@ pub fn on_picker(mut s: PickerState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> 
         .Home => on_endpoint(mut s, false, "home"),
         .End => on_endpoint(mut s, true, "end"),
         .UpRepeat => {
-            s.motion.request_selection_snap()
+            s.motion.request_repeat_snap()
             on_move(mut s, -1i64, "up")
         },
         .DownRepeat => {
-            s.motion.request_selection_snap()
+            s.motion.request_repeat_snap()
             on_move(mut s, 1i64, "down")
         },
         .PageUpRepeat => {
-            s.motion.request_selection_snap()
+            s.motion.request_repeat_snap()
             on_page(mut s, -1i64, "pageup")
         },
         .PageDownRepeat => {
-            s.motion.request_selection_snap()
+            s.motion.request_repeat_snap()
             on_page(mut s, 1i64, "pagedown")
         },
         .HomeRepeat => {
-            s.motion.request_selection_snap()
+            s.motion.request_repeat_snap()
             on_endpoint(mut s, false, "home")
         },
         .EndRepeat => {
-            s.motion.request_selection_snap()
+            s.motion.request_repeat_snap()
             on_endpoint(mut s, true, "end")
         },
         .Press(_) | .PressCancel => (),

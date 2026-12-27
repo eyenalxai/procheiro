@@ -1,9 +1,9 @@
 /// Picker motion system: mode parsing, settled pkg/motion tokens, and app-owned
-/// runtime tracks for the instant/animated channels and reduced-motion behavior.
+/// motion state for the instant/animated channels and reduced-motion behavior.
 ///
-/// The chosen preference maps onto `Scene.prefer`, while the draw pass derives
+/// The picked preference maps onto `Scene.prefer`, while the draw pass derives
 /// `View.now_ns` and the scene preference from the frame it is building so an
-/// explicit tick or preference change retargets immediately without queueing.
+/// explicit tick or a preference change retargets immediately without queueing.
 namespace procheiro
 
 /// Bounded panel spring: 0.17 s critically damped, truncated at 180 ms.
@@ -13,8 +13,12 @@ pub const PANEL_HORIZON_NS: u64 = 180_000_000u64
 pub const PANEL_SCALE_FROM: f32 = 0.98
 pub const PANEL_RISE: f32 = 6.0
 
-/// Reduced keeps colour/opacity fades in the 120-180 ms window.
+/// Reduced-motion opacity/color fades stay in the 120-180 ms window.
 pub const REDUCED_FADE_SPRING: motion.Spring = motion.Spring { duration: 0.12, bounce: 0.0 }
+pub const REDUCED_FADE_HORIZON_NS: u64 = 180_000_000u64
+/// Engine style tracks sweep at a tight tolerance (~1.9x nominal duration), so
+/// a 0.09 s critically damped spring lands inside the 120-180 ms reduced cap.
+pub const REDUCED_STYLE_FADE_SPRING: motion.Spring = motion.Spring { duration: 0.09, bounce: 0.0 }
 
 /// Selection marker accompaniment: LEAD/TRAIL edges at 0.15 / 0.22 s, bounce 0.
 pub const SELECTION_LEAD_SPRING: motion.Spring = motion.LEAD.enter
@@ -23,25 +27,33 @@ pub const SELECTION_MAX_NS: u64 = 360_000_000u64
 
 /// Preview outgoing ghost: SWIFT exit 0.15 s.
 pub const PREVIEW_GHOST_SPRING: motion.Spring = motion.SWIFT.exit
+pub const PREVIEW_GHOST_HORIZON_NS: u64 = 150_000_000u64
 
 /// Filter indicator morph: SNAP 0.25 s in and 0.20 s out, bounce 0.
 pub const FILTER_IN_SPRING: motion.Spring = motion.SNAP.enter
 pub const FILTER_OUT_SPRING: motion.Spring = motion.SNAP.exit
 
-/// Row removal: SWIFT exit 0.15 s and REFLOW 0.40 / 0.32 s.
+/// Row removal: SWIFT exit 0.15 s and REFLOW 0.40 s enter / 0.32 s exit,
+/// settled at the 400 ms reflow horizon.
 pub const ROW_EXIT_SPRING: motion.Spring = motion.SWIFT.exit
-pub const ROW_REFLOW_SPRING: motion.Spring = motion.REFLOW.enter
+pub const ROW_REFLOW_TOKEN: motion.Token = motion.REFLOW
+pub const ROW_REFLOW_ENTER_SPRING: motion.Spring = motion.REFLOW.enter
+pub const ROW_REFLOW_EXIT_SPRING: motion.Spring = motion.REFLOW.exit
 pub const ROW_EXIT_HORIZON_NS: u64 = 150_000_000u64
-pub const ROW_REFLOW_HOLD_NS: u64 = 700_000_000u64
+pub const ROW_REFLOW_HORIZON_NS: u64 = 400_000_000u64
 
-/// Image reveal: SWIFT enter 0.20 s.
+/// Image reveal: SWIFT enter 0.20 s, opacity plus scale 0.98 -> 1.
 pub const IMAGE_REVEAL_SPRING: motion.Spring = motion.SWIFT.enter
 pub const IMAGE_REVEAL_NS: u64 = 200_000_000u64
+pub const IMAGE_SCALE_FROM: f32 = 0.98
 
 /// Status, press, focus, regex error, and loading timing.
 pub const STATUS_SPRING: motion.Spring = motion.SWIFT.enter
+pub const STATUS_RISE: f32 = 6.0
 pub const PRESS_SPRING: motion.Spring = motion.Spring { duration: 0.14, bounce: 0.0 }
+pub const PRESS_SCALE: f32 = 0.97
 pub const FOCUS_SPRING: motion.Spring = motion.LEAD.enter
+pub const FOCUS_HORIZON_NS: u64 = 150_000_000u64
 pub const REGEX_ERROR_SPRING: motion.Spring = motion.SWIFT.enter
 pub const REGEX_ERROR_HORIZON_NS: u64 = 200_000_000u64
 pub const LOADING_DELAY_NS: u64 = 150_000_000u64
@@ -55,6 +67,23 @@ priv fn resolved_curve(
     channel: ui.motion.Channel,
 ) -> ui.motion.Curve {
     ui.motion.Curve.resolve(.Spring(spring), pref, channel, .Some(spring))
+}
+
+priv fn fade_curve(pref: ui.MotionPref, reduced_ok: bool, spring: motion.Spring, channel: ui.motion.Channel) -> ui.motion.Curve {
+    if reduced_ok && pref is .Reduced {
+        resolved_curve(REDUCED_FADE_SPRING, pref, channel)
+    } else {
+        resolved_curve(spring, pref, channel)
+    }
+}
+
+priv fn retarget_from_current(
+    mut track: ui.motion.Track,
+    target: f32,
+    curve: ui.motion.Curve,
+    now: u64,
+) {
+    track.retarget(target, curve, now, TRACK_EPS)
 }
 
 /// Parses `PROCHEIRO_PICKER_MOTION`. Unknown values return `None` and callers
@@ -142,11 +171,30 @@ pub fn palette_signature(pal: Palette) -> u64 {
     std.hash.mix64(h ^ polarity ^ (origin << 8u64))
 }
 
-/// A removed row snapshot kept for the SWIFT exit ghost.
+/// A removed row snapshot kept for the SWIFT exit ghost and reflow targeting.
 pub struct RemovedRow {
-    pub token: u64
+    pub token: Option<u64>
+    pub slot: u64
     pub entry: procheiro_core.Entry
     pub row_y: f32
+}
+
+/// One outgoing preview snapshot faded by the picker motion runtime.
+pub struct PreviewGhost {
+    pub token: Option<u64>
+    pub entry: procheiro_core.Entry
+    pub presentation: PreviewPresentation
+    pub body_text: str
+    pub image_id: ui.ImageId
+    pub image_w: f32
+    pub image_h: f32
+}
+
+@derive(Copy)
+pub enum PanelPhase {
+    Settled,
+    Armed,
+    Started,
 }
 
 @derive(Copy)
@@ -173,17 +221,6 @@ pub struct RemovalPose {
     pub active: bool
 }
 
-/// One outgoing preview snapshot faded by the picker motion runtime.
-pub struct PreviewGhost {
-    pub token: u64
-    pub entry: procheiro_core.Entry
-    pub presentation: PreviewPresentation
-    pub body_text: str
-    pub image_id: ui.ImageId
-    pub image_w: f32
-    pub image_h: f32
-}
-
 @derive(Copy)
 pub struct PreviewGhostPose {
     pub show: bool
@@ -191,275 +228,354 @@ pub struct PreviewGhostPose {
     pub active: bool
 }
 
-/// App-owned runtime tracks and timers. Kept in a Copy `Cell` so draw can
-/// retarget from the current pose without allocating on warm frames.
 @derive(Copy)
-pub struct MotionRuntime {
-    pub panel_geom: ui.motion.Track
-    pub panel_fade: ui.motion.Track
-    pub panel_start_ns: u64
-    pub panel_running: bool
-    pub panel_done: bool
-    pub selection_top: ui.motion.Track
-    pub selection_bottom: ui.motion.Track
-    pub selection_init: bool
-    pub selection_target_top: f32
-    pub selection_target_bottom: f32
-    pub selection_last_offset: i64
-    pub selection_last_width: f32
-    pub selection_last_height: f32
-    pub selection_last_query: u64
-    pub selection_last_filter: u64
-    pub selection_snap: bool
-    pub selection_start_ns: u64
-    pub focus_alpha: ui.motion.Track
-    pub focus_init: bool
-    pub focus_sig: u64
-    pub focus_start_ns: u64
-    pub error_alpha: ui.motion.Track
-    pub error_init: bool
-    pub error_present: bool
-    pub error_start_ns: u64
-    pub loading_entry: Option<u64>
-    pub loading_pending: bool
-    pub loading_visible: bool
-    pub loading_started_ns: u64
-    pub loading_shown_ns: u64
-    pub removal_token: u64
-    pub removal_active: bool
-    pub removal_started_ns: u64
-    pub removal_opacity: ui.motion.Track
-    pub reflow_until_ns: u64
-    pub ghost_token: u64
-    pub ghost_active: bool
-    pub ghost_started_ns: u64
-    pub ghost_opacity: ui.motion.Track
-    pub palette_sig: u64
-    pub layout_w: f32
-    pub layout_h: f32
-    pub layout_mode: u64
-    pub last_now: u64
-    pub needs_frame: bool
+pub struct RevealPose {
+    pub alpha: f32
+    pub scale: f32
+    pub active: bool
 }
 
-pub fn MotionRuntime.rest() -> MotionRuntime {
-    MotionRuntime {
-        panel_geom: ui.motion.Track.rest(0.0)
-        panel_fade: ui.motion.Track.rest(0.0)
-        panel_start_ns: 0u64
-        panel_running: false
-        panel_done: false
-        selection_top: ui.motion.Track.rest(0.0)
-        selection_bottom: ui.motion.Track.rest(24.0)
-        selection_init: false
-        selection_target_top: 0.0
-        selection_target_bottom: 24.0
-        selection_last_offset: 0i64
-        selection_last_width: 0.0
-        selection_last_height: 0.0
-        selection_last_query: 0u64
-        selection_last_filter: 0u64
-        selection_snap: false
-        selection_start_ns: 0u64
-        focus_alpha: ui.motion.Track.rest(1.0)
-        focus_init: false
-        focus_sig: 0u64
-        focus_start_ns: 0u64
-        error_alpha: ui.motion.Track.rest(0.0)
-        error_init: false
-        error_present: false
-        error_start_ns: 0u64
-        loading_entry: .None
-        loading_pending: false
-        loading_visible: false
-        loading_started_ns: 0u64
-        loading_shown_ns: 0u64
-        removal_token: 0u64
-        removal_active: false
-        removal_started_ns: 0u64
-        removal_opacity: ui.motion.Track.rest(0.0)
-        reflow_until_ns: 0u64
-        ghost_token: 0u64
-        ghost_active: false
-        ghost_started_ns: 0u64
-        ghost_opacity: ui.motion.Track.rest(0.0)
-        palette_sig: 0u64
-        layout_w: 0.0
-        layout_h: 0.0
-        layout_mode: 0u64
-        last_now: 0u64
-        needs_frame: false
-    }
+@derive(Copy)
+enum PanelRun {
+    Idle,
+    Running { start_ns: u64 },
+    Done,
 }
 
-/// Picker motion state owned by `PickerState`.
+@derive(Copy)
+enum SelectionRequest {
+    None,
+    Snap,
+    Repeat,
+}
+
+@derive(Copy)
+struct SelectionTargets {
+    init: bool
+    request: SelectionRequest
+    target_top: f32
+    target_bottom: f32
+    last_offset: i64
+    last_width: f32
+    last_height: f32
+}
+
+@derive(Copy)
+struct SelectionHistory {
+    last_query: u64
+    last_filter: u64
+    start_ns: u64
+}
+
+@derive(Copy)
+struct FocusMeta {
+    init: bool
+    sig: Option<u64>
+    start_ns: u64
+}
+
+@derive(Copy)
+struct ErrorMeta {
+    init: bool
+    present: bool
+    start_ns: u64
+}
+
+@derive(Copy)
+enum LoadingRun {
+    Idle,
+    Waiting { entry: Option<u64>, start_ns: u64 },
+    Shown { entry: Option<u64>, start_ns: u64 },
+    Held { start_ns: u64 },
+}
+
+@derive(Copy)
+enum RemovalRun {
+    Idle,
+    Active { token: Option<u64>, start_ns: u64 },
+    Done { token: Option<u64> },
+}
+
+@derive(Copy)
+enum GhostRun {
+    Idle,
+    Pending { token: Option<u64>, image: Option<ui.ImageId> },
+    Active { token: Option<u64>, start_ns: u64, image: Option<ui.ImageId> },
+    Done { token: Option<u64> },
+}
+
+@derive(Copy)
+enum RevealRun {
+    Idle,
+    Active { token: Option<u64>, entry: Option<u64>, start_ns: u64 },
+    Done { token: Option<u64>, entry: Option<u64> },
+}
+
+@derive(Copy)
+struct MiscMeta {
+    palette_sig: Option<u64>
+    layout_w: f32
+    layout_h: f32
+    layout_mode: Option<u64>
+    needs_frame: bool
+}
+
+/// Picker motion state owned by `PickerState`. Small Copy cells keep the
+/// runtime lint-clean and avoid copying a whole track table per draw.
 pub struct PickerMotion {
-    pub entering: bool
-    pub started: bool
-    pub removed_row: Option<RemovedRow>,
-    pub preview_ghost: Option<PreviewGhost>,
-    priv removal_token: u64,
-    priv removal_seq: u64,
-    priv ghost_seq: u64,
-    priv runtime: std.cell.Cell<MotionRuntime>,
+    pub panel_phase: PanelPhase
+    pub removed_row: Option<RemovedRow>
+    pub preview_ghost: Option<PreviewGhost>
+    priv removal_seq: u64
+    priv ghost_seq: u64
+    priv panel_run: std.cell.Cell<PanelRun>
+    priv panel_geom: std.cell.Cell<ui.motion.Track>
+    priv panel_fade: std.cell.Cell<ui.motion.Track>
+    priv selection_targets: std.cell.Cell<SelectionTargets>
+    priv selection_history: std.cell.Cell<SelectionHistory>
+    priv selection_top: std.cell.Cell<ui.motion.Track>
+    priv selection_bottom: std.cell.Cell<ui.motion.Track>
+    priv focus_meta: std.cell.Cell<FocusMeta>
+    priv focus_alpha: std.cell.Cell<ui.motion.Track>
+    priv error_meta: std.cell.Cell<ErrorMeta>
+    priv error_alpha: std.cell.Cell<ui.motion.Track>
+    priv loading_run: std.cell.Cell<LoadingRun>
+    priv removal_run: std.cell.Cell<RemovalRun>
+    priv removal_opacity: std.cell.Cell<ui.motion.Track>
+    priv ghost_run: std.cell.Cell<GhostRun>
+    priv ghost_opacity: std.cell.Cell<ui.motion.Track>
+    priv expired_ghost_image: std.cell.Cell<Option<ui.ImageId>>
+    priv reveal_run: std.cell.Cell<RevealRun>
+    priv reveal_alpha: std.cell.Cell<ui.motion.Track>
+    priv reveal_scale: std.cell.Cell<ui.motion.Track>
+    priv misc: std.cell.Cell<MiscMeta>
 }
 
 pub fn PickerMotion.new() -> PickerMotion {
     PickerMotion {
-        entering: false
-        started: false
+        panel_phase: .Settled
         removed_row: .None
         preview_ghost: .None
-        removal_token: 0u64
         removal_seq: 0u64
         ghost_seq: 0u64
-        runtime: std.cell.Cell.new(MotionRuntime.rest())
+        panel_run: std.cell.Cell.new(PanelRun.Done)
+        panel_geom: std.cell.Cell.new(ui.motion.Track.rest(1.0))
+        panel_fade: std.cell.Cell.new(ui.motion.Track.rest(1.0))
+        selection_targets: std.cell.Cell.new(SelectionTargets {
+            init: false
+            request: .None
+            target_top: 0.0
+            target_bottom: 24.0
+            last_offset: 0i64
+            last_width: 0.0
+            last_height: 0.0
+        })
+        selection_history: std.cell.Cell.new(SelectionHistory { last_query: 0u64, last_filter: 0u64, start_ns: 0u64 })
+        selection_top: std.cell.Cell.new(ui.motion.Track.rest(0.0))
+        selection_bottom: std.cell.Cell.new(ui.motion.Track.rest(24.0))
+        focus_meta: std.cell.Cell.new(FocusMeta { init: false, sig: .None, start_ns: 0u64 })
+        focus_alpha: std.cell.Cell.new(ui.motion.Track.rest(1.0))
+        error_meta: std.cell.Cell.new(ErrorMeta { init: false, present: false, start_ns: 0u64 })
+        error_alpha: std.cell.Cell.new(ui.motion.Track.rest(0.0))
+        loading_run: std.cell.Cell.new(LoadingRun.Idle)
+        removal_run: std.cell.Cell.new(RemovalRun.Idle)
+        removal_opacity: std.cell.Cell.new(ui.motion.Track.rest(0.0))
+        ghost_run: std.cell.Cell.new(GhostRun.Idle)
+        ghost_opacity: std.cell.Cell.new(ui.motion.Track.rest(0.0))
+        expired_ghost_image: std.cell.Cell.new(Option<ui.ImageId>.None)
+        reveal_run: std.cell.Cell.new(RevealRun.Idle)
+        reveal_alpha: std.cell.Cell.new(ui.motion.Track.rest(1.0))
+        reveal_scale: std.cell.Cell.new(ui.motion.Track.rest(1.0))
+        misc: std.cell.Cell.new(MiscMeta {
+            palette_sig: .None
+            layout_w: 0.0
+            layout_h: 0.0
+            layout_mode: .None
+            needs_frame: false
+        })
     }
 }
 
 /// Arms the one-shot panel entrance on a fresh layer surface. The first draw
 /// renders the explicit initial frame; `mark_entrance_started` retargets it.
 pub fn PickerMotion.begin_entrance(mut m: PickerMotion) {
-    m.entering = true
-    m.started = false
-    let rt = m.runtime.get()
-    rt.panel_geom = ui.motion.Track.rest(0.0)
-    rt.panel_fade = ui.motion.Track.rest(0.0)
-    rt.panel_start_ns = 0u64
-    rt.panel_running = false
-    rt.panel_done = false
-    m.runtime.set(rt)
+    m.panel_phase = .Armed
+    m.panel_run.set(PanelRun.Idle)
+    let geom = m.panel_geom.get()
+    geom.snap(1.0)
+    m.panel_geom.set(geom)
+    let fade = m.panel_fade.get()
+    fade.snap(1.0)
+    m.panel_fade.set(fade)
 }
 
 /// Marks that frame 1 has been presented so the next frame retargets the
 /// panel entrance from its explicit initial pose.
 pub fn PickerMotion.mark_entrance_started(mut m: PickerMotion) -> bool {
-    if !m.entering || m.started { return false }
-    m.started = true
+    if !(m.panel_phase is .Armed) { return false }
+    m.panel_phase = .Started
     true
 }
 
 /// Settles a panel entrance immediately (panel close snap / instant mode).
 pub fn PickerMotion.snap_entrance(mut m: PickerMotion) {
-    m.started = true
-    let rt = m.runtime.get()
-    rt.panel_geom.snap(1.0)
-    rt.panel_fade.snap(1.0)
-    rt.panel_running = false
-    rt.panel_done = true
-    rt.needs_frame = false
-    m.runtime.set(rt)
+    m.panel_phase = .Settled
+    m.panel_run.set(PanelRun.Done)
+    let geom = m.panel_geom.get()
+    geom.snap(1.0)
+    m.panel_geom.set(geom)
+    let fade = m.panel_fade.get()
+    fade.snap(1.0)
+    m.panel_fade.set(fade)
+    let misc = m.misc.get()
+    misc.needs_frame = false
+    m.misc.set(misc)
 }
 
-/// Requests that the next selection marker update snaps instead of trailing
-/// (OS key-repeat navigation).
+/// Requests a key-repeat selection snap without an outgoing preview ghost.
+pub fn PickerMotion.request_repeat_snap(m: PickerMotion) {
+    let targets = m.selection_targets.get()
+    targets.request = .Repeat
+    m.selection_targets.set(targets)
+}
+
+/// Requests that the next selection marker update snaps instead of trailing.
 pub fn PickerMotion.request_selection_snap(m: PickerMotion) {
-    let rt = m.runtime.get()
-    rt.selection_snap = true
-    m.runtime.set(rt)
+    let targets = m.selection_targets.get()
+    if !(targets.request is .Repeat) {
+        targets.request = .Snap
+        m.selection_targets.set(targets)
+    }
 }
 
 /// Records a removed row for the exit ghost and reflow window.
-pub fn PickerMotion.record_removed_row(mut m: PickerMotion, move entry: procheiro_core.Entry, row_y: f32) {
+pub fn PickerMotion.record_removed_row(mut m: PickerMotion, slot: u64, move entry: procheiro_core.Entry, row_y: f32) {
     m.removal_seq += 1u64
-    m.removal_token = m.removal_seq
-    m.removed_row = .Some(RemovedRow { token: m.removal_seq, entry, row_y })
+    m.removed_row = .Some(RemovedRow { token: .Some(m.removal_seq), slot, entry, row_y })
 }
-
-pub fn PickerMotion.removed_token(m: PickerMotion) -> u64 { m.removal_token }
 
 /// Cancels row exit/reflow motion when query/filter/search/resize replaces the
 /// list content immediately.
 pub fn PickerMotion.cancel_row_motion(mut m: PickerMotion) {
     m.removed_row = .None
-    m.removal_token = 0u64
-    let rt = m.runtime.get()
-    rt.removal_active = false
-    rt.removal_opacity.snap(0.0)
-    rt.reflow_until_ns = 0u64
-    m.runtime.set(rt)
+    m.removal_run.set(RemovalRun.Idle)
+    let opacity = m.removal_opacity.get()
+    opacity.snap(0.0)
+    m.removal_opacity.set(opacity)
+}
+
+/// Which REFLOW curve applies to a row during a removal. Rows at or below the
+/// removed slot close upward from a positive offset, using REFLOW.exit (0.32 s);
+/// rows above it stay put and carry REFLOW.enter (0.40 s).
+pub fn PickerMotion.reflow_exit_for_row(m: PickerMotion, row: u64) -> bool {
+    match m.removed_row {
+        .Some(removed) => row >= removed.slot,
+        .None => false,
+    }
 }
 
 pub fn PickerMotion.needs_frame(m: PickerMotion) -> bool {
-    m.runtime.get().needs_frame
+    m.misc.get().needs_frame
 }
 
-pub fn PickerMotion.last_drawn_now(m: PickerMotion) -> u64 {
-    m.runtime.get().last_now
+priv fn note_active(m: PickerMotion, active: bool) {
+    if !active { return }
+    let misc = m.misc.get()
+    misc.needs_frame = true
+    m.misc.set(misc)
 }
 
-/// Updates the panel entrance track and returns the settled pose for this frame.
+/// Updates the panel entrance state and returns the target pose and transition.
+/// Scale and wash are Paint-only style values; the rise is a Paint-only FLIP Y
+/// offset on the root children, with no root padding or layout animation.
 pub fn PickerMotion.panel_pose(m: PickerMotion, pal: Palette, now: u64, pref: ui.MotionPref) -> PanelPose {
-    let rt = m.runtime.get()
-    let scale: f32 = 1.0
-    let rise: f32 = 0.0
-    let fade: f32 = 1.0
-    let active = false
-
-    if !m.entering || pref is .Instant {
-        rt.panel_geom.snap(1.0)
-        rt.panel_fade.snap(1.0)
-        rt.panel_done = true
-        rt.panel_running = false
-    } else if !m.started {
-        // Explicit first frame: readable content, geometry start for full motion,
-        // settled geometry for reduced motion, wash at its initial stop.
-        rt.panel_geom.snap(0.0)
-        rt.panel_fade.snap(0.0)
-        rt.panel_done = false
-        rt.panel_running = false
-        rt.panel_start_ns = now
-        active = true
-        if pref is .Reduced {
-            scale = 1.0
-            rise = 0.0
-            fade = 0.0
-        } else {
-            scale = PANEL_SCALE_FROM
-            rise = PANEL_RISE
-            fade = 0.0
-        }
-    } else {
-        if !rt.panel_done {
-            if !rt.panel_running {
-                rt.panel_geom.snap(0.0)
-                rt.panel_fade.snap(0.0)
-                let geom_curve = resolved_curve(PANEL_SPRING, pref, .Geometry)
-                let fade_spring = if pref is .Reduced { REDUCED_FADE_SPRING } else { PANEL_SPRING }
-                let fade_curve = resolved_curve(fade_spring, pref, .Fade)
-                rt.panel_geom.retarget(1.0, geom_curve, now, TRACK_EPS)
-                rt.panel_fade.retarget(1.0, fade_curve, now, TRACK_EPS)
-                rt.panel_start_ns = now
-                rt.panel_running = true
-            }
-            let elapsed = if now >= rt.panel_start_ns { now - rt.panel_start_ns } else { 0u64 }
-            if elapsed >= PANEL_HORIZON_NS {
-                rt.panel_geom.snap(1.0)
-                rt.panel_fade.snap(1.0)
-                rt.panel_done = true
-                rt.panel_running = false
+    let base = pal.base.ui()
+    let surface = pal.surface.ui()
+    let geom = m.panel_geom.get()
+    let fade = m.panel_fade.get()
+    match m.panel_phase {
+        .Settled => {
+            m.panel_run.set(PanelRun.Done)
+            geom.snap(1.0)
+            fade.snap(1.0)
+            m.panel_geom.set(geom)
+            m.panel_fade.set(fade)
+            PanelPose { scale: 1.0, rise: 0.0, wash: base, active: false }
+        },
+        .Armed => {
+            if pref is .Instant {
+                m.panel_run.set(PanelRun.Done)
+                geom.snap(1.0)
+                fade.snap(1.0)
+                m.panel_geom.set(geom)
+                m.panel_fade.set(fade)
+                PanelPose { scale: 1.0, rise: 0.0, wash: base, active: false }
+            } else if pref is .Reduced {
+                geom.snap(1.0)
+                fade.snap(0.0)
+                m.panel_geom.set(geom)
+                m.panel_fade.set(fade)
+                PanelPose { scale: 1.0, rise: 0.0, wash: surface, active: false }
             } else {
-                active = true
+                geom.snap(0.0)
+                fade.snap(0.0)
+                m.panel_geom.set(geom)
+                m.panel_fade.set(fade)
+                PanelPose { scale: PANEL_SCALE_FROM, rise: PANEL_RISE, wash: surface, active: false }
             }
-        }
-        let geom = rt.panel_geom.sample(now).x
-        let fade_v = std.f32.clamp(rt.panel_fade.sample(now).x, 0.0, 1.0)
-        if pref is .Reduced {
-            scale = 1.0
-            rise = 0.0
-            fade = fade_v
-        } else {
-            scale = PANEL_SCALE_FROM + (1.0 - PANEL_SCALE_FROM) * geom
-            rise = PANEL_RISE * (1.0 - geom)
-            fade = fade_v
-        }
+        },
+        .Started => {
+            if pref is .Instant {
+                m.panel_run.set(PanelRun.Done)
+                geom.snap(1.0)
+                fade.snap(1.0)
+                m.panel_geom.set(geom)
+                m.panel_fade.set(fade)
+                return PanelPose { scale: 1.0, rise: 0.0, wash: base, active: false }
+            }
+            let run = m.panel_run.get()
+            let start_ns = match run {
+                .Running { start_ns } => start_ns,
+                .Idle | .Done => {
+                    let geom_curve = resolved_curve(PANEL_SPRING, pref, .Geometry)
+                    let fade_spring = if pref is .Reduced { REDUCED_FADE_SPRING } else { PANEL_SPRING }
+                    let fade_curve = resolved_curve(fade_spring, pref, .Fade)
+                    if pref is .Full {
+                        retarget_from_current(mut geom, 1.0, geom_curve, now)
+                    }
+                    retarget_from_current(mut fade, 1.0, fade_curve, now)
+                    m.panel_geom.set(geom)
+                    m.panel_fade.set(fade)
+                    m.panel_run.set(PanelRun.Running { start_ns: now })
+                    now
+                },
+            }
+            let elapsed = if now >= start_ns { now - start_ns } else { 0u64 }
+            if elapsed >= PANEL_HORIZON_NS || run is .Done {
+                m.panel_run.set(PanelRun.Done)
+                geom.snap(1.0)
+                fade.snap(1.0)
+                m.panel_geom.set(geom)
+                m.panel_fade.set(fade)
+                note_active(m, false)
+                return PanelPose { scale: 1.0, rise: 0.0, wash: base, active: false }
+            }
+            m.panel_geom.set(geom)
+            m.panel_fade.set(fade)
+            note_active(m, true)
+            let geom_v = std.f32.clamp(geom.sample(now).x, 0.0, 1.0)
+            let fade_v = std.f32.clamp(fade.sample(now).x, 0.0, 1.0)
+            let wash_t = 1.0 - fade_v
+            let wash = ui.Color.mix_srgb(base, surface, wash_t)
+            if pref is .Reduced {
+                PanelPose { scale: 1.0, rise: 0.0, wash, active: true }
+            } else {
+                let scale = PANEL_SCALE_FROM + (1.0 - PANEL_SCALE_FROM) * geom_v
+                // The 6 pt rise rides the root children's Paint-only FLIP Y tracks.
+                PanelPose { scale, rise: 0.0, wash, active: true }
+            }
+        },
     }
-
-    let wash_t = 1.0 - std.f32.clamp(fade, 0.0, 1.0)
-    let wash = ui.Color.mix_srgb(pal.base.ui(), pal.surface.ui(), wash_t)
-    rt.needs_frame = rt.needs_frame || active
-    m.runtime.set(rt)
-    PanelPose { scale, rise, wash, active }
 }
 
 /// Updates the selection marker's LEAD/TRAIL edges. Position snaps for scroll,
@@ -478,119 +594,147 @@ pub fn PickerMotion.selection_pose(
     layout_w: f32,
     layout_h: f32,
 ) -> SelectionPose {
-    let rt = m.runtime.get()
+    let targets = m.selection_targets.get()
+    let history = m.selection_history.get()
+    let top = m.selection_top.get()
+    let bottom = m.selection_bottom.get()
     let filter_sig = filter_signature(filter)
-    let changed = (target_top - rt.selection_target_top).abs() > 0.0001
-        || (target_bottom - rt.selection_target_bottom).abs() > 0.0001
-    let snap_all = !rt.selection_init
-        || rt.selection_snap
+    let changed = (target_top - targets.target_top).abs() > 0.0001
+        || (target_bottom - targets.target_bottom).abs() > 0.0001
+    let snap_all = !targets.init
+        || !(targets.request is .None)
         || pref is .Instant
         || pref is .Reduced
-        || offset_units != rt.selection_last_offset
-        || query_edits != rt.selection_last_query
-        || filter_sig != rt.selection_last_filter
-        || layout_w != rt.selection_last_width
-        || layout_h != rt.selection_last_height
+        || offset_units != targets.last_offset
+        || query_edits != history.last_query
+        || filter_sig != history.last_filter
+        || layout_w != targets.last_width
+        || layout_h != targets.last_height
 
     if changed {
         if snap_all {
-            rt.selection_top.snap(target_top)
-            rt.selection_bottom.snap(target_bottom)
+            top.snap(target_top)
+            bottom.snap(target_bottom)
         } else {
-            let moving_down = target_top > rt.selection_target_top
+            let moving_down = target_top > targets.target_top
             let top_spring = if moving_down { SELECTION_TRAIL_SPRING } else { SELECTION_LEAD_SPRING }
             let bottom_spring = if moving_down { SELECTION_LEAD_SPRING } else { SELECTION_TRAIL_SPRING }
             let top_curve = resolved_curve(top_spring, pref, .Geometry)
             let bottom_curve = resolved_curve(bottom_spring, pref, .Geometry)
-            rt.selection_top.retarget(target_top, top_curve, now, TRACK_EPS)
-            rt.selection_bottom.retarget(target_bottom, bottom_curve, now, TRACK_EPS)
-            rt.selection_start_ns = now
+            retarget_from_current(mut top, target_top, top_curve, now)
+            retarget_from_current(mut bottom, target_bottom, bottom_curve, now)
+            history.start_ns = now
         }
-    } else if snap_all && rt.selection_init {
-        rt.selection_top.snap(target_top)
-        rt.selection_bottom.snap(target_bottom)
+    } else if snap_all && targets.init {
+        top.snap(target_top)
+        bottom.snap(target_bottom)
     }
 
-    rt.selection_init = true
-    rt.selection_target_top = target_top
-    rt.selection_target_bottom = target_bottom
-    rt.selection_last_offset = offset_units
-    rt.selection_last_query = query_edits
-    rt.selection_last_filter = filter_sig
-    rt.selection_last_width = layout_w
-    rt.selection_last_height = layout_h
-    rt.selection_snap = false
+    targets.init = true
+    targets.request = .None
+    targets.target_top = target_top
+    targets.target_bottom = target_bottom
+    targets.last_offset = offset_units
+    targets.last_width = layout_w
+    targets.last_height = layout_h
+    history.last_query = query_edits
+    history.last_filter = filter_sig
 
-    let elapsed = if now >= rt.selection_start_ns { now - rt.selection_start_ns } else { 0u64 }
+    let elapsed = if now >= history.start_ns { now - history.start_ns } else { 0u64 }
     if elapsed >= SELECTION_MAX_NS {
-        if rt.selection_top.is_active(now) { rt.selection_top.snap(target_top) }
-        if rt.selection_bottom.is_active(now) { rt.selection_bottom.snap(target_bottom) }
+        if top.is_active(now) { top.snap(target_top) }
+        if bottom.is_active(now) { bottom.snap(target_bottom) }
     }
-    let top = rt.selection_top.sample(now).x
-    let bottom = rt.selection_bottom.sample(now).x
-    let active = rt.selection_top.is_active(now) || rt.selection_bottom.is_active(now)
-    rt.needs_frame = rt.needs_frame || active
-    m.runtime.set(rt)
-    SelectionPose { visible, top, bottom, active }
+    let top_x = top.sample(now).x
+    let bottom_x = bottom.sample(now).x
+    let active = top.is_active(now) || bottom.is_active(now)
+    m.selection_targets.set(targets)
+    m.selection_history.set(history)
+    m.selection_top.set(top)
+    m.selection_bottom.set(bottom)
+    note_active(m, active)
+    SelectionPose { visible, top: top_x, bottom: bottom_x, active }
 }
 
-/// Focus marker fade (LEAD 0.15 s; opacity fade retained under Reduced).
+/// Focus marker fade. Re-aims from the current presentation pose and velocity
+/// on interruption; Reduced keeps the opacity fade and Instant snaps.
 pub fn PickerMotion.focus_pose(m: PickerMotion, now: u64, pref: ui.MotionPref, target: FocusTarget) -> f32 {
-    let rt = m.runtime.get()
-    let sig = focus_signature(target)
-    if !rt.focus_init {
-        rt.focus_init = true
-        rt.focus_sig = sig
-        rt.focus_alpha.snap(if sig == 0u64 { 0.0 } else { 1.0 })
-    } else if sig != rt.focus_sig {
-        rt.focus_sig = sig
-        if sig == 0u64 {
-            rt.focus_alpha.snap(0.0)
-        } else {
-            let curve = resolved_curve(FOCUS_SPRING, pref, .Fade)
-            rt.focus_alpha.snap(0.0)
-            rt.focus_alpha.retarget(1.0, curve, now, TRACK_EPS)
-            rt.focus_start_ns = now
+    let meta = m.focus_meta.get()
+    let alpha = m.focus_alpha.get()
+    let sig: Option<u64> = if target is .Unfocused { Option<u64>.None } else { Option<u64>.Some(focus_signature(target)) }
+    if !meta.init {
+        meta.init = true
+        meta.sig = sig
+        match sig {
+            .Some(_) => alpha.snap(1.0),
+            .None => alpha.snap(0.0),
         }
+    } else if sig != meta.sig {
+        meta.sig = sig
+        let curve = fade_curve(pref, true, FOCUS_SPRING, .Fade)
+        let goal = if sig is .Some(_) { 1.0 } else { 0.0 }
+        match sig {
+            .Some(_) => {
+                if alpha.is_active(now) {
+                    retarget_from_current(mut alpha, goal, curve, now)
+                } else if alpha.sample(now).x >= 0.999 {
+                    // Settled visible marker moved to a new target: replay its
+                    // fade-in pose, but never snap an in-flight interruption.
+                    alpha.start_from(motion.Pose { x: 0.0, v: 0.0 }, goal, curve, now, TRACK_EPS)
+                } else {
+                    retarget_from_current(mut alpha, goal, curve, now)
+                }
+            },
+            .None => retarget_from_current(mut alpha, 0.0, curve, now),
+        }
+        meta.start_ns = now
     }
-    let elapsed = if now >= rt.focus_start_ns { now - rt.focus_start_ns } else { 0u64 }
-    if rt.focus_alpha.is_active(now) && elapsed >= 150_000_000u64 {
-        rt.focus_alpha.snap(1.0)
+    let horizon = if pref is .Reduced { REDUCED_FADE_HORIZON_NS } else { FOCUS_HORIZON_NS }
+    let elapsed = if now >= meta.start_ns { now - meta.start_ns } else { 0u64 }
+    if alpha.is_active(now) && elapsed >= horizon {
+        alpha.snap(alpha.target())
     }
-    let alpha = if sig == 0u64 { 0.0 } else { std.f32.clamp(rt.focus_alpha.sample(now).x, 0.0, 1.0) }
-    let active = sig != 0u64 && rt.focus_alpha.is_active(now)
-    rt.needs_frame = rt.needs_frame || active
-    m.runtime.set(rt)
-    alpha
+    let value = if sig is .None && !alpha.is_active(now) {
+        0.0
+    } else {
+        std.f32.clamp(alpha.sample(now).x, 0.0, 1.0)
+    }
+    let active = alpha.is_active(now)
+    m.focus_meta.set(meta)
+    m.focus_alpha.set(alpha)
+    note_active(m, active)
+    value
 }
 
-/// Regex error inline fade (SWIFT 0.20 s; instantaneous under Instant).
+/// Regex error inline fade with interruption-preserving re-entry.
 pub fn PickerMotion.error_pose(m: PickerMotion, now: u64, pref: ui.MotionPref, present: bool) -> f32 {
-    let rt = m.runtime.get()
-    if !rt.error_init {
-        rt.error_init = true
-        rt.error_present = present
-        rt.error_alpha.snap(if present { 1.0 } else { 0.0 })
-    } else if present != rt.error_present {
-        rt.error_present = present
-        if present {
-            let curve = resolved_curve(REGEX_ERROR_SPRING, pref, .Fade)
-            rt.error_alpha.snap(0.0)
-            rt.error_alpha.retarget(1.0, curve, now, TRACK_EPS)
-            rt.error_start_ns = now
-        } else {
-            rt.error_alpha.snap(0.0)
+    let meta = m.error_meta.get()
+    let alpha = m.error_alpha.get()
+    if !meta.init {
+        meta.init = true
+        meta.present = present
+        match present {
+            true => alpha.snap(1.0),
+            false => alpha.snap(0.0),
         }
+    } else if present != meta.present {
+        meta.present = present
+        let target = if present { 1.0 } else { 0.0 }
+        let curve = fade_curve(pref, true, REGEX_ERROR_SPRING, .Fade)
+        retarget_from_current(mut alpha, target, curve, now)
+        meta.start_ns = now
     }
-    let elapsed = if now >= rt.error_start_ns { now - rt.error_start_ns } else { 0u64 }
-    if rt.error_alpha.is_active(now) && elapsed >= REGEX_ERROR_HORIZON_NS {
-        rt.error_alpha.snap(1.0)
+    let horizon = if pref is .Reduced { REDUCED_FADE_HORIZON_NS } else { REGEX_ERROR_HORIZON_NS }
+    let elapsed = if now >= meta.start_ns { now - meta.start_ns } else { 0u64 }
+    if alpha.is_active(now) && elapsed >= horizon {
+        alpha.snap(alpha.target())
     }
-    let alpha = std.f32.clamp(rt.error_alpha.sample(now).x, 0.0, 1.0)
-    let active = rt.error_alpha.is_active(now)
-    rt.needs_frame = rt.needs_frame || active
-    m.runtime.set(rt)
-    alpha
+    let value = std.f32.clamp(alpha.sample(now).x, 0.0, 1.0)
+    let active = alpha.is_active(now)
+    m.error_meta.set(meta)
+    m.error_alpha.set(alpha)
+    note_active(m, active)
+    value
 }
 
 /// Loading indicator timing: appears after ~150 ms, stays at least 300 ms once
@@ -603,91 +747,150 @@ pub fn PickerMotion.loading_pose(
     wants_loading: bool,
 ) -> bool {
     if pref is .Instant {
-        let rt = m.runtime.get()
-        rt.loading_entry = .None
-        rt.loading_pending = false
-        rt.loading_visible = false
-        rt.loading_started_ns = 0u64
-        rt.loading_shown_ns = 0u64
-        m.runtime.set(rt)
+        m.loading_run.set(LoadingRun.Idle)
         return wants_loading
     }
 
-    let rt = m.runtime.get()
-    if wants_loading {
-        if rt.loading_entry != entry_id || (!rt.loading_pending && !rt.loading_visible) {
-            rt.loading_entry = entry_id
-            rt.loading_pending = true
-            rt.loading_visible = false
-            rt.loading_started_ns = now
-            rt.loading_shown_ns = 0u64
-        }
-        if !rt.loading_visible && now >= rt.loading_started_ns + LOADING_DELAY_NS {
-            rt.loading_visible = true
-            rt.loading_shown_ns = now
-        }
-    } else if rt.loading_pending || rt.loading_visible {
-        rt.loading_pending = false
-        if rt.loading_visible && now < rt.loading_shown_ns + LOADING_MIN_SHOWN_NS {
-            // Keep the quiet loading indicator visible for its minimum dwell.
-        } else {
-            rt.loading_visible = false
-            rt.loading_entry = .None
-            rt.loading_started_ns = 0u64
-            rt.loading_shown_ns = 0u64
-        }
+    let run = m.loading_run.get()
+    match wants_loading {
+        true => {
+            let keep_entry = match run {
+                .Waiting { entry, .. } | .Shown { entry, .. } => entry == entry_id,
+                .Idle | .Held { .. } => false,
+            }
+            if !keep_entry {
+                run = LoadingRun.Waiting { entry: entry_id, start_ns: now }
+            }
+            match run {
+                .Waiting { entry, start_ns } => {
+                    if now >= start_ns + LOADING_DELAY_NS {
+                        run = LoadingRun.Shown { entry, start_ns: now }
+                    }
+                },
+                .Shown { .. } => (),
+                .Idle | .Held { .. } => (),
+            }
+        },
+        false => {
+            match run {
+                .Waiting { .. } | .Idle => run = LoadingRun.Idle,
+                .Shown { start_ns, .. } => {
+                    if now < start_ns + LOADING_MIN_SHOWN_NS {
+                        run = LoadingRun.Held { start_ns }
+                    } else {
+                        run = LoadingRun.Idle
+                    }
+                },
+                .Held { start_ns } => {
+                    if !(now < start_ns + LOADING_MIN_SHOWN_NS) {
+                        run = LoadingRun.Idle
+                    }
+                },
+            }
+        },
     }
 
-    let waiting_delay = rt.loading_pending && !rt.loading_visible
-    let holding_min = rt.loading_visible && now < rt.loading_shown_ns + LOADING_MIN_SHOWN_NS
-    let active = waiting_delay || holding_min
-    rt.needs_frame = rt.needs_frame || active
-    let visible = rt.loading_visible
-    m.runtime.set(rt)
+    let (visible, active) = match run {
+        .Idle => (false, false),
+        .Waiting { .. } => (false, true),
+        .Shown { start_ns, .. } => {
+            let holding = now < start_ns + LOADING_MIN_SHOWN_NS
+            (true, holding)
+        },
+        .Held { start_ns } => {
+            let holding = now < start_ns + LOADING_MIN_SHOWN_NS
+            (holding, holding)
+        },
+    }
+    m.loading_run.set(run)
+    note_active(m, active)
     visible
 }
 
-/// Row removal ghost and reflow window. SWIFT exit ghost fades in 150 ms; full
-/// motion keeps rows opted into REFLOW for the bounded reflow window.
+/// Row removal ghost and reflow window: SWIFT exit ghost 150 ms and REFLOW
+/// neighbor motion settled at 400 ms.
 pub fn PickerMotion.removal_pose(m: PickerMotion, now: u64, pref: ui.MotionPref) -> RemovalPose {
-    let rt = m.runtime.get()
-    let token = m.removal_token
-    if token != 0u64 && token != rt.removal_token {
-        rt.removal_token = token
-        rt.removal_started_ns = now
-        rt.removal_opacity.snap(1.0)
-        if pref is .Instant {
-            rt.removal_opacity.snap(0.0)
-            rt.removal_active = false
-            rt.reflow_until_ns = 0u64
-        } else {
-            let curve = resolved_curve(ROW_EXIT_SPRING, pref, .Fade)
-            rt.removal_opacity.retarget(0.0, curve, now, TRACK_EPS)
-            rt.removal_active = true
-            rt.reflow_until_ns = if pref is .Full { now + ROW_REFLOW_HOLD_NS } else { 0u64 }
-        }
+    let current_token: Option<u64> = match m.removed_row {
+        .Some(row) => row.token,
+        .None => .None,
     }
-
-    let ghost_opacity: f32 = 0.0
+    let token = match current_token {
+        .Some(value) => value,
+        .None => {
+            let run = m.removal_run.get()
+            if !(run is .Idle) {
+                m.removal_run.set(RemovalRun.Idle)
+                let opacity = m.removal_opacity.get()
+                opacity.snap(0.0)
+                m.removal_opacity.set(opacity)
+            }
+            return RemovalPose { ghost: false, ghost_opacity: 0.0, reflow: false, active: false }
+        },
+    }
+    let run = m.removal_run.get()
+    let opacity = m.removal_opacity.get()
+    let token_opt: Option<u64> = .Some(token)
+    match run {
+        .Active { token: active_token, .. } if active_token == token_opt => (),
+        .Active { .. } => {
+            if pref is .Instant {
+                m.removal_run.set(RemovalRun.Done { token: token_opt })
+                opacity.snap(0.0)
+                m.removal_opacity.set(opacity)
+                return RemovalPose { ghost: false, ghost_opacity: 0.0, reflow: false, active: false }
+            }
+            let curve = fade_curve(pref, true, ROW_EXIT_SPRING, .Fade)
+            retarget_from_current(mut opacity, 0.0, curve, now)
+            m.removal_run.set(RemovalRun.Active { token: token_opt, start_ns: now })
+            m.removal_opacity.set(opacity)
+        },
+        .Done { token: done_token } if done_token == token_opt => {
+            return RemovalPose { ghost: false, ghost_opacity: 0.0, reflow: false, active: false }
+        },
+        .Idle | .Done { .. } => {
+            if pref is .Instant {
+                m.removal_run.set(RemovalRun.Done { token: token_opt })
+                opacity.snap(0.0)
+                m.removal_opacity.set(opacity)
+                return RemovalPose { ghost: false, ghost_opacity: 0.0, reflow: false, active: false }
+            }
+            let curve = fade_curve(pref, true, ROW_EXIT_SPRING, .Fade)
+            opacity.start_from(motion.Pose { x: 1.0, v: 0.0 }, 0.0, curve, now, TRACK_EPS)
+            m.removal_run.set(RemovalRun.Active { token: token_opt, start_ns: now })
+            m.removal_opacity.set(opacity)
+        },
+    }
+    let run = m.removal_run.get()
     let ghost = false
-    if rt.removal_active {
-        let elapsed = if now >= rt.removal_started_ns { now - rt.removal_started_ns } else { 0u64 }
-        if elapsed >= ROW_EXIT_HORIZON_NS {
-            rt.removal_opacity.snap(0.0)
-            rt.removal_active = false
-        } else {
-            ghost_opacity = std.f32.clamp(rt.removal_opacity.sample(now).x, 0.0, 1.0)
-            ghost = token != 0u64 && ghost_opacity > 0.001
-        }
+    let ghost_opacity = 0.0
+    let reflow = false
+    let active = false
+    match run {
+        .Active { token: active_token, start_ns } => {
+            let elapsed = if now >= start_ns { now - start_ns } else { 0u64 }
+            let ghost_window = elapsed < ROW_EXIT_HORIZON_NS
+            let reflow_window = pref is .Full && elapsed < ROW_REFLOW_HORIZON_NS
+            if !ghost_window && !reflow_window {
+                m.removal_run.set(RemovalRun.Done { token: active_token })
+                opacity.snap(0.0)
+                m.removal_opacity.set(opacity)
+            } else {
+                ghost_opacity = std.f32.clamp(opacity.sample(now).x, 0.0, 1.0)
+                ghost = ghost_window && active_token == token_opt && ghost_opacity > TRACK_EPS
+                reflow = reflow_window
+                active = ghost_window || reflow_window
+                m.removal_opacity.set(opacity)
+            }
+        },
+        .Idle | .Done { .. } => (),
     }
-    let reflow = pref is .Full && now < rt.reflow_until_ns
-    let active = rt.removal_active || reflow
-    rt.needs_frame = rt.needs_frame || active
-    m.runtime.set(rt)
+    note_active(m, active)
     RemovalPose { ghost, ghost_opacity, reflow, active }
 }
 
 /// Captures the outgoing preview snapshot when the selected entry changes.
+/// Returns the previously owned ghost image that must now be released, or
+/// `None` when ownership moved with the new snapshot.
 pub fn PickerMotion.capture_preview_ghost(
     mut m: PickerMotion,
     move entry: procheiro_core.Entry,
@@ -696,10 +899,17 @@ pub fn PickerMotion.capture_preview_ghost(
     image_id: ui.ImageId,
     image_w: f32,
     image_h: f32,
-) {
+) -> Option<ui.ImageId> {
+    let run = m.ghost_run.get()
+    let old_image: Option<ui.ImageId> = match run {
+        .Pending { image: .Some(id), .. } | .Active { image: .Some(id), .. } => Option<ui.ImageId>.Some(id),
+        .Idle | .Pending { image: .None, .. } | .Active { image: .None, .. } | .Done { .. } => Option<ui.ImageId>.None,
+    }
     m.ghost_seq += 1u64
+    let token: Option<u64> = .Some(m.ghost_seq)
+    let owned: Option<ui.ImageId> = if presentation is .ImageReady && !image_id.is_none() { Option<ui.ImageId>.Some(image_id) } else { Option<ui.ImageId>.None }
     m.preview_ghost = .Some(PreviewGhost {
-        token: m.ghost_seq
+        token
         entry
         presentation
         body_text
@@ -707,70 +917,270 @@ pub fn PickerMotion.capture_preview_ghost(
         image_w
         image_h
     })
+    m.ghost_run.set(GhostRun.Pending { token, image: owned })
+    if old_image == owned { .None } else { old_image }
 }
 
-pub fn PickerMotion.clear_preview_ghost(mut m: PickerMotion) {
+/// Clears any preview ghost and returns the image it still owns, if any.
+pub fn PickerMotion.clear_preview_ghost(mut m: PickerMotion) -> Option<ui.ImageId> {
+    let run = m.ghost_run.get()
+    let owned: Option<ui.ImageId> = match run {
+        .Pending { image: .Some(id), .. } | .Active { image: .Some(id), .. } => Option<ui.ImageId>.Some(id),
+        .Idle | .Pending { image: .None, .. } | .Active { image: .None, .. } | .Done { .. } => Option<ui.ImageId>.None,
+    }
     m.preview_ghost = .None
-    let rt = m.runtime.get()
-    rt.ghost_token = 0u64
-    rt.ghost_active = false
-    rt.ghost_opacity.snap(0.0)
-    m.runtime.set(rt)
+    m.ghost_run.set(GhostRun.Idle)
+    let opacity = m.ghost_opacity.get()
+    opacity.snap(0.0)
+    m.ghost_opacity.set(opacity)
+    owned
 }
 
-pub fn PickerMotion.preview_ghost_token(m: PickerMotion) -> u64 {
+pub fn PickerMotion.preview_ghost_token(m: PickerMotion) -> Option<u64> {
     match m.preview_ghost {
         .Some(g) => g.token,
-        .None => 0u64,
+        .None => .None,
     }
 }
 
-/// Outgoing preview ghost opacity: SWIFT exit 0.15 s, faded under Reduced,
-/// snapped under Instant, bounded to 150 ms.
-pub fn PickerMotion.preview_ghost_pose(m: PickerMotion, now: u64, pref: ui.MotionPref, token: u64) -> PreviewGhostPose {
-    let rt = m.runtime.get()
-    if token == 0u64 {
-        if rt.ghost_active || rt.ghost_token != 0u64 {
-            rt.ghost_token = 0u64
-            rt.ghost_active = false
-            rt.ghost_opacity.snap(0.0)
-        }
-    } else if token != rt.ghost_token {
-        rt.ghost_token = token
-        rt.ghost_started_ns = now
-        rt.ghost_opacity.snap(1.0)
-        if pref is .Instant {
-            rt.ghost_opacity.snap(0.0)
-            rt.ghost_active = false
-        } else {
-            let curve = resolved_curve(PREVIEW_GHOST_SPRING, pref, .Fade)
-            rt.ghost_opacity.retarget(0.0, curve, now, TRACK_EPS)
-            rt.ghost_active = true
-        }
+pub fn PickerMotion.take_expired_ghost_image(m: PickerMotion) -> Option<ui.ImageId> {
+    let image = m.expired_ghost_image.get()
+    m.expired_ghost_image.set(Option<ui.ImageId>.None)
+    image
+}
+
+priv fn expire_ghost_image(m: PickerMotion, image: Option<ui.ImageId>) {
+    match image {
+        .Some(id) => m.expired_ghost_image.set(.Some(id)),
+        .None => (),
     }
-    if rt.ghost_active {
-        let elapsed = if now >= rt.ghost_started_ns { now - rt.ghost_started_ns } else { 0u64 }
-        if elapsed >= ROW_EXIT_HORIZON_NS {
-            rt.ghost_opacity.snap(0.0)
-            rt.ghost_active = false
-        }
+}
+
+/// Outgoing preview ghost opacity: SWIFT exit 0.15 s; interruption retargets
+/// from the current pose and velocity instead of restarting at full opacity.
+pub fn PickerMotion.preview_ghost_pose(
+    m: PickerMotion,
+    now: u64,
+    pref: ui.MotionPref,
+    token: Option<u64>,
+) -> PreviewGhostPose {
+    let run = m.ghost_run.get()
+    let opacity = m.ghost_opacity.get()
+    let token_value = match token {
+        .Some(t) => t,
+        .None => {
+            let owned: Option<ui.ImageId> = match run {
+                .Pending { image, .. } | .Active { image, .. } => image,
+                .Idle | .Done { .. } => Option<ui.ImageId>.None,
+            };
+            expire_ghost_image(m, owned)
+            m.ghost_run.set(GhostRun.Idle)
+            opacity.snap(0.0)
+            m.ghost_opacity.set(opacity)
+            return PreviewGhostPose { show: false, opacity: 0.0, active: false }
+        },
     }
-    let opacity = std.f32.clamp(rt.ghost_opacity.sample(now).x, 0.0, 1.0)
-    let active = rt.ghost_active
-    let show = active && token != 0u64 && token == rt.ghost_token && opacity > 0.001
-    rt.needs_frame = rt.needs_frame || active
-    m.runtime.set(rt)
-    PreviewGhostPose { show, opacity, active }
+    let token_opt: Option<u64> = .Some(token_value)
+    match run {
+        .Done { token: done } if done == token_opt => {
+            return PreviewGhostPose { show: false, opacity: 0.0, active: false }
+        },
+        .Active { token: active_token, start_ns, image: _ } if active_token == token_opt => {
+            let elapsed = if now >= start_ns { now - start_ns } else { 0u64 }
+            if elapsed >= PREVIEW_GHOST_HORIZON_NS {
+                let owned: Option<ui.ImageId> = match run {
+                    .Active { image, .. } => image,
+                    _ => Option<ui.ImageId>.None,
+                }
+                expire_ghost_image(m, owned)
+                m.ghost_run.set(GhostRun.Done { token: token_opt })
+                opacity.snap(0.0)
+                m.ghost_opacity.set(opacity)
+                return PreviewGhostPose { show: false, opacity: 0.0, active: false }
+            }
+        },
+        .Pending { token: pending_token, image: owned } if pending_token == token_opt => {
+            if pref is .Instant {
+                expire_ghost_image(m, owned)
+                m.ghost_run.set(GhostRun.Done { token: token_opt })
+                opacity.snap(0.0)
+                m.ghost_opacity.set(opacity)
+                return PreviewGhostPose { show: false, opacity: 0.0, active: false }
+            }
+            let curve = fade_curve(pref, true, PREVIEW_GHOST_SPRING, .Fade)
+            let was_active = opacity.is_active(now) && opacity.sample(now).x > TRACK_EPS
+            if was_active {
+                retarget_from_current(mut opacity, 0.0, curve, now)
+            } else {
+                opacity.start_from(motion.Pose { x: 1.0, v: 0.0 }, 0.0, curve, now, TRACK_EPS)
+            }
+            m.ghost_run.set(GhostRun.Active { token: token_opt, start_ns: now, image: owned })
+            m.ghost_opacity.set(opacity)
+        },
+        .Idle => {
+            if pref is .Instant {
+                m.ghost_run.set(GhostRun.Done { token: token_opt })
+                opacity.snap(0.0)
+                m.ghost_opacity.set(opacity)
+                return PreviewGhostPose { show: false, opacity: 0.0, active: false }
+            }
+            let curve = fade_curve(pref, true, PREVIEW_GHOST_SPRING, .Fade)
+            opacity.start_from(motion.Pose { x: 1.0, v: 0.0 }, 0.0, curve, now, TRACK_EPS)
+            m.ghost_run.set(GhostRun.Active { token: token_opt, start_ns: now, image: .None })
+            m.ghost_opacity.set(opacity)
+        },
+        .Pending { image, .. } | .Active { image, .. } => {
+            // A new token retargets from the live fade without snapping to 1.
+            if pref is .Instant {
+                expire_ghost_image(m, image)
+                m.ghost_run.set(GhostRun.Done { token: token_opt })
+                opacity.snap(0.0)
+                m.ghost_opacity.set(opacity)
+                return PreviewGhostPose { show: false, opacity: 0.0, active: false }
+            }
+            let curve = fade_curve(pref, true, PREVIEW_GHOST_SPRING, .Fade)
+            if opacity.is_active(now) {
+                retarget_from_current(mut opacity, 0.0, curve, now)
+            } else {
+                opacity.start_from(motion.Pose { x: 1.0, v: 0.0 }, 0.0, curve, now, TRACK_EPS)
+            }
+            m.ghost_run.set(GhostRun.Active { token: token_opt, start_ns: now, image })
+            m.ghost_opacity.set(opacity)
+        },
+        .Done { .. } => {
+            if pref is .Instant {
+                m.ghost_run.set(GhostRun.Done { token: token_opt })
+                opacity.snap(0.0)
+                m.ghost_opacity.set(opacity)
+                return PreviewGhostPose { show: false, opacity: 0.0, active: false }
+            }
+            let curve = fade_curve(pref, true, PREVIEW_GHOST_SPRING, .Fade)
+            if opacity.is_active(now) {
+                retarget_from_current(mut opacity, 0.0, curve, now)
+            } else {
+                opacity.start_from(motion.Pose { x: 1.0, v: 0.0 }, 0.0, curve, now, TRACK_EPS)
+            }
+            m.ghost_run.set(GhostRun.Active { token: token_opt, start_ns: now, image: .None })
+            m.ghost_opacity.set(opacity)
+        },
+    }
+    let run = m.ghost_run.get()
+    let elapsed = match run {
+        .Active { start_ns, .. } => if now >= start_ns { now - start_ns } else { 0u64 },
+        _ => 0u64,
+    }
+    if elapsed >= PREVIEW_GHOST_HORIZON_NS {
+        let owned: Option<ui.ImageId> = match run {
+            .Active { image, .. } => image,
+            _ => Option<ui.ImageId>.None,
+        }
+        expire_ghost_image(m, owned)
+        m.ghost_run.set(GhostRun.Done { token: token_opt })
+        opacity.snap(0.0)
+        m.ghost_opacity.set(opacity)
+        return PreviewGhostPose { show: false, opacity: 0.0, active: false }
+    }
+    let value = std.f32.clamp(opacity.sample(now).x, 0.0, 1.0)
+    let active = run is .Active { .. }
+    let show = active && value > TRACK_EPS
+    m.ghost_opacity.set(opacity)
+    note_active(m, active)
+    PreviewGhostPose { show, opacity: value, active }
+}
+
+/// Image reveal: single opacity + scale layer, SWIFT enter 0.20 s full,
+/// 120-180 ms fade and snapped scale under Reduced, snapped under Instant.
+pub fn PickerMotion.image_reveal_pose(
+    m: PickerMotion,
+    now: u64,
+    pref: ui.MotionPref,
+    token: Option<u64>,
+    entry_id: Option<u64>,
+) -> RevealPose {
+    let run = m.reveal_run.get()
+    let alpha = m.reveal_alpha.get()
+    let scale = m.reveal_scale.get()
+    let token_value = match token {
+        .Some(t) => t,
+        .None => {
+            if !(run is .Idle) {
+                m.reveal_run.set(RevealRun.Idle)
+                alpha.snap(1.0)
+                scale.snap(1.0)
+                m.reveal_alpha.set(alpha)
+                m.reveal_scale.set(scale)
+            }
+            return RevealPose { alpha: 1.0, scale: 1.0, active: false }
+        },
+    }
+    let token_opt: Option<u64> = .Some(token_value)
+    match run {
+        .Done { token: done_token, .. } if done_token == token_opt => {
+            return RevealPose { alpha: 1.0, scale: 1.0, active: false }
+        },
+        .Active { token: active_token, entry: _, start_ns } if active_token == token_opt => {
+            let horizon = if pref is .Reduced { REDUCED_FADE_HORIZON_NS } else { IMAGE_REVEAL_NS }
+            let elapsed = if now >= start_ns { now - start_ns } else { 0u64 }
+            if elapsed >= horizon {
+                alpha.snap(1.0)
+                scale.snap(1.0)
+                m.reveal_run.set(RevealRun.Done { token: token_opt, entry: entry_id })
+                m.reveal_alpha.set(alpha)
+                m.reveal_scale.set(scale)
+                return RevealPose { alpha: 1.0, scale: 1.0, active: false }
+            }
+            let a = std.f32.clamp(alpha.sample(now).x, 0.0, 1.0)
+            let s = std.f32.clamp(scale.sample(now).x, 0.0, 1.0)
+            m.reveal_alpha.set(alpha)
+            m.reveal_scale.set(scale)
+            note_active(m, true)
+            return RevealPose { alpha: a, scale: s, active: true }
+        },
+        _ => (),
+    }
+
+    if pref is .Instant {
+        alpha.snap(1.0)
+        scale.snap(1.0)
+        m.reveal_run.set(RevealRun.Done { token: token_opt, entry: entry_id })
+        m.reveal_alpha.set(alpha)
+        m.reveal_scale.set(scale)
+        return RevealPose { alpha: 1.0, scale: 1.0, active: false }
+    }
+
+    let continue_pose = match run {
+        .Active { entry: active_entry, .. } => active_entry == entry_id,
+        .Done { .. } | .Idle => false,
+    }
+    let alpha_curve = fade_curve(pref, true, IMAGE_REVEAL_SPRING, .Fade)
+    let scale_curve = resolved_curve(IMAGE_REVEAL_SPRING, pref, .Geometry)
+    if continue_pose {
+        retarget_from_current(mut alpha, 1.0, alpha_curve, now)
+        retarget_from_current(mut scale, 1.0, scale_curve, now)
+    } else {
+        alpha.start_from(motion.Pose { x: 0.0, v: 0.0 }, 1.0, alpha_curve, now, TRACK_EPS)
+        scale.start_from(motion.Pose { x: IMAGE_SCALE_FROM, v: 0.0 }, 1.0, scale_curve, now, TRACK_EPS)
+    }
+    m.reveal_run.set(RevealRun.Active { token: token_opt, entry: entry_id, start_ns: now })
+    let a = std.f32.clamp(alpha.sample(now).x, 0.0, 1.0)
+    let s = std.f32.clamp(scale.sample(now).x, 0.0, 1.0)
+    m.reveal_alpha.set(alpha)
+    m.reveal_scale.set(scale)
+    note_active(m, true)
+    RevealPose { alpha: a, scale: s, active: true }
 }
 
 /// Returns true once on the frame where the palette changed, so styles can snap
 /// instead of morphing across a theme switch.
 pub fn PickerMotion.note_palette(m: PickerMotion, pal: Palette) -> bool {
     let sig = palette_signature(pal)
-    let rt = m.runtime.get()
-    let changed = rt.palette_sig != 0u64 && rt.palette_sig != sig
-    rt.palette_sig = sig
-    m.runtime.set(rt)
+    let misc = m.misc.get()
+    let changed = match misc.palette_sig {
+        .Some(prev) => prev != sig,
+        .None => false,
+    }
+    misc.palette_sig = .Some(sig)
+    m.misc.set(misc)
     changed
 }
 
@@ -786,20 +1196,34 @@ pub fn PickerMotion.note_layout(m: PickerMotion, layout: PickerLayout) -> bool {
         .Grid => 16u64,
         .Trigger => 32u64,
     })
-    let rt = m.runtime.get()
-    let changed = rt.layout_mode != 0u64
-        && (rt.layout_w != layout.width || rt.layout_h != layout.height || rt.layout_mode != mode)
-    rt.layout_w = layout.width
-    rt.layout_h = layout.height
-    rt.layout_mode = mode
-    m.runtime.set(rt)
+    let misc = m.misc.get()
+    let changed = match misc.layout_mode {
+        .Some(prev) => misc.layout_w != layout.width || misc.layout_h != layout.height || prev != mode,
+        .None => false,
+    }
+    misc.layout_w = layout.width
+    misc.layout_h = layout.height
+    misc.layout_mode = .Some(mode)
+    m.misc.set(misc)
     changed
 }
 
 /// Resets per-frame "did I request work" accumulators before the draw pass.
 pub fn PickerMotion.begin_frame(m: PickerMotion, now: u64) {
-    let rt = m.runtime.get()
-    rt.last_now = now
-    rt.needs_frame = false
-    m.runtime.set(rt)
+    let _ = now
+    let misc = m.misc.get()
+    misc.needs_frame = false
+    m.misc.set(misc)
+}
+
+/// Consumes the key-repeat preview-ghost suppression request, keeping the marker
+/// snap request for the next draw.
+pub fn PickerMotion.consume_ghost_suppression(m: PickerMotion) -> bool {
+    let targets = m.selection_targets.get()
+    if targets.request is .Repeat {
+        targets.request = .Snap
+        m.selection_targets.set(targets)
+        return true
+    }
+    false
 }

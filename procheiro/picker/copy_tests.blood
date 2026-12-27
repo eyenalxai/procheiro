@@ -93,7 +93,9 @@ priv fn is_user_content_node(w: ui.Scene<Msg>, s: PickerState, id: ui.Id, text: 
     if id == search_id() && text != SEARCH_PLACEHOLDER { return true }
     let at = s.list.shown()
     for row in at.first..at.end {
-        let title = ui.Id.index(ui.key("root").child("body").child("listpane").child("rows"), row).child("title")
+        if row >= s.visible.len() { continue }
+        let entry_id = s.entries[s.visible[row]].id
+        let title = ui.Id.index(ui.key("root").child("body").child("listpane").child("rows"), entry_id).child("surface").child("title")
         if id == title { return true }
     }
     let preview_text = ui.key("root").child("body").child("preview").child("preview_stage").child("preview_scroll").child("preview_text")

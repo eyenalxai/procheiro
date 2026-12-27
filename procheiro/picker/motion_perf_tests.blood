@@ -1,22 +1,22 @@
 namespace procheiro
 
-priv fn perf_populated() -> PickerState {
+priv fn budget_populated() -> PickerState {
     let s = gallery_state(PickerFonts.builtin(), gallery_entries())
     gallery_text_preview(mut s, "git status --short\n M procheiro/picker/run.blood\n?? scratch.txt")
     s
 }
 
-priv fn perf_step(mut w: ui.Scene<Msg>, s: PickerState, mut sh: ui.Window) -> ui.engine.FrameKind {
+priv fn budget_step(mut w: ui.Scene<Msg>, s: PickerState, mut sh: ui.Window) -> ui.engine.FrameKind {
     w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
 }
 
-priv fn perf_tick(mut w: ui.Scene<Msg>, mut s: PickerState, mut sh: ui.Window, now: u64) -> ui.engine.FrameKind {
+priv fn budget_tick(mut w: ui.Scene<Msg>, mut s: PickerState, mut sh: ui.Window, now: u64) -> ui.engine.FrameKind {
     w.input_with(mut s, ui.Input.Tick { now_ns: now }, draw_picker, on_picker)
     if s.motion.needs_frame() { w.invalidate() }
     w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
 }
 
-priv fn perf_draw_at(
+priv fn budget_draw_at(
     mut w: ui.Scene<Msg>,
     mut s: PickerState,
     mut sh: ui.Window,
@@ -28,7 +28,7 @@ priv fn perf_draw_at(
 }
 
 @budget(max_heap_allocs: 0)
-priv fn perf_warm_draw_loop(mut w: ui.Scene<Msg>, mut s: PickerState, mut sh: ui.Window, base_ns: u64) {
+priv fn budget_warm_draw_loop(mut w: ui.Scene<Msg>, mut s: PickerState, mut sh: ui.Window, base_ns: u64) {
     for i in 0..8u64 {
         w.input_with(mut s, ui.Input.Tick { now_ns: base_ns + (i + 1u64) * 16_666_667u64 }, draw_picker, on_picker)
         w.invalidate()
@@ -37,7 +37,7 @@ priv fn perf_warm_draw_loop(mut w: ui.Scene<Msg>, mut s: PickerState, mut sh: ui
 }
 
 @budget(max_heap_allocs: 0)
-priv fn perf_warm_paint_loop(mut w: ui.Scene<Msg>, mut s: PickerState, mut sh: ui.Window, base_ns: u64) {
+priv fn budget_warm_paint_loop(mut w: ui.Scene<Msg>, mut s: PickerState, mut sh: ui.Window, base_ns: u64) {
     for i in 0..8u64 {
         w.input_with(mut s, ui.Input.Tick { now_ns: base_ns + (i + 1u64) * 16_666_667u64 }, draw_picker, on_picker)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
@@ -45,27 +45,27 @@ priv fn perf_warm_paint_loop(mut w: ui.Scene<Msg>, mut s: PickerState, mut sh: u
 }
 
 test "idle picker has zero active ticks and no unfinished animation" {
-    let s = perf_populated()
+    let s = budget_populated()
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
-    let _ = perf_step(mut w, s, mut sh)
+    let _ = budget_step(mut w, s, mut sh)
     // Run selection and filter motion to completion.
     w.input_with(mut s, ui.Input.Key { key: .Down, mods: ui.Mods {} }, draw_picker, on_picker)
     w.invalidate()
-    let _ = perf_step(mut w, s, mut sh)
-    let _ = perf_tick(mut w, mut s, mut sh, 16_666_667u64)
-    let _ = perf_tick(mut w, mut s, mut sh, 200_000_000u64)
-    let _ = perf_tick(mut w, mut s, mut sh, 500_000_000u64)
-    let _ = perf_tick(mut w, mut s, mut sh, 2_000_000_000u64)
+    let _ = budget_step(mut w, s, mut sh)
+    let _ = budget_tick(mut w, mut s, mut sh, 16_666_667u64)
+    let _ = budget_tick(mut w, mut s, mut sh, 200_000_000u64)
+    let _ = budget_tick(mut w, mut s, mut sh, 500_000_000u64)
+    let _ = budget_tick(mut w, mut s, mut sh, 2_000_000_000u64)
     // Filter transitions also settle and leave nothing active.
     ui.dispatch_with(mut w, mut s, Msg.Filter(.Url), draw_picker, on_picker)
     w.invalidate()
-    let _ = perf_step(mut w, s, mut sh)
+    let _ = budget_step(mut w, s, mut sh)
     for i in 0..6u64 {
-        let _ = perf_tick(mut w, mut s, mut sh, 2_100_000_000u64 + i * 100_000_000u64)
+        let _ = budget_tick(mut w, mut s, mut sh, 2_100_000_000u64 + i * 100_000_000u64)
     }
-    let _ = perf_tick(mut w, mut s, mut sh, 3_000_000_000u64)
+    let _ = budget_tick(mut w, mut s, mut sh, 3_000_000_000u64)
     assert !s.motion.needs_frame()
     assert !w.wants_frame()
     assert w.motion.items.len() == 0u64
@@ -78,57 +78,57 @@ test "idle picker has zero active ticks and no unfinished animation" {
 }
 
 test "idle panel after settle produces idle ticks with zero allocations" {
-    let s = perf_populated()
+    let s = budget_populated()
     s.motion.begin_entrance()
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
-    let _ = perf_step(mut w, s, mut sh)
+    let _ = budget_step(mut w, s, mut sh)
     assert s.motion.mark_entrance_started()
     w.invalidate()
-    let _ = perf_step(mut w, s, mut sh)
-    let _ = perf_tick(mut w, mut s, mut sh, 90_000_000u64)
-    let _ = perf_tick(mut w, mut s, mut sh, 180_000_000u64)
+    let _ = budget_step(mut w, s, mut sh)
+    let _ = budget_tick(mut w, mut s, mut sh, 90_000_000u64)
+    let _ = budget_tick(mut w, mut s, mut sh, 180_000_000u64)
     assert !s.motion.needs_frame()
     assert !w.wants_frame()
     let before = std.perf.heap_allocs()
-    let kind = perf_tick(mut w, mut s, mut sh, 200_000_000u64)
+    let kind = budget_tick(mut w, mut s, mut sh, 200_000_000u64)
     assert kind is .Idle
     assert std.perf.heap_allocs() == before
 }
 
 test "warm draw frames allocate nothing for a populated picker with wrapped preview" {
-    let s = perf_populated()
+    let s = budget_populated()
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
-    let _ = perf_step(mut w, s, mut sh)
-    let _ = perf_draw_at(mut w, mut s, mut sh, 16_666_667u64)
-    let _ = perf_draw_at(mut w, mut s, mut sh, 33_333_334u64)
+    let _ = budget_step(mut w, s, mut sh)
+    let _ = budget_draw_at(mut w, mut s, mut sh, 16_666_667u64)
+    let _ = budget_draw_at(mut w, mut s, mut sh, 33_333_334u64)
     let base = std.perf.heap_allocs()
-    perf_warm_draw_loop(mut w, mut s, mut sh, 50_000_000u64)
+    budget_warm_draw_loop(mut w, mut s, mut sh, 50_000_000u64)
     assert std.perf.heap_allocs() == base
-    assert perf_step(mut w, s, mut sh) is .Idle
+    assert budget_step(mut w, s, mut sh) is .Idle
 }
 
 test "warm engine paint frames allocate nothing after motion starts" {
-    let s = perf_populated()
+    let s = budget_populated()
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
-    let _ = perf_step(mut w, s, mut sh)
+    let _ = budget_step(mut w, s, mut sh)
     // Start a Paint-only filter fill transition and warm its track.
     ui.dispatch_with(mut w, mut s, Msg.Filter(.Url), draw_picker, on_picker)
     w.invalidate()
-    let _ = perf_step(mut w, s, mut sh)
+    let _ = budget_step(mut w, s, mut sh)
     w.input_with(mut s, ui.Input.Tick { now_ns: 16_666_667u64 }, draw_picker, on_picker)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
     let base = std.perf.heap_allocs()
-    perf_warm_paint_loop(mut w, mut s, mut sh, 30_000_000u64)
+    budget_warm_paint_loop(mut w, mut s, mut sh, 30_000_000u64)
     assert std.perf.heap_allocs() == base
 }
 
-priv fn perf_node_count_at(width: f32, height: f32) -> u64 {
+priv fn budget_node_count_at(width: f32, height: f32) -> u64 {
     let s = gallery_state(PickerFonts.builtin(), gallery_long_entries())
     let _ = s.resize(width, height)
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
@@ -140,9 +140,9 @@ priv fn perf_node_count_at(width: f32, height: f32) -> u64 {
 }
 
 test "node count stays under 160 at 720x480 and scales with visible rows" {
-    let small = perf_node_count_at(320.0, 280.0)
-    let base = perf_node_count_at(WINDOW_WIDTH, WINDOW_HEIGHT)
-    let large = perf_node_count_at(1024.0, 768.0)
+    let small = budget_node_count_at(320.0, 280.0)
+    let base = budget_node_count_at(WINDOW_WIDTH, WINDOW_HEIGHT)
+    let large = budget_node_count_at(1024.0, 768.0)
     assert base < 160u64
     assert small < 160u64
     assert large < 160u64
