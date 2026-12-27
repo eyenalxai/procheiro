@@ -1436,8 +1436,10 @@ test "preview has no header, keeps one reserved metadata line, and shows URLs on
     w3.prefer(.Instant)
     let _ = w3.step_with(long_state, mut sh3, ui.OutlineText {}, draw_picker)
     let clipped = picker_text_of(w3, picker_preview_text_id()) ?? ""
-    assert clipped.ends_with("…")
-    assert clipped.len() <= 1024u64 + 3u64
+    assert clipped.contains("\n")
+    let compact_url = clipped.replace("\n", "")
+    assert compact_url.ends_with("…")
+    assert compact_url.len() <= 1024u64 + 3u64
     let long_meta = format_byte_size(long_url_text.len())
     assert picker_text_of(w3, picker_preview_pmeta_id()) == .Some(long_meta)
 
@@ -1459,8 +1461,110 @@ test "preview has no header, keeps one reserved metadata line, and shows URLs on
     w4.prefer(.Instant)
     let _ = w4.step_with(text_state, mut sh4, ui.OutlineText {}, draw_picker)
     let clipped_text = picker_text_of(w4, picker_preview_text_id()) ?? ""
-    assert clipped_text.ends_with("…")
-    assert clipped_text.len() <= 8192u64 + 3u64
+    assert clipped_text.contains("\n")
+    let compact_text = clipped_text.replace("\n", "")
+    assert compact_text.ends_with("…")
+    assert compact_text.len() <= 8192u64 + 3u64
+}
+
+test "text previews wrap at the settled measure break tokens scroll and avoid fade masks" {
+    let long_token: str = ""
+    for _ in 0..4000u64 { long_token.push("a") }
+    let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
+    entries.push(picker_meta_entry(1u64, .Text, long_token, false, .Some("foot"), .None, long_token.len()))
+    let state = boot(move entries)
+    let _ = state.resize(1024.0, 768.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(512u64, 1024.0, 768.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    let preview_scroll_id = ui.key("root").child("body").child("preview").child("preview_scroll")
+    let preview_text_id = ui.key("root").child("body").child("preview").child("preview_scroll").child("preview_text")
+    let scroll_rect = picker_rect_of(w, preview_scroll_id)
+    let text_rect = picker_rect_of(w, preview_text_id)
+    let inner_width = preview_content_width(state.layout.preview_width)
+    assert inner_width == 592.0
+    assert scroll_rect.h > 0.0
+    assert text_rect.w > 0.0
+    assert text_rect.w <= inner_width
+    assert text_rect.w < inner_width
+    let rendered_char = TYPE_PREVIEW_SIZE * 7.0 / 13.0
+    assert text_rect.w >= PREVIEW_MEASURE_RANGE_MIN.to_f32() * rendered_char - 0.01
+    assert text_rect.w <= PREVIEW_MEASURE_RANGE_MAX.to_f32() * rendered_char + 0.01
+    let text = picker_text_of(w, preview_text_id) ?? ""
+    assert text.contains("\n")
+    let lines = text.split("\n")
+    assert lines.len() >= 3u64
+    for line in lines {
+        assert line.len() <= PREVIEW_MEASURE_RANGE_MAX
+    }
+    assert text_rect.h > scroll_rect.h
+    let before_y = text_rect.y
+    w.input_with(mut state, ui.Input.Wheel {
+        x: scroll_rect.x + scroll_rect.w * 0.5
+        y: scroll_rect.y + scroll_rect.h * 0.5
+        dy: 24.0
+    }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    let after_y = picker_rect_of(w, preview_text_id).y
+    assert after_y < before_y
+    let scroll_style = picker_style_of(w, preview_scroll_id)
+    assert scroll_style.scroll_fade_top == 0u8
+    assert w.slab.v.decl.slides.len() == 0u64
+    let text_style = picker_style_of(w, preview_text_id)
+    assert text_style.font == preview_font(state.fonts)
+    assert text_style.font.line_height == 0.0
+}
+
+test "image preview reserves the responsive box without upscaling and keeps metadata at the bottom" {
+    let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
+    entries.push(picker_meta_entry(10u64, .Image, "screenshot.png", true, .Some("grim"), .Some(picker_image_info()), 25u64))
+    let ready = boot(move entries)
+    let _ = ready.mark_preview_fetching()
+    ready.apply_preview(procheiro_core.PreviewInfo {
+        entry: picker_meta_entry(10u64, .Image, "screenshot.png", true, .Some("grim"), .Some(picker_image_info()), 25u64)
+        text: .None
+        thumbnail_base64: .Some("AA==")
+        thumbnail_mime: .Some("image/png")
+    })
+    assert ready.mark_decode_started(2u64)
+    ready.complete_image_upload(ui.ImageId { raw: 7u32 }, 160.0, 100.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(ready, mut sh, ui.OutlineText {}, draw_picker)
+    let thumb = ui.key("root").child("body").child("preview").child("thumb")
+    let thumb_rect = picker_rect_of(w, thumb)
+    let preview_rect = picker_rect_of(w, picker_preview_id())
+    assert thumb_rect.w == 160.0
+    assert thumb_rect.h == 100.0
+    assert thumb_rect.x >= preview_rect.x + PREVIEW_PADDING - 0.01
+    assert thumb_rect.y >= preview_rect.y + PREVIEW_PADDING - 0.01
+    assert thumb_rect.x + thumb_rect.w <= preview_rect.x + preview_rect.w - PREVIEW_PADDING + 0.01
+    assert thumb_rect.y + thumb_rect.h <= preview_rect.y + preview_rect.h - PREVIEW_PADDING - META_LINE_HEIGHT - PREVIEW_GAP + 0.01
+    let meta_rect = picker_rect_of(w, picker_preview_pmeta_id())
+    assert meta_rect.h == META_LINE_HEIGHT
+    assert meta_rect.y + meta_rect.h <= preview_rect.y + preview_rect.h - PREVIEW_PADDING + 0.01
+    assert meta_rect.y + meta_rect.h >= preview_rect.y + preview_rect.h - PREVIEW_PADDING - 0.01
+
+    // Loading reserves the capped media box at 1024x768 so the meta line stays put.
+    let loading_entries: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
+    loading_entries.push(picker_meta_entry(11u64, .Image, "shot.png", false, .Some("grim"), .Some(picker_image_info()), 25u64))
+    let loading = boot(move loading_entries)
+    let _ = loading.resize(1024.0, 768.0)
+    let sh2 = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w2 = ui.Scene.open<Msg>(512u64, 1024.0, 768.0)
+    w2.prefer(.Instant)
+    let _ = w2.step_with(loading, mut sh2, ui.OutlineText {}, draw_picker)
+    let loading_id = ui.key("root").child("body").child("preview").child("thumb_loading")
+    let loading_rect = picker_rect_of(w2, loading_id)
+    assert loading_rect.w == 592.0
+    assert loading_rect.h == 480.0
+    let preview_rect2 = picker_rect_of(w2, picker_preview_id())
+    let meta_rect2 = picker_rect_of(w2, picker_preview_pmeta_id())
+    assert meta_rect2.h == META_LINE_HEIGHT
+    assert meta_rect2.y + meta_rect2.h <= preview_rect2.y + preview_rect2.h - PREVIEW_PADDING + 0.01
+    assert meta_rect2.y + meta_rect2.h >= preview_rect2.y + preview_rect2.h - PREVIEW_PADDING - 0.01
 }
 
 test "image preview states use Loading image... and Image preview unavailable with one metadata line" {

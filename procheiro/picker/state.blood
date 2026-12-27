@@ -3,15 +3,13 @@
 /// the shared client transport.
 namespace procheiro
 
-priv const PREVIEW_IMAGE_WIDTH: u32 = 340u32
-priv const PREVIEW_IMAGE_HEIGHT: u32 = 200u32
 priv const SEARCH_LIMIT: u64 = 50u64
 
 priv const LIST_OVERSCAN: f32 = 0.0
 pub const PREVIEW_TEXT_LIMIT: u64 = 8192u64
 pub const PREVIEW_URL_LIMIT: u64 = 1024u64
 
-/// Current fixed preview decode box. PROCH-48 replaces this with the responsive media box.
+/// Responsive preview decode box computed from the active preview plate.
 @derive(Copy, Eq, Show)
 pub struct PreviewBox {
     pub width: u32
@@ -187,12 +185,23 @@ pub fn PreviewPresentation.message(p: PreviewPresentation) -> Option<str> {
     }
 }
 
+@derive(Copy, Eq, Show)
+pub struct ReadyImage {
+    pub image_id: ui.ImageId
+    pub width: f32
+    pub height: f32
+}
+
 pub struct PreviewState {
     priv entry_id: Option<u64>
     priv stage: PreviewStage
     priv text: Option<str>
     priv thumbnail_base64: Option<str>
     priv error: Option<str>
+    /// Prior upload kept visible while a resize-driven replacement decode is in flight.
+    priv retained: Option<ReadyImage>
+    /// True when a layout resize invalidated the in-flight decode outcome.
+    priv decode_invalidated: bool
 }
 
 priv fn PreviewState.idle() -> PreviewState {
@@ -202,6 +211,8 @@ priv fn PreviewState.idle() -> PreviewState {
         text: .None
         thumbnail_base64: .None
         error: .None
+        retained: .None
+        decode_invalidated: false
     }
 }
 
@@ -212,6 +223,8 @@ priv fn PreviewState.for_entry(entry_id: u64) -> PreviewState {
         text: .None
         thumbnail_base64: .None
         error: .None
+        retained: .None
+        decode_invalidated: false
     }
 }
 
@@ -220,10 +233,18 @@ pub fn PreviewState.entry_id(s: PreviewState) -> Option<u64> { s.entry_id }
 pub fn PreviewState.text(s: PreviewState) -> Option<str> { s.text.clone() }
 pub fn PreviewState.error(s: PreviewState) -> Option<str> { s.error.clone() }
 
-pub fn PreviewState.image_id(s: PreviewState) -> Option<ui.ImageId> {
+/// The image currently shown for this preview: the ready upload or the retained old upload.
+pub fn PreviewState.display_image(s: PreviewState) -> Option<ReadyImage> {
     match s.stage {
-        .ImageReady { image_id, .. } => .Some(image_id),
-        .Idle | .NeedFetch | .Fetching | .TextReady | .ImageNeedDecode | .ImageDecoding { .. } | .Failed => .None,
+        .ImageReady { image_id, width, height } => .Some(ReadyImage { image_id, width, height }),
+        .Idle | .NeedFetch | .Fetching | .TextReady | .ImageNeedDecode | .ImageDecoding { .. } | .Failed => s.retained,
+    }
+}
+
+pub fn PreviewState.image_id(s: PreviewState) -> Option<ui.ImageId> {
+    match s.display_image() {
+        .Some(image) => .Some(image.image_id),
+        .None => .None,
     }
 }
 
@@ -443,9 +464,14 @@ pub fn PickerState.preview_presentation(s: PickerState) -> PreviewPresentation {
     let kind = s.entries[ix].kind
     match kind {
         .Image => match s.preview.stage {
-            .ImageReady { .. } => .ImageReady,
             .Failed => .ImageUnavailable,
-            .Idle | .NeedFetch | .Fetching | .TextReady | .ImageNeedDecode | .ImageDecoding { .. } => .ImageLoading,
+            .ImageReady { .. } => .ImageReady,
+            .Idle | .NeedFetch | .Fetching | .TextReady | .ImageNeedDecode | .ImageDecoding { .. } => {
+                match s.preview.display_image() {
+                    .Some(_) => .ImageReady,
+                    .None => .ImageLoading,
+                }
+            },
         },
         .Url => .Url,
         .Text | .File => match s.preview.stage {
@@ -455,9 +481,19 @@ pub fn PickerState.preview_presentation(s: PickerState) -> PreviewPresentation {
     }
 }
 
+/// Active preview plate size: Side/Stacked panes use their reserved pane geometry;
+/// Collapsed uses the body preview sheet below search.
+pub fn PickerState.preview_plate_size(s: PickerState) -> (f32, f32) {
+    match s.layout.preview_mode {
+        .Side | .Stacked => (s.layout.preview_width, s.layout.preview_height),
+        .Collapsed => (s.layout.content_width, s.layout.sheet_height),
+    }
+}
+
+/// Reserved preview media box from the responsive plate viewport and padding.
 pub fn PickerState.preview_box(s: PickerState) -> PreviewBox {
-    let _ = s
-    PreviewBox { width: PREVIEW_IMAGE_WIDTH, height: PREVIEW_IMAGE_HEIGHT }
+    let (plate_width, plate_height) = s.preview_plate_size()
+    preview_media_box(plate_width, plate_height)
 }
 
 /// Footer status copy; empty when idle and never daemon or protocol diagnostics.
@@ -483,10 +519,49 @@ priv fn reset_preview_for(mut s: PickerState, entry_id: Option<u64>) {
         .ImageReady { image_id, .. } => note_stale_image(mut s, image_id),
         .Idle | .NeedFetch | .Fetching | .TextReady | .ImageNeedDecode | .ImageDecoding { .. } | .Failed => (),
     }
+    match s.preview.retained {
+        .Some(image) => note_stale_image(mut s, image.image_id),
+        .None => (),
+    }
     s.preview = match entry_id {
         .Some(id) => PreviewState.for_entry(id),
         .None => PreviewState.idle(),
     }
+}
+
+/// Layout resize invalidation: keep a ready upload visible while a replacement decode is
+/// pending, and mark an in-flight decode outcome stale so only the latest box survives.
+priv fn PickerState.invalidate_preview_decode(mut s: PickerState) {
+    match s.preview.stage {
+        .ImageReady { image_id, width, height } => {
+            s.preview.retained = .Some(ReadyImage { image_id, width, height })
+            s.preview.stage = .ImageNeedDecode
+            s.preview.decode_invalidated = false
+        }
+        .ImageDecoding { .. } => s.preview.decode_invalidated = true,
+        .Idle | .NeedFetch | .Fetching | .TextReady | .ImageNeedDecode | .Failed => (),
+    }
+}
+
+/// Releases any uploaded image and returns image work to a fresh decode on next activation.
+priv fn PickerState.hide_preview_work(mut s: PickerState) {
+    match s.preview.stage {
+        .ImageReady { image_id, .. } => {
+            note_stale_image(mut s, image_id)
+            s.preview.stage = .ImageNeedDecode
+        }
+        .ImageDecoding { .. } => s.preview.stage = .ImageNeedDecode,
+        .Fetching => s.preview.stage = .NeedFetch,
+        .Idle | .NeedFetch | .TextReady | .ImageNeedDecode | .Failed => (),
+    }
+    match s.preview.retained {
+        .Some(image) => {
+            note_stale_image(mut s, image.image_id)
+            s.preview.retained = .None
+        }
+        .None => (),
+    }
+    s.preview.decode_invalidated = false
 }
 
 priv fn PickerState.rebuild_list(mut s: PickerState, offset: i64) {
@@ -559,6 +634,7 @@ pub fn PickerState.resize(mut s: PickerState, width: f32, height: f32) -> bool {
     let next = layout_picker(width, height, s.filter_metrics)
     if next.width == s.layout.width && next.height == s.layout.height { return false }
     s.apply_layout(next)
+    s.invalidate_preview_decode()
     true
 }
 
@@ -566,9 +642,12 @@ pub fn PickerState.resize(mut s: PickerState, width: f32, height: f32) -> bool {
 /// Returns true when the metrics changed (draw should refresh chip widths).
 pub fn PickerState.set_filter_metrics(mut s: PickerState, metrics: FilterMetrics) -> bool {
     if FilterMetrics.same(s.filter_metrics, metrics) { return false }
+    let old_box = s.preview_box()
     s.filter_metrics = metrics
     let next = layout_picker(s.layout.width, s.layout.height, metrics)
     s.apply_layout(next)
+    let new_box = s.preview_box()
+    if old_box != new_box { s.invalidate_preview_decode() }
     true
 }
 
@@ -672,13 +751,25 @@ pub fn PickerState.mark_preview_fetching(mut s: PickerState) -> bool {
     true
 }
 
+priv fn PickerState.fail_image_preview(mut s: PickerState, message: str) {
+    match s.preview.retained {
+        .Some(image) => note_stale_image(mut s, image.image_id),
+        .None => (),
+    }
+    s.preview.retained = .None
+    s.preview.decode_invalidated = false
+    s.preview.stage = .Failed
+    s.preview.error = .Some(message.clone())
+}
+
 pub fn PickerState.preview_request_failed(mut s: PickerState, message: str) {
     match s.preview.stage {
         .NeedFetch | .Fetching => {
             s.preview.stage = .Failed
             s.preview.error = .Some(message.clone())
         }
-        .Idle | .TextReady | .ImageNeedDecode | .ImageDecoding { .. } | .ImageReady { .. } | .Failed => (),
+        .ImageNeedDecode | .ImageDecoding { .. } => s.fail_image_preview(message),
+        .Idle | .TextReady | .ImageReady { .. } | .Failed => (),
     }
 }
 
@@ -699,9 +790,9 @@ pub fn PickerState.apply_preview(mut s: PickerState, move info: procheiro_core.P
     }
     if has_thumbnail {
         s.preview.stage = .ImageNeedDecode
+        s.preview.decode_invalidated = false
     } else if is_image {
-        s.preview.stage = .Failed
-        s.preview.error = .Some(PREVIEW_IMAGE_UNAVAILABLE)
+        s.fail_image_preview(PREVIEW_IMAGE_UNAVAILABLE)
     } else {
         s.preview.stage = .TextReady
     }
@@ -729,6 +820,7 @@ pub fn PickerState.mark_decode_started(mut s: PickerState, job_id: u64) -> bool 
     if !s.preview_active() { return false }
     if !(s.preview.stage is .ImageNeedDecode) { return false }
     s.preview.stage = .ImageDecoding { job_id }
+    s.preview.decode_invalidated = false
     true
 }
 
@@ -744,11 +836,15 @@ pub fn PickerState.accept_decode_outcome(mut s: PickerState, move outcome: Decod
         .Idle | .NeedFetch | .Fetching | .TextReady | .ImageNeedDecode | .ImageReady { .. } | .Failed => return .Stale,
     }
     if expected != outcome.job_id || s.preview.entry_id != .Some(outcome.entry_id) { return .Stale }
+    if s.preview.decode_invalidated {
+        s.preview.decode_invalidated = false
+        s.preview.stage = .ImageNeedDecode
+        return .Stale
+    }
     match outcome.image {
         .Some(image) => .Image(image),
         .None => {
-            s.preview.stage = .Failed
-            s.preview.error = .Some(PREVIEW_IMAGE_UNAVAILABLE)
+            s.fail_image_preview(PREVIEW_IMAGE_UNAVAILABLE)
             .Failed
         }
     }
@@ -756,9 +852,14 @@ pub fn PickerState.accept_decode_outcome(mut s: PickerState, move outcome: Decod
 
 pub fn PickerState.complete_image_upload(mut s: PickerState, image_id: ui.ImageId, width: f32, height: f32) {
     if image_id.is_none() {
-        s.preview.stage = .Failed
-        s.preview.error = .Some(PREVIEW_IMAGE_UNAVAILABLE)
+        s.fail_image_preview(PREVIEW_IMAGE_UNAVAILABLE)
     } else {
+        match s.preview.retained {
+            .Some(image) => note_stale_image(mut s, image.image_id),
+            .None => (),
+        }
+        s.preview.retained = .None
+        s.preview.decode_invalidated = false
         s.preview.stage = .ImageReady { image_id, width, height }
         s.preview.error = .None
     }
@@ -829,15 +930,7 @@ pub fn PickerState.mark_daemon_unavailable(mut s: PickerState, message: str) {
 priv fn set_preview_shown(mut s: PickerState, shown: bool) {
     s.preview_visibility = if shown { .Shown } else { .Hidden }
     if shown { return }
-    match s.preview.stage {
-        .ImageReady { image_id, .. } => {
-            note_stale_image(mut s, image_id)
-            s.preview.stage = .ImageNeedDecode
-        }
-        .ImageDecoding { .. } => s.preview.stage = .ImageNeedDecode,
-        .Fetching => s.preview.stage = .NeedFetch,
-        .Idle | .NeedFetch | .TextReady | .ImageNeedDecode | .Failed => (),
-    }
+    s.hide_preview_work()
 }
 
 priv fn on_query(mut s: PickerState, next: str) {
@@ -907,6 +1000,7 @@ priv fn on_toggle_preview(mut s: PickerState) {
         // untouched so resizing back to Side/Stacked restores the previous intent.
         if s.preview_sheet_open {
             s.preview_sheet_open = false
+            s.hide_preview_work()
         } else {
             s.preview_sheet_open = true
             s.filter_sheet_open = false
@@ -926,7 +1020,10 @@ priv fn on_toggle_filter_sheet(mut s: PickerState) {
         return
     }
     s.filter_sheet_open = !s.filter_sheet_open
-    if s.filter_sheet_open { s.preview_sheet_open = false }
+    if s.filter_sheet_open {
+        if s.preview_sheet_open { s.hide_preview_work() }
+        s.preview_sheet_open = false
+    }
     s.last_action = .Some("filters")
     s.key_events += 1u64
 }
@@ -997,6 +1094,7 @@ priv fn on_toggle_help(mut s: PickerState) {
         s.last_action = .Some("close_help")
     } else {
         s.help_open = true
+        if s.preview_sheet_open { s.hide_preview_work() }
         s.preview_sheet_open = false
         s.filter_sheet_open = false
         s.last_action = .Some("help")
@@ -1012,6 +1110,7 @@ priv fn on_escape(mut s: PickerState) -> bool {
         return true
     }
     if s.preview_sheet_open || s.filter_sheet_open {
+        if s.preview_sheet_open { s.hide_preview_work() }
         s.preview_sheet_open = false
         s.filter_sheet_open = false
         s.last_action = .Some("close_sheet")

@@ -806,6 +806,10 @@ test "collapsed preview sheet takes the content area below search with usable pr
     assert scroll.h >= 80.0
     assert layout_rect_inside(sheet, scroll)
     assert layout_rect_of(w, id_preview_text()) is .Some(_)
+    let sheet_meta = layout_rect_of(w, ui.key("root").child("preview_sheet").child("pmeta")) ?? ui.Rect.zero()
+    assert sheet_meta.h == META_LINE_HEIGHT
+    assert sheet_meta.y + sheet_meta.h <= sheet.y + sheet.h - PREVIEW_PADDING + 0.01
+    assert sheet_meta.y + sheet_meta.h >= sheet.y + sheet.h - PREVIEW_PADDING - 0.01
     w.input_with(mut s, plain(.Escape), draw_picker, on_picker)
     assert !s.preview_sheet_open
     assert s.run_state is .Running
