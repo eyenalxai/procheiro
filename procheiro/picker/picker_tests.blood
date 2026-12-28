@@ -1883,6 +1883,8 @@ test "keyboard Enter activates focused controls and open sheets isolate list sho
     assert help_state.help_open
     help_w.input_with(mut help_state, plain(.Enter), draw_picker, on_picker)
     help_w.input_with(mut help_state, plain(.Delete), draw_picker, on_picker)
+    ui.dispatch_with(mut help_w, mut help_state, Msg.DownRepeat, draw_picker, on_picker)
+    ui.dispatch_with(mut help_w, mut help_state, Msg.HomeRepeat, draw_picker, on_picker)
     assert help_state.pending_actions.is_empty()
     assert help_state.run_state is .Running
     assert help_state.selected == 0u64
@@ -1901,6 +1903,8 @@ test "keyboard Enter activates focused controls and open sheets isolate list sho
     let _ = sheet_w.step_with(sheet_state, mut sheet_sh, ui.OutlineText {}, draw_picker)
     sheet_w.input_with(mut sheet_state, plain(.Down), draw_picker, on_picker)
     sheet_w.input_with(mut sheet_state, plain(.Enter), draw_picker, on_picker)
+    ui.dispatch_with(mut sheet_w, mut sheet_state, Msg.DownRepeat, draw_picker, on_picker)
+    ui.dispatch_with(mut sheet_w, mut sheet_state, Msg.EndRepeat, draw_picker, on_picker)
     assert sheet_state.selected == 0u64
     assert sheet_state.pending_actions.is_empty()
     assert sheet_state.run_state is .Running
@@ -2047,6 +2051,8 @@ test "collapsed preview sheet refocuses search and ignores Ctrl+/ while filter s
     assert state.preview_sheet_open
     assert state.focus_target == FocusTarget.Search
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    ui.dispatch_with(mut w, mut state, Msg.DownRepeat, draw_picker, on_picker)
+    assert state.selected == 0u64
     assert w.focused() == search_id()
     let preview_sheet = ui.key("window").child("root").child("preview_sheet")
     assert picker_has_node(w, preview_sheet)

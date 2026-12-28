@@ -916,6 +916,12 @@ pub fn PickerState.apply_search(mut s: PickerState, move results: procheiro_core
     s.refresh_after_update(prev_id, policy)
 }
 
+/// Whether help/preview/filter sheet owns keys and isolates background shortcuts.
+pub fn PickerState.sheet_owns_keys(s: PickerState) -> bool {
+    s.help_open || s.preview_sheet_active()
+        || (s.filter_sheet_open && s.layout.filter_layout is .Trigger)
+}
+
 /// Whether the transient Collapsed preview sheet is currently mounted.
 pub fn PickerState.preview_sheet_active(s: PickerState) -> bool {
     s.preview_sheet_open && s.layout.preview_mode is .Collapsed
@@ -1142,12 +1148,10 @@ pub fn PickerState.mark_daemon_unavailable(mut s: PickerState, message: str) {
         .NeedFetch | .Fetching => s.preview.stage = .Failed,
         .Idle | .TextReady | .ImageNeedDecode | .ImageDecoding { .. } | .ImageReady { .. } | .Failed => (),
     }
-    let sheet_open = s.help_open || s.preview_sheet_active()
-        || (s.filter_sheet_open && s.layout.filter_layout is .Trigger)
-    if sheet_open {
-        s.normalize_focus()
-    } else {
+    if !s.sheet_owns_keys() {
         s.focus_target = .Search
+    } else {
+        s.normalize_focus()
     }
 }
 
@@ -1404,27 +1408,27 @@ pub fn on_picker(mut s: PickerState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> 
         .PageDown => on_page(mut s, 1i64, "pagedown"),
         .Home => on_endpoint(mut s, false, "home"),
         .End => on_endpoint(mut s, true, "end"),
-        .UpRepeat => {
+        .UpRepeat => if !s.sheet_owns_keys() {
             s.motion.request_repeat_snap()
             on_move(mut s, -1i64, "up")
         },
-        .DownRepeat => {
+        .DownRepeat => if !s.sheet_owns_keys() {
             s.motion.request_repeat_snap()
             on_move(mut s, 1i64, "down")
         },
-        .PageUpRepeat => {
+        .PageUpRepeat => if !s.sheet_owns_keys() {
             s.motion.request_repeat_snap()
             on_page(mut s, -1i64, "pageup")
         },
-        .PageDownRepeat => {
+        .PageDownRepeat => if !s.sheet_owns_keys() {
             s.motion.request_repeat_snap()
             on_page(mut s, 1i64, "pagedown")
         },
-        .HomeRepeat => {
+        .HomeRepeat => if !s.sheet_owns_keys() {
             s.motion.request_repeat_snap()
             on_endpoint(mut s, false, "home")
         },
-        .EndRepeat => {
+        .EndRepeat => if !s.sheet_owns_keys() {
             s.motion.request_repeat_snap()
             on_endpoint(mut s, true, "end")
         },

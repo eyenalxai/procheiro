@@ -751,8 +751,7 @@ priv fn draw_preview_stage(
 priv fn draw_search_bar(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayout, st: PickerStyles) {
     let include_mode = !(layout.filter_layout is .Row) || s.preview_sheet_active() || s.help_open
     let focused = s.focus_target == FocusTarget.Search
-    let sheet_open = s.help_open || s.preview_sheet_active()
-        || (s.filter_sheet_open && layout.filter_layout is .Trigger)
+    let sheet_open = s.sheet_owns_keys()
     v.row("searchbar", ui.Box { w: .Fill, h: .Fixed(SEARCH_ROW_HEIGHT), align: .Center, gap: SEARCH_ROW_GAP, style: st.panel_rise }) { v =>
         let field_style = if focused { st.search_focus } else { st.search }
         v.field("search", SEARCH_PLACEHOLDER, s.query, ui.FieldSpec { w: .Fill, h: .Fixed(PICKER_TARGET), style: field_style }) { move next => .Query(move next) }
@@ -1275,8 +1274,7 @@ priv fn draw_root_contents(
     removal: RemovalPose,
     loading: bool,
 ) {
-    let sheet_open = s.help_open || s.preview_sheet_active()
-        || (s.filter_sheet_open && layout.filter_layout is .Trigger)
+    let sheet_open = s.sheet_owns_keys()
     v.key(.Escape, ui.Mods {}, Msg.Esc)
     v.key(.F { n: 1u8 }, ui.Mods {}, Msg.ToggleHelp)
     // Ctrl+/ closes an open preview sheet, or toggles when no other sheet owns keys.
