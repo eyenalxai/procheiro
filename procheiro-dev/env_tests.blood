@@ -1,0 +1,106 @@
+namespace procheiro_dev
+
+priv fn env_text(entries: Vec<str>) -> str {
+    let joined: str = std.text.join(entries, "\n")
+    joined
+}
+
+priv fn pairs_keys_values(pairs: [(str, str)]) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity<str>(pairs.len())
+    for pair in pairs {
+        out.push("${pair.0}=${pair.1}")
+    }
+    out
+}
+
+test "environment builder removes, replaces, and appends entries" {
+    let pairs: [(str, str); 3] = [("PATH", "/bin"), ("WAYLAND_DISPLAY", "wayland-9"), ("DISPLAY", ":0")]
+    let unset: [str; 2] = ["DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE"]
+    let set: [(str, str); 2] = [("WAYLAND_DISPLAY", "wayland-1"), ("BLOOD_JOBS", "1")]
+    let entries: Vec<str> = build_env_entries(pairs, unset, set)
+    assert entries.len() == 3u64
+    assert entries[0u64] == "PATH=/bin"
+    assert entries[1u64] == "WAYLAND_DISPLAY=wayland-1"
+    assert entries[2u64] == "BLOOD_JOBS=1"
+}
+
+test "sandbox environment pairs apply typed mode and explicit overrides" {
+    let dirs = SandboxDirs {
+        run: "/tmp/run"
+        state: "/tmp/state"
+        config: "/tmp/config"
+        home: "/tmp/home"
+        cache: "/tmp/cache"
+    }
+    let pairs: Vec<(str, str)> = sandbox_env_pairs(dirs, .Some("wayland-1"), true, .Normal, "pixman", "1", [])
+    let joined: str = std.text.join(pairs_keys_values(pairs), "\n")
+    assert joined.contains("XDG_RUNTIME_DIR=/tmp/run")
+    assert joined.contains("WAYLAND_DISPLAY=wayland-1")
+    assert joined.contains("WLR_BACKENDS=headless")
+    assert !joined.contains("PROCHEIRO_HARNESS_MODE")
+    let harness_pairs: Vec<(str, str)> = sandbox_env_pairs(dirs, .None, false, .Harness, "pixman", "1", [])
+    let harness_joined: str = std.text.join(pairs_keys_values(harness_pairs), "\n")
+    assert harness_joined.contains("PROCHEIRO_HARNESS_MODE=1")
+    assert !harness_joined.contains("WAYLAND_DISPLAY=")
+    assert !harness_joined.contains("WLR_BACKENDS=")
+}
+
+test "host environment filtering removes session and PROCHEIRO controls then applies intended values" {
+    let host_pairs: [(str, str); 9] = [
+        ("PATH", "/bin"),
+        ("DISPLAY", ":0"),
+        ("WAYLAND_DISPLAY", "wayland-9"),
+        ("WAYLAND_SOCKET", "7"),
+        ("SWAYSOCK", "/run/sway.sock"),
+        ("I3SOCK", "/run/i3.sock"),
+        ("HYPRLAND_INSTANCE_SIGNATURE", "sig"),
+        ("PROCHEIRO_PICKER_MOTION", "reduced"),
+        ("PROCHEIRO_UNKNOWN_CONTROL", "1"),
+    ]
+    let map: std.sys.EnvMap = std.sys.EnvMap.from(host_pairs)?
+    provide { std.sys.Env.Fixed(move map) } {
+        let set: [(str, str); 2] = [
+            ("PROCHEIRO_HARNESS_MODE", "0"),
+            ("PROCHEIRO_PICKER_SIZE", "320x280"),
+        ]
+        let all: str = env_text(host_env_entries(ISOLATED_ENV_UNSET, set))
+        assert all.contains("PATH=/bin")
+        assert all.contains("PROCHEIRO_HARNESS_MODE=0")
+        assert all.contains("PROCHEIRO_PICKER_SIZE=320x280")
+        assert !all.contains("DISPLAY=")
+        assert !all.contains("WAYLAND_DISPLAY=")
+        assert !all.contains("WAYLAND_SOCKET=")
+        assert !all.contains("SWAYSOCK=")
+        assert !all.contains("I3SOCK=")
+        assert !all.contains("HYPRLAND_INSTANCE_SIGNATURE=")
+        assert !all.contains("PROCHEIRO_PICKER_MOTION=")
+        assert !all.contains("PROCHEIRO_UNKNOWN_CONTROL=")
+    }
+}
+
+test "sandbox environment entries strip ambient PROCHEIRO picker controls" {
+    let host_pairs: [(str, str); 5] = [
+        ("PATH", "/bin"),
+        ("PROCHEIRO_HARNESS_MODE", "1"),
+        ("PROCHEIRO_PICKER_MOTION", "instant"),
+        ("PROCHEIRO_PICKER_SIZE", "640x400"),
+        ("PROCHEIRO_PICKER_TRACE", "1"),
+    ]
+    let map: std.sys.EnvMap = std.sys.EnvMap.from(host_pairs)?
+    let dirs = SandboxDirs {
+        run: "/tmp/run"
+        state: "/tmp/state"
+        config: "/tmp/config"
+        home: "/tmp/home"
+        cache: "/tmp/cache"
+    }
+    provide { std.sys.Env.Fixed(move map) } {
+        let entries: Vec<str> = sandbox_env_entries(dirs, .Some("wayland-1"), true, .Normal, "pixman", "1", [])
+        let all: str = env_text(entries)
+        assert all.contains("WAYLAND_DISPLAY=wayland-1")
+        assert !all.contains("PROCHEIRO_HARNESS_MODE=")
+        assert !all.contains("PROCHEIRO_PICKER_MOTION=")
+        assert !all.contains("PROCHEIRO_PICKER_SIZE=")
+        assert !all.contains("PROCHEIRO_PICKER_TRACE=")
+    }
+}

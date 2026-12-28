@@ -2,10 +2,6 @@
 /// headless Sway ext/wlr clipboard roundtrips.
 namespace procheiro_dev
 
-priv fn headless_usage() -> str {
-    "usage: procheiro-dev headless\n"
-}
-
 priv const SCRIPTED_TINY_PNG_B64: str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="
 
 
@@ -83,7 +79,7 @@ priv fn scripted_execute(
     dirs: SandboxDirs,
     watcher: std.sys.SignalWatcher,
     mut stop: StopState,
-) -> ScriptedRun needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Signals } {
+) -> ScriptedRun needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Signals } {
     let tmp: str = tools.tmp.clone()
     let compositor_bin: str = tools.compositor_bin.clone()
     let harness_bin: str = tools.harness_bin.clone()
@@ -91,11 +87,11 @@ priv fn scripted_execute(
     let srv_log: str = std.path.join(tmp, "srv.log")
     let client_log: str = std.path.join(tmp, "client.log")
     let out_path: str = std.path.join(tmp, "out.bin")
-    remove_path_quiet(srv_log)
-    remove_path_quiet(client_log)
-    remove_path_quiet(out_path)
+    remove_path_best_effort(srv_log)
+    remove_path_best_effort(client_log)
+    remove_path_best_effort(out_path)
     let server_cmd: std.sys.Command = make_command(compositor_bin, ["wayland-1", scenario.clone()])
-    let server_env: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), false, false, "pixman", "1")
+    let server_env: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), false, .Normal, "pixman", "1")
     server_cmd.env = .Some(server_env)
     let spawned: Result<std.sys.IoChild, std.sys.IoError> = spawn_redirect(server_cmd, srv_log, true, "")
     let child: std.sys.IoChild = match spawned {
@@ -118,13 +114,13 @@ priv fn scripted_execute(
         }
     }
     let harness_cmd: std.sys.Command = make_command(harness_bin, args)
-    let harness_env: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), false, true, "pixman", "1")
+    let harness_env: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), false, .Harness, "pixman", "1")
     harness_cmd.env = .Some(harness_env)
     harness_cmd.stdout = std.sys.Stream.File { path: client_log.clone(), append: false }
     harness_cmd.stderr = std.sys.Stream.MergeStdout
     let result: RunResult = run_captured_watched(harness_cmd, watcher, mut stop)
     let _ = terminate_child(move child, watcher, mut stop, 2_000_000_000u64)
-    remove_path_quiet(socket_path)
+    remove_path_best_effort(socket_path)
     let interrupted: Option<u8> = stop_code(watcher, mut stop)
     if interrupted is .Some(code) {
         ScriptedRun { rc: code, failure: .None, stop_code: .Some(code) }
@@ -157,15 +153,18 @@ priv fn run_scripted_harness(
     std.sys.Clock,
     std.sys.Random,
     std.sys.Signals,
-    PosixChmod,
+    std.os.Libc,
+    PosixFs,
 } {
-    let tmp_base: str = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
-    let tmp_opt: Option<str> = make_temp_dir(tmp_base, "proch16-fake.")
-    let .Some(tmp) = tmp_opt else {
-        say_err("cannot create scripted harness temporary directory")
-        return 1u8
+    let tmp_base: str = live_temp_base()
+    let tmp: str = match make_temp_dir(tmp_base, "proch16-fake.") {
+        .Ok(value) => value,
+        .Err(error) => {
+            say_err("cannot create scripted harness temporary directory under ${tmp_base}: ${std.sys.IoKind.message(error.kind)} (${error.path})")
+            return 1u8
+        },
     }
-    defer remove_tree_force(tmp)
+    defer remove_tree_force(std.path.OsPath.from_str(tmp))
     let dirs_opt: Option<SandboxDirs> = make_sandbox_dirs(tmp)
     let .Some(dirs) = dirs_opt else {
         say_err("cannot create scripted harness runtime directory")
@@ -362,7 +361,7 @@ priv fn run_scripted_harness(
 
         // MIME 257-byte rejection.
         say("--- MIME 257-byte rejection (${proto})\n")
-        remove_path_quiet(out_path)
+        remove_path_best_effort(out_path)
         let mime257_args_vec: Vec<str> = Vec.with_capacity<str>(12u64)
         mime257_args_vec.push("capture")
         mime257_args_vec.push("--protocol")
@@ -439,7 +438,7 @@ priv fn run_sway_harness_cmd(
     mut stop: StopState,
 ) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Clock } {
     let cmd: std.sys.Command = make_command(harness_bin, args)
-    let env_entries: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), false, true, "pixman", "1")
+    let env_entries: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), false, .Harness, "pixman", "1")
     cmd.env = .Some(env_entries)
     cmd.stdout = std.sys.Stream.File { path: log_path.clone(), append: false }
     cmd.stderr = std.sys.Stream.MergeStdout
@@ -453,7 +452,7 @@ priv fn spawn_sway_writer(
     log_path: str,
 ) -> Result<std.sys.IoChild, std.sys.IoError> needs { std.sys.Env, std.sys.Process } {
     let cmd: std.sys.Command = make_command(harness_bin, args)
-    let env_entries: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), false, true, "pixman", "1")
+    let env_entries: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), false, .Harness, "pixman", "1")
     cmd.env = .Some(env_entries)
     spawn_redirect(cmd, log_path, true, "")
 }
@@ -467,7 +466,7 @@ priv fn run_wl_paste(
     mut stop: StopState,
 ) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Clock } {
     let cmd: std.sys.Command = make_command("wl-paste", ["--no-newline", "--type", mime.clone()])
-    let env_entries: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), false, false, "pixman", "1")
+    let env_entries: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), false, .Normal, "pixman", "1")
     cmd.env = .Some(env_entries)
     cmd.stdout = std.sys.Stream.File { path: out_path.clone(), append: false }
     cmd.stderr = std.sys.Stream.File { path: err_path.clone(), append: false }
@@ -514,10 +513,10 @@ priv fn run_sway_roundtrip(
     let w_log: str = std.path.join(tmp, "w.log")
     let r_log: str = std.path.join(tmp, "r.log")
     let paste_err: str = std.path.join(tmp, "paste.err")
-    remove_path_quiet(out_path)
-    remove_path_quiet(pasted_path)
-    remove_path_quiet(w_log)
-    remove_path_quiet(r_log)
+    remove_path_best_effort(out_path)
+    remove_path_best_effort(pasted_path)
+    remove_path_best_effort(w_log)
+    remove_path_best_effort(r_log)
     let writer_args: Vec<str> = sway_restore_args(RestoreSpec {
         proto: case.proto.clone()
         mime: case.mime.clone()
@@ -699,9 +698,9 @@ priv fn run_sway_cases(
     let out_path: str = std.path.join(tmp, "out.bin")
     let w_log: str = std.path.join(tmp, "w.log")
     let r_log: str = std.path.join(tmp, "r.log")
-    remove_path_quiet(out_path)
-    remove_path_quiet(w_log)
-    remove_path_quiet(r_log)
+    remove_path_best_effort(out_path)
+    remove_path_best_effort(w_log)
+    remove_path_best_effort(r_log)
     let blocked_writer_args: Vec<str> = Vec.with_capacity<str>(16u64)
     blocked_writer_args.push("restore")
     blocked_writer_args.push("--protocol")
@@ -799,9 +798,9 @@ priv fn run_sway_cases(
     }
 
     say("--- capture bound\n")
-    remove_path_quiet(out_path)
-    remove_path_quiet(w_log)
-    remove_path_quiet(r_log)
+    remove_path_best_effort(out_path)
+    remove_path_best_effort(w_log)
+    remove_path_best_effort(r_log)
     let bound_args: Vec<str> = sway_restore_args(RestoreSpec { proto: "auto", mime: "text/plain;charset=utf-8", flag: "--file", value: long_file.clone(), duration_ms: "1000" })
     let writer_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_sway_writer(
         harness_bin, bound_args.view_of(), dirs, w_log,
@@ -862,7 +861,8 @@ priv fn run_sway_harness(
     std.sys.Clock,
     std.sys.Random,
     std.sys.Signals,
-    PosixChmod,
+    std.os.Libc,
+    PosixFs,
 } {
     if !binary_available("sway") {
         say_err("sway is required for the headless harness")
@@ -872,13 +872,15 @@ priv fn run_sway_harness(
         say_err("wl-paste is required for the headless harness")
         return 1u8
     }
-    let tmp_base: str = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
-    let tmp_opt: Option<str> = make_temp_dir(tmp_base, "proch16-headless.")
-    let .Some(tmp) = tmp_opt else {
-        say_err("cannot create headless harness temporary directory")
-        return 1u8
+    let tmp_base: str = live_temp_base()
+    let tmp: str = match make_temp_dir(tmp_base, "proch16-headless.") {
+        .Ok(value) => value,
+        .Err(error) => {
+            say_err("cannot create headless harness temporary directory under ${tmp_base}: ${std.sys.IoKind.message(error.kind)} (${error.path})")
+            return 1u8
+        },
     }
-    defer remove_tree_force(tmp)
+    defer remove_tree_force(std.path.OsPath.from_str(tmp))
     let dirs_opt: Option<SandboxDirs> = make_sandbox_dirs(tmp)
     let .Some(dirs) = dirs_opt else {
         say_err("cannot create headless harness runtime directory")
@@ -909,7 +911,7 @@ priv fn run_sway_harness(
     }
     let sway_log: str = std.path.join(tmp, "sway.log")
     let sway_cmd: std.sys.Command = make_command("sway", ["-c", std.path.join(tmp, "sway.conf")])
-    let sway_env: Vec<str> = sandbox_env_default(dirs, .None, true, false, "pixman", "1")
+    let sway_env: Vec<str> = sandbox_env_default(dirs, .None, true, .Normal, "pixman", "1")
     sway_cmd.env = .Some(sway_env)
     let sway_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_redirect(sway_cmd, sway_log, true, "")
     let sway_child: std.sys.IoChild = match sway_spawn {
@@ -951,7 +953,8 @@ priv fn cmd_headless(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     std.sys.Clock,
     std.sys.Random,
     std.sys.Signals,
-    PosixChmod,
+    std.os.Libc,
+    PosixFs,
 } {
     if !args.is_empty() {
         say_err("headless accepts no arguments")
@@ -965,12 +968,15 @@ priv fn cmd_headless(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     defer close_stop_watcher_quiet(move watcher)
     let stop: StopState = StopState { code: .None }
     let env_bin: str = std.sys.Env.var_non_empty("HARNESS_BIN") ?? (std.sys.Env.var_non_empty("PROCHEIRO_BIN") ?? "")
-    let bin_work_opt: Option<str> = make_temp_dir(live_temp_base(), "procheiro-headless-bin.")
-    let .Some(bin_work) = bin_work_opt else {
-        say_err("cannot create headless harness binary workspace")
-        return 1u8
+    let bin_base: str = live_temp_base()
+    let bin_work: str = match make_temp_dir(bin_base, "procheiro-headless-bin.") {
+        .Ok(value) => value,
+        .Err(error) => {
+            say_err("cannot create headless harness binary workspace under ${bin_base}: ${std.sys.IoKind.message(error.kind)} (${error.path})")
+            return 1u8
+        },
     }
-    defer remove_tree_force(bin_work)
+    defer remove_tree_force(std.path.OsPath.from_str(bin_work))
     let harness_bin: str = if env_bin.is_empty() {
         let target: str = std.path.join(bin_work, "procheiro")
         let options: BuildOptions = BuildOptions {

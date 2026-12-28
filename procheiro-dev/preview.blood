@@ -13,7 +13,7 @@ priv fn preview_usage() -> str {
 }
 
 
-priv fn make_private_dir(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio, PosixChmod } {
+priv fn make_private_dir(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio, PosixFs } {
     let made: Result<(), std.sys.IoError> = try {
         std.sys.Fs.make_dir_all(path)?
         .Ok(())
@@ -66,28 +66,104 @@ priv fn wait_picker_trace(
     file_contains(err_path, "picker: layer_shell=true")
 }
 
+priv enum SearchPoll {
+    Found { priv count: u64 }
+    Stopped { priv code: u8 }
+    Exited
+    TimedOut
+    Failed { priv error: JsonCheckError }
+}
+
+priv fn validate_fake_search(log_path: str, query: str) -> Result<(), JsonCheckError> needs { std.sys.Fs } {
+    let text: str = match read_text_optional(log_path) {
+        .Some(value) => value,
+        .None => return .Err(JsonCheckError.Missing { field: "received.command.search.query" }),
+    }
+    for raw_line in text.lines() {
+        let line: str = raw_line.trim()
+        if line.is_empty() {
+            continue
+        }
+        let query_opt: Option<str> = match json_field(line, "received.command.search.query") {
+            .Ok(value) => match value.as_str() {
+                .Some(found) => .Some(found),
+                .None => return .Err(JsonCheckError.Type {
+                    field: "received.command.search.query"
+                    expected: "string"
+                    found: json_value_kind(value)
+                }),
+            },
+            .Err(JsonCheckError.Missing { .. }) => .None,
+            .Err(JsonCheckError.Type { .. }) => .None,
+            .Err(error) => return .Err(error),
+        }
+        if query_opt is .Some(found) && found == query {
+            match json_assert_u64_field(line, "received.version", 1u64) {
+                .Ok(_) => (),
+                .Err(error) => return .Err(error),
+            }
+            match json_assert_str_field(line, "received.command.search.query", query) {
+                .Ok(_) => (),
+                .Err(error) => return .Err(error),
+            }
+            match json_assert_str_field(line, "received.command.search.pattern_mode", "fuzzy") {
+                .Ok(_) => (),
+                .Err(error) => return .Err(error),
+            }
+            match json_assert_str_field(line, "received.command.search.case_mode", "smart") {
+                .Ok(_) => (),
+                .Err(error) => return .Err(error),
+            }
+            return .Ok(())
+        }
+    }
+    .Err(JsonCheckError.Missing { field: "received.command.search.query" })
+}
+
 priv fn wait_fake_search(
     pid: u32,
     log_path: str,
+    query: str,
     attempts: u64,
     watcher: std.sys.SignalWatcher,
     mut stop: StopState,
-) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Signals } {
+) -> SearchPoll needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Signals } {
     let i: u64 = 0u64
+    let last_error: Option<JsonCheckError> = .None
     while i < attempts {
-        if file_contains(log_path, "\"search\"") {
-            return true
+        match json_log_poll_field_str(log_path, "received.command.search.query", query, 1u64, 0i64) {
+            .Ok(count) => if count > 0u64 {
+                return .Found { count }
+            },
+            .Err(JsonCheckError.Timeout { .. }) => (),
+            .Err(error) => last_error = .Some(error),
         }
-        if stop_code(watcher, mut stop) is .Some(_) {
-            return false
+        if stop_code(watcher, mut stop) is .Some(code) {
+            return .Stopped { code }
         }
         if !process_alive(pid) {
-            break
+            return .Exited
         }
         std.time.sleep(std.time.millis(100i64))
         i += 1u64
     }
-    file_contains(log_path, "\"search\"")
+    match json_log_poll_field_str(log_path, "received.command.search.query", query, 1u64, 0i64) {
+        .Ok(count) => if count > 0u64 {
+            return .Found { count }
+        },
+        .Err(JsonCheckError.Timeout { .. }) => (),
+        .Err(error) => last_error = .Some(error),
+    }
+    if stop_code(watcher, mut stop) is .Some(code) {
+        return .Stopped { code }
+    }
+    if !process_alive(pid) {
+        return .Exited
+    }
+    match last_error {
+        .Some(error) => .Failed { error },
+        .None => .TimedOut,
+    }
 }
 
 priv fn run_with_entries(
@@ -142,15 +218,26 @@ priv fn run_preview_session(
             code: 1u8
         })
     }
-    if !wait_fake_search(session.picker_pid, session.fake_log, 50u64, watcher, mut stop) {
-        if stop_code(watcher, mut stop) is .Some(code) {
-            return .Some(PreviewFailure { message: "", show_picker_err: false, code })
-        }
-        return .Some(PreviewFailure {
+    match wait_fake_search(session.picker_pid, session.fake_log, "", 50u64, watcher, mut stop) {
+        .Found { count: _ } => match validate_fake_search(session.fake_log, "") {
+            .Ok(_) => (),
+            .Err(error) => return .Some(PreviewFailure {
+                message: "fake daemon search log invalid: ${std.text.show(error)}"
+                show_picker_err: true
+                code: 1u8
+            }),
+        },
+        .Stopped { code } => return .Some(PreviewFailure { message: "", show_picker_err: false, code }),
+        .Exited | .TimedOut => return .Some(PreviewFailure {
             message: "picker did not send an initial search request"
             show_picker_err: true
             code: 1u8
-        })
+        }),
+        .Failed { error } => return .Some(PreviewFailure {
+            message: "fake daemon search log invalid: ${std.text.show(error)}"
+            show_picker_err: true
+            code: 1u8
+        }),
     }
     std.time.sleep(std.time.millis(500i64))
     if stop_code(watcher, mut stop) is .Some(code) {
@@ -167,12 +254,11 @@ priv fn run_preview_session(
         session.dirs,
         .Some(session.wayland_display.clone()),
         true,
-        false,
+        .Normal,
         session.renderer,
         session.renderer_allow,
     )
     if session.type_text is .Some(text) {
-        let before: u64 = count_lines_containing(session.fake_log, "\"search\"")
         let args: [str; 2] = ["--", text.clone()]
         let typed_rc: u8 = run_with_entries("wtype", args, env_entries, watcher, mut stop)
         if stop_code(watcher, mut stop) is .Some(code) {
@@ -185,32 +271,31 @@ priv fn run_preview_session(
                 code: typed_rc
             })
         }
-        let after: u64 = count_lines_containing(session.fake_log, "\"search\"")
-        let i: u64 = 0u64
-        while i < 50u64 && after <= before {
-            if stop_code(watcher, mut stop) is .Some(code) {
-                return .Some(PreviewFailure { message: "", show_picker_err: false, code })
-            }
-            if !process_alive(session.picker_pid) {
-                break
-            }
-            std.time.sleep(std.time.millis(100i64))
-            after = count_lines_containing(session.fake_log, "\"search\"")
-            i += 1u64
-        }
-        if !process_alive(session.picker_pid) {
-            return .Some(PreviewFailure {
+        match wait_fake_search(session.picker_pid, session.fake_log, text, 50u64, watcher, mut stop) {
+            .Found { count: _ } => match validate_fake_search(session.fake_log, text) {
+                .Ok(_) => (),
+                .Err(error) => return .Some(PreviewFailure {
+                    message: "fake daemon search log invalid: ${std.text.show(error)}"
+                    show_picker_err: true
+                    code: 1u8
+                }),
+            },
+            .Stopped { code } => return .Some(PreviewFailure { message: "", show_picker_err: false, code }),
+            .Exited => return .Some(PreviewFailure {
                 message: "picker exited after typing"
                 show_picker_err: false
                 code: 1u8
-            })
-        }
-        if after <= before {
-            return .Some(PreviewFailure {
+            }),
+            .TimedOut => return .Some(PreviewFailure {
                 message: "typing did not trigger a search request"
                 show_picker_err: true
                 code: 1u8
-            })
+            }),
+            .Failed { error } => return .Some(PreviewFailure {
+                message: "fake daemon search log invalid: ${std.text.show(error)}"
+                show_picker_err: true
+                code: 1u8
+            }),
         }
     }
     if session.key is .Some(key_name) {
@@ -299,7 +384,8 @@ priv fn cmd_preview(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     std.sys.Clock,
     std.sys.Random,
     std.sys.Signals,
-    PosixChmod,
+    std.os.Libc,
+    PosixFs,
 } {
     let options: PreviewOptions = match parse_preview_options(args) {
         .Ok(value) => value,
@@ -358,7 +444,7 @@ priv fn cmd_preview(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     if out_path.parent() is .Some(parent_bytes) && parent_bytes.len > 0u64 {
         let parent: std.path.OsPath = std.path.OsPath.from_bytes(parent_bytes)
         let made: Result<(), std.sys.IoError> = try {
-            make_dir_all_os(parent)?
+            make_dir_all_os(parent, 0o777u32)?
             .Ok(())
         } catch {
             std.sys.IoError { kind, .. } => .Err(std.sys.io(kind, std.path.OsPath.display_safe(parent))),
@@ -378,12 +464,15 @@ priv fn cmd_preview(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     }
     defer close_stop_watcher_quiet(move watcher)
     let stop: StopState = StopState { code: .None }
-    let work_opt: Option<str> = make_temp_dir(live_temp_base(), "procheiro-preview.")
-    let .Some(work) = work_opt else {
-        say_err("cannot create preview workspace")
-        return 1u8
+    let live_base: str = live_temp_base()
+    let work: str = match make_temp_dir(live_base, "procheiro-preview.") {
+        .Ok(value) => value,
+        .Err(error) => {
+            say_err("cannot create preview workspace under ${live_base}: ${std.sys.IoKind.message(error.kind)} (${error.path})")
+            return 1u8
+        },
     }
-    defer remove_tree_force(work)
+    defer remove_tree_force(std.path.OsPath.from_str(work))
     let run: str = std.path.join(work, "run")
     let state: str = std.path.join(work, "state")
     let config: str = std.path.join(work, "config")
@@ -517,7 +606,7 @@ priv fn cmd_preview(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     }
     let fake_args: [str; 3] = ["fake-daemon", socket_path.clone(), fake_log.clone()]
     let fake_cmd: std.sys.Command = make_command(self_path, fake_args)
-    let fake_env: Vec<str> = sandbox_env_default(dirs, .None, true, false, renderer, renderer_allow)
+    let fake_env: Vec<str> = sandbox_env_default(dirs, .None, true, .Normal, renderer, renderer_allow)
     fake_cmd.env = .Some(fake_env)
     let fake_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_redirect(fake_cmd, fake_out, true, "")
     let fake_child: std.sys.IoChild = match fake_spawn {
@@ -539,7 +628,7 @@ priv fn cmd_preview(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     let sway_log: str = std.path.join(work, "sway.log")
     let sway_args: [str; 2] = ["-c", sway_conf.clone()]
     let sway_cmd: std.sys.Command = make_command("sway", sway_args)
-    let sway_env: Vec<str> = sandbox_env_default(dirs, .None, true, false, renderer, renderer_allow)
+    let sway_env: Vec<str> = sandbox_env_default(dirs, .None, true, .Normal, renderer, renderer_allow)
     sway_cmd.env = .Some(sway_env)
     let sway_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_redirect(sway_cmd, sway_log, true, "")
     let sway_child: std.sys.IoChild = match sway_spawn {
@@ -601,7 +690,7 @@ priv fn cmd_preview(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
         dirs,
         .Some(wayland_display.clone()),
         true,
-        false,
+        .Normal,
         renderer,
         renderer_allow,
         extra.view_of(),
@@ -642,7 +731,7 @@ priv fn cmd_preview(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     match failure {
         .None => {
             let installed: Result<(), std.sys.IoError> = try {
-                std.sys.Fs.rename_os(std.path.OsPath.from_str(capture_path), out_path)?
+                install_file_os(std.path.OsPath.from_str(capture_path), out_path)?
                 .Ok(())
             } catch {
                 std.sys.IoError { kind, .. } => .Err(std.sys.io(kind, std.path.OsPath.display_safe(out_path))),

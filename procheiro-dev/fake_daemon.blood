@@ -396,7 +396,7 @@ priv struct FakeConn {
     priv buf: std.bytes.Bytes
 }
 
-priv fn close_fake_conn(move conn: FakeConn, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
+priv fn close_fake_conn(move conn: FakeConn, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     let FakeConn { fd, buf } = move conn
     let _ = buf
     let deregistered: Result<(), std.sys.IoError> = try {
@@ -405,7 +405,10 @@ priv fn close_fake_conn(move conn: FakeConn, mut poller: std.sys.Poller) needs {
     } catch {
         std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
     }
-    let _ = deregistered
+    match deregistered {
+        .Ok(_) => (),
+        .Err(error) => say_err("fake-daemon: cleanup warning: cannot deregister connection: ${std.sys.IoKind.message(error.kind)}"),
+    }
     std.sys.Net.close_quiet(move fd)
 }
 
@@ -434,7 +437,7 @@ priv fn accept_fake_connections(
     mut slots: Vec<Option<FakeConn>>,
     mut poller: std.sys.Poller,
     listener: std.os.Fd,
-) needs { std.sys.Net, std.sys.Poll } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     loop {
         let accepted: Result<std.os.Fd, std.sys.IoError> = try {
             .Ok(std.sys.Net.accept_nonblocking(listener)?)
@@ -480,7 +483,12 @@ priv fn accept_fake_connections(
                     slots.push_linear(.Some(move conn))
                 }
             },
-            .Err(_) => break,
+            .Err(error) => {
+                if !(error.kind is std.sys.IoKind.WouldBlock) {
+                    say_err("fake-daemon: accept failed: ${std.sys.IoKind.message(error.kind)} (${error.path})")
+                }
+                break
+            },
         }
     }
 }
@@ -556,24 +564,30 @@ priv fn process_fake_slot(
     }
 }
 
-priv fn fake_close_poller_quiet(mut poller: std.sys.Poller) needs { std.sys.Poll } {
+priv fn fake_close_poller_quiet(mut poller: std.sys.Poller) needs { std.sys.Poll, std.sys.Stdio } {
     let result: Result<(), std.sys.IoError> = try {
         std.sys.Poll.close(mut poller)?
         .Ok(())
     } catch {
         std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
     }
-    let _ = result
+    match result {
+        .Ok(_) => (),
+        .Err(error) => say_err("fake-daemon: cleanup warning: cannot close poller: ${std.sys.IoKind.message(error.kind)}"),
+    }
 }
 
-priv fn fake_close_watcher_quiet(move watcher: std.sys.SignalWatcher) needs { std.sys.Signals } {
+priv fn fake_close_watcher_quiet(move watcher: std.sys.SignalWatcher) needs { std.sys.Signals, std.sys.Stdio } {
     let result: Result<(), std.sys.IoError> = try {
         std.sys.Signals.close(move watcher)?
         .Ok(())
     } catch {
         std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
     }
-    let _ = result
+    match result {
+        .Ok(_) => (),
+        .Err(error) => say_err("fake-daemon: cleanup warning: cannot close signal watcher: ${std.sys.IoKind.message(error.kind)}"),
+    }
 }
 
 priv fn fake_drain_stop(watcher: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
@@ -605,6 +619,7 @@ priv fn bind_fake_listener(
     std.sys.Process,
     std.os.Libc,
     std.sys.Net,
+    std.sys.Stdio,
 } {
     let socket_text: Option<str> = try {
         .Some(socket_path.to_str()?)
@@ -651,7 +666,7 @@ priv fn bind_fake_listener(
             .Ok(_) => .Ok(fd),
             .Err(error) => {
                 std.sys.Net.close_quiet(move fd)
-                remove_path_os_quiet(stage_path)
+                remove_path_os_best_effort(stage_path)
                 .Err(error)
             },
         }
@@ -686,7 +701,7 @@ priv fn bind_fake_listener(
             .Ok(_) => .Ok(fd),
             .Err(error) => {
                 std.sys.Net.close_quiet(move fd)
-                remove_path_os_quiet(stage_path)
+                remove_path_os_best_effort(stage_path)
                 .Err(error)
             },
         }
@@ -715,7 +730,7 @@ priv fn run_fake_daemon(args: [std.bytes.Bytes]) -> u8 needs {
     if socket_path.parent() is .Some(parent_bytes) && parent_bytes.len > 0u64 {
         let parent: std.path.OsPath = std.path.OsPath.from_bytes(parent_bytes)
         let made: Result<(), std.sys.IoError> = try {
-            make_dir_all_os(parent)?
+            make_dir_all_os(parent, 0o777u32)?
             .Ok(())
         } catch {
             std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
@@ -753,7 +768,7 @@ priv fn run_fake_daemon(args: [std.bytes.Bytes]) -> u8 needs {
             return 1u8
         },
     }
-    defer remove_path_os_quiet(socket_path)
+    defer remove_path_os_best_effort(socket_path)
     defer std.sys.Net.close_quiet(move listener)
     let nonblocking: Result<(), std.sys.IoError> = try {
         std.sys.Net.set_nonblocking(listener, true)?
@@ -836,6 +851,7 @@ priv fn run_fake_daemon(args: [std.bytes.Bytes]) -> u8 needs {
     let events: Vec<std.sys.PollEvent> = Vec.new<std.sys.PollEvent>()
     let running: bool = true
     let event_sent: bool = false
+    let poll_error: Option<std.sys.IoError> = .None
     while running {
         events.clear()
         let waited: Result<u64, std.sys.IoError> = try {
@@ -843,10 +859,8 @@ priv fn run_fake_daemon(args: [std.bytes.Bytes]) -> u8 needs {
         } catch {
             std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
         }
-        if waited is .Err(_) {
-            running = false
-        } else {
-            for event in events {
+        match waited {
+            .Ok(_) => for event in events {
                 let token: u64 = event.token.raw
                 if token == 0u64 {
                     if fake_drain_stop(watcher) {
@@ -864,7 +878,11 @@ priv fn run_fake_daemon(args: [std.bytes.Bytes]) -> u8 needs {
                         entries.view_of(),
                     )
                 }
-            }
+            },
+            .Err(error) => {
+                poll_error = .Some(error)
+                running = false
+            },
         }
     }
     std.Vec.drain_with<Option<FakeConn>>(move slots) { move held =>
@@ -874,5 +892,11 @@ priv fn run_fake_daemon(args: [std.bytes.Bytes]) -> u8 needs {
             std.sys.Net.close_quiet(move fd)
         }
     }
-    0u8
+    match poll_error {
+        .None => 0u8,
+        .Some(error) => {
+            say_err("fake-daemon: poll failed: ${std.sys.IoKind.message(error.kind)} (${error.path})")
+            1u8
+        },
+    }
 }

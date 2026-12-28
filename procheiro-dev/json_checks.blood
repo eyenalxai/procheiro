@@ -1,4 +1,5 @@
-/// Shared Blood JSON parsing, field assertion, and polling helpers for live harnesses.
+/// Shared Blood JSON parsing, field assertion, and JSON-log polling helpers for
+/// developer-tool harness verification.
 namespace procheiro_dev
 
 /// Typed failure from parsing, navigating, asserting, or polling JSON documents.
@@ -143,33 +144,6 @@ priv fn json_assert_u64_field(text: str, field: str, expected: u64) -> Result<()
     json_assert_field(text, field, std.json.Value.from_u64(expected))
 }
 
-priv fn json_assert_bool_field(text: str, field: str, expected: bool) -> Result<(), JsonCheckError> {
-    json_assert_field(text, field, std.json.Value.Bool { value: expected })
-}
-
-priv fn json_assert_len(text: str, field: str, expected: u64) -> Result<(), JsonCheckError> {
-    let value: std.json.Value = match json_field(text, field) {
-        .Ok(found) => found,
-        .Err(error) => return .Err(error),
-    }
-    if value.is_array() || value.is_object() {
-        let actual: u64 = value.len()
-        if actual == expected {
-            return .Ok(())
-        }
-        return .Err(JsonCheckError.Mismatch {
-            field: field.clone()
-            expected: "${expected}"
-            actual: "${actual}"
-        })
-    }
-    .Err(JsonCheckError.Type {
-        field: field.clone()
-        expected: "array or object"
-        found: json_value_kind(value)
-    })
-}
-
 priv fn json_read_file(path: str) -> Option<str> needs { std.sys.Fs } {
     try {
         .Some(std.sys.Fs.read_text(path)?)
@@ -179,83 +153,63 @@ priv fn json_read_file(path: str) -> Option<str> needs { std.sys.Fs } {
     }
 }
 
-/// Polls a JSON file until `field` equals `expected`, sleeping `sleep_ms` between attempts.
-priv fn json_poll_field(
+/// Counts newline-delimited JSON log lines whose string field `field` equals `expected`.
+/// Lines without that field are skipped.
+priv fn json_log_count_field_str(
     path: str,
     field: str,
-    expected: std.json.Value,
-    attempts: u64,
-    sleep_ms: i64,
-) -> Result<std.json.Value, JsonCheckError> needs { std.sys.Fs, std.sys.Clock } {
-    let last_error: Option<JsonCheckError> = .None
-    let attempt: u64 = 0u64
-    while attempt < attempts {
-        if json_read_file(path) is .Some(text) {
-            match parse_json(text) {
-                .Ok(root) => match json_get(root, field) {
-                    .Ok(actual) => if actual == expected {
-                        return .Ok(actual)
-                    } else {
-                        last_error = .Some(JsonCheckError.Mismatch {
-                            field: field.clone()
-                            expected: std.text.show(expected)
-                            actual: std.text.show(actual)
-                        })
-                    },
-                    .Err(error) => last_error = .Some(error),
+    expected: str,
+) -> Result<u64, JsonCheckError> needs { std.sys.Fs } {
+    let text: str = match json_read_file(path) {
+        .Some(value) => value,
+        .None => return .Ok(0u64),
+    }
+    let count: u64 = 0u64
+    for raw_line in text.lines() {
+        let line: str = raw_line.trim()
+        if line.is_empty() {
+            continue
+        }
+        let root: std.json.Value = match parse_json(line) {
+            .Ok(value) => value,
+            .Err(error) => return .Err(error.clone()),
+        }
+        match json_get(root, field) {
+            .Ok(actual) => match actual.as_str() {
+                .Some(value) => if value == expected {
+                    count += 1u64
                 },
-                .Err(error) => last_error = .Some(error),
-            }
-        }
-        attempt += 1u64
-        if attempt < attempts {
-            std.time.sleep(std.time.millis(sleep_ms))
+                .None => return .Err(JsonCheckError.Type {
+                    field: field.clone()
+                    expected: "string"
+                    found: json_value_kind(actual)
+                }),
+            },
+            .Err(JsonCheckError.Missing { .. }) => (),
+            .Err(JsonCheckError.Type { .. }) => (),
+            .Err(error) => return .Err(error.clone()),
         }
     }
-    match last_error {
-        .Some(error) => .Err(error),
-        .None => .Err(JsonCheckError.Timeout {
-            field: field.clone()
-            expected: std.text.show(expected)
-            actual: ""
-        }),
-    }
+    .Ok(count)
 }
 
-/// Polls a JSON file until the unsigned integer at `field` is at least `minimum`.
-priv fn json_poll_min_u64(
+/// Polls a newline-delimited JSON log until a line has string field `field` equal to
+/// `expected`, returning the matching line count.
+priv fn json_log_poll_field_str(
     path: str,
     field: str,
-    minimum: u64,
+    expected: str,
     attempts: u64,
     sleep_ms: i64,
 ) -> Result<u64, JsonCheckError> needs { std.sys.Fs, std.sys.Clock } {
     let last_error: Option<JsonCheckError> = .None
     let attempt: u64 = 0u64
     while attempt < attempts {
-        if json_read_file(path) is .Some(text) {
-            match parse_json(text) {
-                .Ok(root) => match json_get(root, field) {
-                    .Ok(value) => match value.as_u64() {
-                        .Some(actual) => if actual >= minimum {
-                            return .Ok(actual)
-                        } else {
-                            last_error = .Some(JsonCheckError.Mismatch {
-                                field: field.clone()
-                                expected: ">= ${minimum}"
-                                actual: "${actual}"
-                            })
-                        },
-                        .None => last_error = .Some(JsonCheckError.Type {
-                            field: field.clone()
-                            expected: "unsigned integer"
-                            found: json_value_kind(value)
-                        }),
-                    },
-                    .Err(error) => last_error = .Some(error),
-                },
-                .Err(error) => last_error = .Some(error),
-            }
+        match json_log_count_field_str(path, field, expected) {
+            .Ok(count) => if count > 0u64 {
+                return .Ok(count)
+            },
+            .Err(error) => last_error = .Some(error),
         }
         attempt += 1u64
         if attempt < attempts {
@@ -266,38 +220,8 @@ priv fn json_poll_min_u64(
         .Some(error) => .Err(error),
         .None => .Err(JsonCheckError.Timeout {
             field: field.clone()
-            expected: ">= ${minimum}"
+            expected: expected.clone()
             actual: ""
         }),
-    }
-}
-
-/// Polls a JSON file until `field` exists, returning that value.
-priv fn json_poll_field_present(
-    path: str,
-    field: str,
-    attempts: u64,
-    sleep_ms: i64,
-) -> Result<std.json.Value, JsonCheckError> needs { std.sys.Fs, std.sys.Clock } {
-    let last_error: Option<JsonCheckError> = .None
-    let attempt: u64 = 0u64
-    while attempt < attempts {
-        if json_read_file(path) is .Some(text) {
-            match parse_json(text) {
-                .Ok(root) => match json_get(root, field) {
-                    .Ok(actual) => return .Ok(actual),
-                    .Err(error) => last_error = .Some(error),
-                },
-                .Err(error) => last_error = .Some(error),
-            }
-        }
-        attempt += 1u64
-        if attempt < attempts {
-            std.time.sleep(std.time.millis(sleep_ms))
-        }
-    }
-    match last_error {
-        .Some(error) => .Err(error),
-        .None => .Err(JsonCheckError.Missing { field: field.clone() }),
     }
 }

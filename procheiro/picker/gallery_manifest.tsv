@@ -1,4 +1,4 @@
-# Procheiro picker gallery manifest: single source for gallery tests and build/verify front doors.
+# Procheiro picker gallery manifest: single source for gallery tests and procheiro-dev gallery.
 # Columns: name width height scale fixture
 01-empty 720 480 1 empty
 02-populated-text-preview 720 480 1 populated-text

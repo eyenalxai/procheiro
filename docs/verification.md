@@ -3,8 +3,9 @@
 Commands and observed outcomes for the single-binary `procheiro`, systemd user
 unit, and acceptance work.
 
-`procheiro-dev check` defaults to safe headless checks. The live smoke harnesses
-(`procheiro/harness/live_*.sh`) and `scripts/acceptance.sh` intentionally open the
+`procheiro-dev` with no arguments defaults to `check` (safe headless checks).
+The live smoke harnesses (`procheiro/harness/live_*.sh`) and
+`scripts/acceptance.sh` intentionally open the
 picker layer on the live Hyprland output and take keyboard focus. Use the invisible
 previews described at the end of this document for visual inspection without
 appearing on the live session.
@@ -27,10 +28,10 @@ Observed on NixOS 26.11 (Blood 0.0.24, Clang 21.1.8, nixpkgs rev
 
 - `nix flake check` -> both `checks.x86_64-linux.core` and
   `checks.x86_64-linux.procheiro` built and passed in the sandbox: core workspace
-  123 passed, package 256 passed, `0 lint findings`.
+  131 passed, package 256 + compositor 6 passed, `0 lint findings`.
 - `nix build` -> built `procheiro 0.3.0`; `nix run .# -- --version` printed
   `procheiro 0.3.0`.
-- `procheiro-dev check` -> core workspace `ok: check`, 123/123 tests,
+- `procheiro-dev check` -> core workspace `ok: check`, 131/131 tests,
   `0 lint findings`; package `ok: check`, 256/256 tests, `0 lint findings`;
   `verify ok: core and procheiro checks`.
 - `procheiro-dev gallery -o /tmp/...` -> 25 manifest captures at their
@@ -94,7 +95,7 @@ before starting any server or temporary work.
 
 ## Auto-start lifecycle verification
 
-Automated Blood tests (256 total in the single package, plus 123 in the core and
+Automated Blood tests (256 total in the single package, plus 131 in the core and
 developer-tool workspace) cover reuse without
 spawn, detached spawn with bounded Status polling, concurrent fresh starts
 converging on one server, early lock-loss race tolerance, bounded failure
@@ -270,8 +271,8 @@ Observed with NixOS 26.11 (Blood 0.0.24, Clang 21.1.8) in the dev shell:
   facts, node bounds, focus, selection, scroll preservation, zero borders, copy
   inventory rows, and each PNG's requested logical-size-times-scale dimensions;
   no pixel goldens are used. Old PNGs in the output directory are cleared
-  first, and both build/verify front doors read the manifest to require its
-  count and each capture's physical pixel dimensions. The gallery test runs with
+  first, and `procheiro-dev gallery` reads the manifest to require its count and
+  each capture's physical pixel dimensions. The gallery test runs with
   `WAYLAND_DISPLAY`, `DISPLAY`, and `HYPRLAND_INSTANCE_SIGNATURE` unset and
   creates no layer on Hyprland.
 - `procheiro-dev preview -o /tmp/proch-picker-preview.png --type git`

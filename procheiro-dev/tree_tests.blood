@@ -1,0 +1,100 @@
+namespace procheiro_dev
+
+priv fn raw_name(base: std.path.OsPath, name: [u8]) -> std.path.OsPath {
+    base.join(name)
+}
+
+priv fn invalid_byte_name(prefix: str, suffix: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(prefix.len + 1u64 + suffix.len)
+    for b in std.bytes.of_str(prefix) {
+        out.push(b)
+    }
+    out.push(255u8)
+    for b in std.bytes.of_str(suffix) {
+        out.push(b)
+    }
+    out
+}
+
+test "chmod_tree_writable preserves modes, adds write only, and removes unreadable files" {
+    provide { std.sys.Host, std.os.Libc, PosixFs } {
+        let td = std.r#test.TempDir.with_prefix("prochtree")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root_text: str = std.r#test.TempDir.path(td)
+        let root: std.path.OsPath = std.path.OsPath.from_str(root_text)
+        let sub: str = std.path.join(root_text, "sub")
+        std.sys.Fs.create_dir_mode(sub, 0o700u32)?
+        let readonly: str = std.path.join(root_text, "readonly.txt")
+        let exec_file: str = std.path.join(root_text, "exec.sh")
+        let group_file: str = std.path.join(sub, "group.txt")
+        let hidden: str = std.path.join(sub, "unreadable.txt")
+        write_text_file(readonly, "ro")?
+        write_text_file(exec_file, "exec")?
+        write_text_file(group_file, "group")?
+        write_text_file(hidden, "hidden")?
+        chmod_path(readonly, 0o400u32)?
+        chmod_path(exec_file, 0o755u32)?
+        chmod_path(group_file, 0o640u32)?
+        chmod_path(hidden, 0o000u32)?
+        chmod_path(sub, 0o500u32)?
+        chmod_tree_writable(root)?
+        assert (std.sys.Fs.stat(readonly)?.mode.to_u64() & 0o777u64) == 0o600u64
+        assert (std.sys.Fs.stat(exec_file)?.mode.to_u64() & 0o777u64) == 0o755u64
+        assert (std.sys.Fs.stat(group_file)?.mode.to_u64() & 0o777u64) == 0o640u64
+        assert (std.sys.Fs.stat(hidden)?.mode.to_u64() & 0o777u64) == 0o200u64
+        assert (std.sys.Fs.stat(sub)?.mode.to_u64() & 0o777u64) == 0o700u64
+        remove_tree_force(root)
+        assert !dir_exists(root_text)
+    }
+}
+
+test "copy_tree and cleanup preserve non-UTF-8 entries and parent components" {
+    provide { std.sys.Host, std.os.Libc, PosixFs } {
+        let td = std.r#test.TempDir.with_prefix("prochraw")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: std.path.OsPath = std.path.OsPath.from_str(std.r#test.TempDir.path(td))
+        let parent_name: Vec<u8> = invalid_byte_name("parent-", "-dir")
+        let src_parent: std.path.OsPath = raw_name(root, parent_name.view_of())
+        std.sys.Fs.create_dir_mode_os(src_parent, 0o700u32)?
+        let src: std.path.OsPath = src_parent.join_str("sub")
+        std.sys.Fs.create_dir_mode_os(src, 0o700u32)?
+        let child_name: Vec<u8> = invalid_byte_name("file-", ".txt")
+        let src_child: std.path.OsPath = raw_name(src, child_name.view_of())
+        std.sys.Fs.write_os(src_child, std.bytes.of_str("raw payload"))?
+        let link_target: Vec<u8> = invalid_byte_name("target-", ".txt")
+        let src_link: std.path.OsPath = raw_name(src, invalid_byte_name("link-", ".txt").view_of())
+        symlink_os(link_target.view_of(), src_link)?
+        let dst_parent: std.path.OsPath = raw_name(root, invalid_byte_name("dest-", "-dir").view_of())
+        std.sys.Fs.create_dir_mode_os(dst_parent, 0o700u32)?
+        let dst: std.path.OsPath = dst_parent.join_str("sub")
+        copy_tree(src, dst, false)?
+        let copied_child: std.path.OsPath = raw_name(dst, child_name.view_of())
+        assert std.sys.Fs.stat_os(copied_child)?.kind is std.sys.FileKind.File
+        let copied_bytes: Vec<u8> = std.sys.Fs.read_os(copied_child)?
+        assert std.bytes.eq(copied_bytes.view_of(), "raw payload")
+        let copied_link: std.path.OsPath = raw_name(dst, invalid_byte_name("link-", ".txt").view_of())
+        assert std.sys.Fs.stat_os(copied_link)?.kind is std.sys.FileKind.Symlink
+        let read_target: Vec<u8> = read_link_bytes_os(copied_link)?
+        assert std.bytes.eq(read_target.view_of(), link_target.view_of())
+        chmod_tree_writable(dst)?
+        remove_tree_force(dst)
+        assert stat_os_optional(dst)? is .None
+    }
+}
+
+test "copy_tree skips .blood staging directories" {
+    provide { std.sys.Host, std.os.Libc, PosixFs } {
+        let td = std.r#test.TempDir.with_prefix("prochskip")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root_text: str = std.r#test.TempDir.path(td)
+        let src: str = std.path.join(root_text, "src")
+        let dst: str = std.path.join(root_text, "dst")
+        std.sys.Fs.create_dir_mode(src, 0o700u32)?
+        std.sys.Fs.create_dir_mode(std.path.join(src, ".blood"), 0o700u32)?
+        write_text_file(std.path.join(src, ".blood/hidden"), "skip")?
+        write_text_file(std.path.join(src, "kept"), "keep")?
+        copy_tree(std.path.OsPath.from_str(src), std.path.OsPath.from_str(dst), true)?
+        assert file_exists(std.path.join(dst, "kept"))
+        assert !dir_exists(std.path.join(dst, ".blood"))
+    }
+}

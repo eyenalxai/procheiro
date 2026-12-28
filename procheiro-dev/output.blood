@@ -3,13 +3,14 @@ namespace procheiro_dev
 
 priv fn say(text: str) needs { std.sys.Stdio } {
     let failed: Option<std.sys.IoKind> = try {
-        std.sys.Stdio.write_out(text)?
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
         .None
     } catch {
         std.sys.IoError { kind, .. } => .Some(kind),
     }
-    if failed is .Some(kind) && !(kind is std.sys.IoKind.BrokenPipe) {
-        std.sys.Stdio.eprintln("procheiro-dev: output write failed: ${std.sys.IoKind.message(kind)}")
+    match failed {
+        .Some(kind) => std.sys.Stdio.eprintln("procheiro-dev: output write failed: ${std.sys.IoKind.message(kind)}"),
+        .None => (),
     }
 }
 

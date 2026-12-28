@@ -13,5 +13,5 @@ Package {
             allow_ffi: true
         }
     ]
-    ffi: Ffi { symbols: ["chmod"] }
+    ffi: Ffi { symbols: ["chmod", "readlink", "symlink"] }
 }

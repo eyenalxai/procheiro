@@ -151,15 +151,12 @@ pub fn load_gallery_manifest_at(path: str) -> Result<Vec<GalleryCapture>, Galler
     .Ok(move captures)
 }
 
-/// Option-returning manifest load for gallery/copy tests.
+/// Option-returning manifest load for gallery/copy tests, derived from the typed loader.
 pub fn load_gallery_manifest_option(path: str) -> Option<Vec<GalleryCapture>> needs { std.sys.Fs } {
-    let text: str = try {
-        std.sys.Fs.read_text(path)?
-    } catch {
-        std.sys.IoError { .. } => return .None,
-        std.Malformed { .. } => return .None,
+    match load_gallery_manifest_at(path) {
+        .Ok(captures) => .Some(move captures),
+        .Err(_) => .None,
     }
-    parse_gallery_manifest(text)
 }
 
 /// Reads PNG signature and IHDR dimensions, rejecting truncated or non-IHDR headers.

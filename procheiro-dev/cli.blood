@@ -359,48 +359,60 @@ priv fn parse_picker_trace_line(line: str) -> Option<PickerTrace> {
         return .None
     }
     let theme: str = match trace_value(parts[2u64], "theme=") {
-        .Some(value) if value == "fallback" || value == "omarchy" => value,
-        _ => return .None,
+        .Some(value) => if value == "fallback" || value == "omarchy" {
+            value
+        } else {
+            return .None
+        },
+        .None => return .None,
     }
     if parts[3u64] != "contrast_ok=true" {
         return .None
     }
     let font_set: str = match trace_value(parts[4u64], "font_set=") {
-        .Some(value) if value == "geist" || value == "builtin" => value,
-        _ => return .None,
+        .Some(value) => if value == "geist" || value == "builtin" {
+            value
+        } else {
+            return .None
+        },
+        .None => return .None,
     }
     let motion: str = match trace_value(parts[5u64], "motion=") {
-        .Some(value) if value == "full" || value == "reduced" || value == "instant" => value,
-        _ => return .None,
+        .Some(value) => if value == "full" || value == "reduced" || value == "instant" {
+            value
+        } else {
+            return .None
+        },
+        .None => return .None,
     }
     if parts[6u64] != "rendered_pairs=ok" {
         return .None
     }
     let logical_w: u32 = match trace_value(parts[7u64], "logical_w=") {
         .Some(raw) => match trace_u32(raw) {
-            .Some(value) if value > 0u32 => value,
-            _ => return .None,
+            .Some(value) => if value > 0u32 { value } else { return .None },
+            .None => return .None,
         },
         .None => return .None,
     }
     let logical_h: u32 = match trace_value(parts[8u64], "logical_h=") {
         .Some(raw) => match trace_u32(raw) {
-            .Some(value) if value > 0u32 => value,
-            _ => return .None,
+            .Some(value) => if value > 0u32 { value } else { return .None },
+            .None => return .None,
         },
         .None => return .None,
     }
     let physical_w: u32 = match trace_value(parts[9u64], "physical_w=") {
         .Some(raw) => match trace_u32(raw) {
-            .Some(value) if value > 0u32 => value,
-            _ => return .None,
+            .Some(value) => if value > 0u32 { value } else { return .None },
+            .None => return .None,
         },
         .None => return .None,
     }
     let physical_h: u32 = match trace_value(parts[10u64], "physical_h=") {
         .Some(raw) => match trace_u32(raw) {
-            .Some(value) if value > 0u32 => value,
-            _ => return .None,
+            .Some(value) => if value > 0u32 { value } else { return .None },
+            .None => return .None,
         },
         .None => return .None,
     }

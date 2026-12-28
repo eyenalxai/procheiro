@@ -5,7 +5,8 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 . "$ROOT/procheiro/harness/live_smoke_common.sh"
-TMP="${TMPDIR:-/tmp}/proch16-live.$$"
+WORK_BASE="${PROCHEIRO_LIVE_TMP:-${TMPDIR:-/tmp}}"
+TMP="$WORK_BASE/proch16-live.$$"
 
 if [ -z "${WAYLAND_DISPLAY:-}" ] || [ -z "${XDG_RUNTIME_DIR:-}" ]; then
     echo "live smoke skipped: WAYLAND_DISPLAY/XDG_RUNTIME_DIR is not set" >&2

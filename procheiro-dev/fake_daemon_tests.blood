@@ -135,3 +135,156 @@ test "fake daemon regex mode matches and reports invalid patterns" {
     assert filtered_none.entries.len() == 0u64
     assert filtered_none.issue is .None
 }
+
+test "fake daemon log append reports I/O errors and writes raw path logs" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("prochlog")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let log_path: std.path.OsPath = std.path.OsPath.from_str(std.path.join(std.r#test.TempDir.path(td), "fake.log"))
+        assert fake_log_append(log_path, "{\"a\": 1}\n") is .Ok(_)
+        assert fake_log_append(log_path, "{\"b\": 2}\n") is .Ok(_)
+        let text: str = read_text_optional(std.path.OsPath.display_safe(log_path)) ?? ""
+        assert text == "{\"a\": 1}\n{\"b\": 2}\n"
+        let missing: std.path.OsPath = std.path.OsPath.from_str(std.path.join(std.r#test.TempDir.path(td), "missing/fake.log"))
+        assert fake_log_append(missing, "x\n") is .Err(_)
+    }
+}
+
+test "fake daemon line framing consumes one newline-terminated request" {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    buf.push_str("first\nsecond\n")
+    let line = match fake_take_line(mut buf) {
+        .Some(value) => value,
+        .None => {
+            assert false
+            std.bytes.Bytes.new()
+        },
+    }
+    assert line.to_str()? == "first\n"
+    assert buf.to_str()? == "second\n"
+}
+
+test "fake daemon search response flags git searches for the changed event" {
+    let entries = fake_entries()
+    let git_req = procheiro_core.Request.new(1u64, procheiro_core.Command.Search {
+        query: "git"
+        limit: 50u64
+        pattern_mode: procheiro_core.SearchPatternMode.Fuzzy
+        case_mode: procheiro_core.SearchCaseMode.Smart
+    })
+    let (response, triggers) = fake_response_with_flag(entries.view_of(), move git_req)
+    assert triggers
+    assert response.id == 1u64
+    let other_req = procheiro_core.Request.new(2u64, procheiro_core.Command.Search {
+        query: "status"
+        limit: 50u64
+        pattern_mode: procheiro_core.SearchPatternMode.Fuzzy
+        case_mode: procheiro_core.SearchCaseMode.Smart
+    })
+    let (_, other_triggers) = fake_response_with_flag(entries.view_of(), move other_req)
+    assert !other_triggers
+}
+
+test "fake daemon handles a request line over a connected socket pair" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("prochsock")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let log_path: std.path.OsPath = std.path.OsPath.from_str(std.path.join(std.r#test.TempDir.path(td), "fake.log"))
+        let pair = std.sys.Unix.pair()?
+        let (server_fd, client_fd) = pair
+        defer std.sys.Net.close_quiet(move server_fd)
+        defer std.sys.Net.close_quiet(move client_fd)
+        let req = procheiro_core.Request.new(7u64, procheiro_core.Command.Search {
+            query: "git"
+            limit: 50u64
+            pattern_mode: procheiro_core.SearchPatternMode.Fuzzy
+            case_mode: procheiro_core.SearchCaseMode.Smart
+        })
+        let frame: str = procheiro_core.encode_request_frame(req)?
+        let frame_bytes: Vec<u8> = std.bytes.of_str(frame)
+        let entries = fake_entries()
+        let outcome = handle_fake_line(server_fd, frame_bytes.view_of(), log_path, false, entries.view_of())
+        assert outcome.keep_open
+        assert outcome.event_sent
+        let bytes: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+        let got: u64 = std.sys.Net.recv_upto(client_fd, mut bytes, 4096u64)?
+        assert got > 0u64
+        assert bytes.to_str()?.contains("\"entries\"")
+        let log_text: str = read_text_optional(std.path.OsPath.display_safe(log_path)) ?? ""
+        assert log_text.contains("\"received\"")
+        assert log_text.contains("\"sent_event\"")
+    }
+}
+
+test "fake daemon drain reports injected stop signals" {
+    provide { std.sys.Signals.Test } {
+        let watcher_a = match open_stop_watcher() {
+            .Some(value) => value,
+            .None => {
+                assert false
+                return
+            },
+        }
+        std.sys.Signals.Test.inject(std.sys.Signal.Term)
+        let stop_a: bool = fake_drain_stop(watcher_a)
+        close_stop_watcher_quiet(move watcher_a)
+        assert stop_a
+        let watcher_b = match open_stop_watcher() {
+            .Some(value) => value,
+            .None => {
+                assert false
+                return
+            },
+        }
+        std.sys.Signals.Test.inject(std.sys.Signal.Hup)
+        let stop_b: bool = fake_drain_stop(watcher_b)
+        close_stop_watcher_quiet(move watcher_b)
+        assert !stop_b
+    }
+}
+
+test "fake daemon binds raw non-UTF-8 socket paths" {
+    provide { std.sys.Host, std.os.Libc } {
+        let td = std.r#test.TempDir.with_prefix("prochbind")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir_text: str = std.r#test.TempDir.path(td)
+        let raw: Vec<u8> = std.bytes.of_str(dir_text)
+        raw.push(47u8)
+        raw.push(115u8)
+        raw.push(111u8)
+        raw.push(99u8)
+        raw.push(107u8)
+        raw.push(45u8)
+        raw.push(255u8)
+        let socket_path: std.path.OsPath = std.path.OsPath.from_bytes(raw.view_of())
+        let listener = bind_fake_listener(socket_path)?
+        defer std.sys.Net.close_quiet(move listener)
+        let stat = std.sys.Fs.stat_os(socket_path)?
+        assert (stat.mode.to_u64() & 0o170000u64) == 0o140000u64
+        remove_path_os_best_effort(socket_path)
+        assert stat_os_optional(socket_path)? is .None
+    }
+}
+
+test "fake daemon binds non-UTF-8 socket paths under a non-UTF-8 parent directory" {
+    provide { std.sys.Host, std.os.Libc } {
+        let td = std.r#test.TempDir.with_prefix("prochbindraw")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let parent_raw: Vec<u8> = std.bytes.of_str(std.r#test.TempDir.path(td))
+        parent_raw.push(47u8)
+        parent_raw.push(112u8)
+        parent_raw.push(97u8)
+        parent_raw.push(114u8)
+        parent_raw.push(255u8)
+        let parent: std.path.OsPath = std.path.OsPath.from_bytes(parent_raw.view_of())
+        std.sys.Fs.create_dir_mode_os(parent, 0o700u32)?
+        let socket_name: Vec<u8> = [115u8, 111u8, 99u8, 107u8, 45u8, 254u8]
+        let socket_path: std.path.OsPath = parent.join(socket_name.view_of())
+        let listener = bind_fake_listener(socket_path)?
+        defer std.sys.Net.close_quiet(move listener)
+        let stat = std.sys.Fs.stat_os(socket_path)?
+        assert (stat.mode.to_u64() & 0o170000u64) == 0o140000u64
+        remove_path_os_best_effort(socket_path)
+        assert stat_os_optional(socket_path)? is .None
+    }
+}

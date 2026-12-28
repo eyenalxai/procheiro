@@ -82,7 +82,8 @@ live_require_build_prerequisites() {
     fi
 }
 
-# POSIX-safe random payload suffix; scripts that source this file require python3.
+# Random payload suffix and /proc server discovery below require python3;
+# sourcing this file alone does not.
 live_nonce() {
     python3 -c 'import os; print(os.urandom(6).hex())'
 }

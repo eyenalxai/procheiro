@@ -58,10 +58,11 @@ host's nixpkgs 26.11 revision and Blood v0.0.24 source commit
   `grim`, and `wl-clipboard`. `python3` stays only in the dev shell for the
   legacy live smoke scripts; package and flake-app closures do not include it.
 - `nix build`: the single `procheiro` binary at `result/bin/procheiro`.
-- `nix flake check`: safe headless checks for `procheiro-core` (including
-  `procheiro-wayland` and `procheiro-compositor`) and `procheiro`
-  (`blood check`, `blood test`, `blood lint`), never the live Hyprland or
-  clipboard smokes.
+- `nix flake check`: safe headless checks: the root workspace (`procheiro-core`,
+  `procheiro-wayland`, `procheiro-compositor`, `procheiro-dev`; 131 tests)
+  through `blood check`, `blood test`, and `blood lint`, plus isolated
+  `procheiro` and `procheiro-compositor` package checks (256 + 6 tests) via
+  `procheiro-dev build --check`, never the live Hyprland or clipboard smokes.
 - `nix run .#`: the built `procheiro` binary.
 
 The pinned toolchain uses Clang 21.1.8 (Blood requires Clang 16+; `pkg/ui`
@@ -122,6 +123,7 @@ nix develop
 Inside the shell:
 
 ```sh
+procheiro-dev                  # default: same as procheiro-dev check
 procheiro-dev check            # core + procheiro check/test/lint
 procheiro-dev build            # build bin/procheiro
 procheiro-dev gallery -o bin/ui-gallery
@@ -518,10 +520,11 @@ The picker fake-server smoke (`procheiro/harness/live_smoke.sh`) requires
 `PROCHEIRO_DEV_BIN`), and never reads or writes the real clipboard. Building
 `procheiro` additionally requires `blood`, `BLOOD_SRC`, and `BLOOD_CC`
 (provided by `nix develop`) unless a prebuilt `PROCHEIRO_BIN` is supplied.
-The shared Blood JSON assertion helpers in `procheiro-dev/json_checks.blood`
-(`parse_json`, field assertions, and JSON polling) are covered by tests for the
-next live-harness layer; the legacy shell scripts still use `python3` until
-PROCH-58 replaces them.
+The shared Blood JSON assertion and JSON-log polling helpers in
+`procheiro-dev/json_checks.blood` validate the preview fake-daemon search log
+(protocol version, query, pattern/case modes, and request counts) and are
+covered by tests; the legacy shell scripts still use `python3` until PROCH-58
+replaces them.
 
 ### End-to-end acceptance
 
@@ -607,9 +610,12 @@ below for visual inspection.
   `procheiro` with no arguments against a fake server over a temporary Unix
   socket: typed query, Changed-event refresh, copy, image preview upload, and
   layer cleanup.
-- `procheiro-dev check` runs safe headless checks only. Builds need `blood`,
-  `BLOOD_SRC`, `BLOOD_CC`, and `procheiro-dev` (provided by `nix develop`)
-  unless `PROCHEIRO_BIN` is supplied.
+- `procheiro-dev check` (also the default when no subcommand is given) runs
+  safe headless checks only and needs `blood`, `BLOOD_SRC`, and `BLOOD_CC`
+  (provided by `nix develop`); there is no prebuilt-binary override for
+  `check`. `procheiro-dev preview` accepts `PROCHEIRO_BIN`, and
+  `procheiro-dev headless` accepts `HARNESS_BIN` or `PROCHEIRO_BIN`, to skip
+  the binary build with a prebuilt `procheiro`.
 
 Temporary directories default to `${TMPDIR:-/tmp}`. The dev shell sets
 `TMPDIR=/tmp` so test-created Unix socket paths stay under the 108-byte
@@ -647,9 +653,9 @@ shipped copy plus the Shortcuts overlay) and 8 responsive captures (320×280
 populated text with the 3×2 filter grid, 320×280 preview sheet, 360×600 stacked
 text, 480×320 collapsed short layout, 1024×768 side text, 1024×768 image,
 300×260 trigger fallback, and 720×480 Scale2× text). The opt-in
-`picker/gallery_tests.blood` test and the build/verify front doors read the same
-manifest; the front doors check the manifest capture count and verify each PNG
-exists at the requested logical size times scale (Scale2× is physical
+`picker/gallery_tests.blood` test and `procheiro-dev gallery` read the same
+manifest; `procheiro-dev gallery` checks the manifest capture count and verifies
+each PNG exists at the requested logical size times scale (Scale2× is physical
 1440×960 for 720×480). The test opens a headless window per capture at the
 requested logical size and scale with `.prefer(.Instant)`, renders through
 `present_offscreen` and `Window.screenshot` with no Wayland/X11 surface or

@@ -17,16 +17,19 @@ priv fn random_suffix() -> str needs { std.sys.Random, std.sys.Clock, std.sys.Pr
     }
 }
 
-priv fn make_temp_dir(base: str, prefix: str) -> Option<str> needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process } {
-    let created_base: Result<(), std.sys.IoError> = try {
+priv fn make_temp_dir(
+    base: str,
+    prefix: str,
+) -> Result<str, std.sys.IoError> needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process } {
+    let base_ready: Result<(), std.sys.IoError> = try {
         std.sys.Fs.make_dir_all(base)?
         .Ok(())
     } catch {
-        std.sys.IoError { .. } => .Ok(()),
+        std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
     }
-    match created_base {
+    match move base_ready {
         .Ok(_) => (),
-        .Err(_) => return .None,
+        .Err(error) => return .Err(error.clone()),
     }
     let attempt: u64 = 0u64
     while attempt < 8u64 {
@@ -36,19 +39,19 @@ priv fn make_temp_dir(base: str, prefix: str) -> Option<str> needs { std.sys.Fs,
             std.sys.Fs.create_dir_mode(path, 0o700u32)?
             .Ok(true)
         } catch {
-            std.sys.IoError { kind, .. } => if kind is std.sys.IoKind.Exists {
+            std.sys.IoError { kind, path: failed } => if kind is std.sys.IoKind.Exists {
                 .Ok(false)
             } else {
-                .Err(std.sys.io(kind, path))
+                .Err(std.sys.io(kind, failed))
             },
         }
-        match created {
-            .Ok(true) => return .Some(path),
+        match move created {
+            .Ok(true) => return .Ok(path),
             .Ok(false) => attempt += 1u64,
-            .Err(_) => return .None,
+            .Err(error) => return .Err(error.clone()),
         }
     }
-    .None
+    .Err(std.sys.io(std.sys.IoKind.Exists, std.path.join(base, prefix)))
 }
 
 priv fn wait_for_socket(
@@ -89,10 +92,9 @@ priv fn repo_root() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     let .Some(start) = start_opt else {
         return .None
     }
-    let current: str = start.clone()
-    while true {
+    loop (current: str = start.clone()) {
         if file_exists(std.path.join(current, "workspace.blood")) && file_exists(std.path.join(current, "procheiro/package.blood")) {
-            return .Some(current)
+            break .Some(current)
         }
         let parent_opt: Option<str> = try {
             .Some(std.path.parent(current)?)
@@ -100,14 +102,13 @@ priv fn repo_root() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
             std.NotFound { .. } => .None,
         }
         let .Some(parent) = parent_opt else {
-            return .None
+            break .None
         }
         if parent == current || parent.is_empty() {
-            return .None
+            break .None
         }
-        current = parent
+        continue(parent)
     }
-    .None
 }
 
 priv fn build_temp_base() -> str needs { std.sys.Env } {

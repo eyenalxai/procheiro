@@ -2,7 +2,7 @@
 namespace procheiro_dev
 
 priv fn usage() -> str {
-    "usage: procheiro-dev <check|build|gallery|headless|preview|fake-daemon> [args]\n  check                 run core and isolated package check/test/lint\n  build [args]          build procheiro, run checks, gallery, or compositor\n  gallery [-o DIR]      render every manifest gallery capture headlessly\n  headless              run scripted compositor and headless Sway harnesses\n  preview [args]        capture the picker in isolated headless Sway\n  fake-daemon SOCK LOG  serve deterministic fixtures for picker smoke tests\n"
+    "usage: procheiro-dev [check|build|gallery|headless|preview|fake-daemon] [args]\n  check (default)       run core and isolated package check/test/lint\n  build [ARGS...]       build procheiro, run checks, gallery, or compositor\n  gallery [-o DIR]      render every manifest gallery capture headlessly\n  headless              run scripted compositor and headless Sway harnesses\n  preview [ARGS...]     capture the picker in isolated headless Sway\n  fake-daemon SOCK LOG  serve deterministic fixtures for picker smoke tests\n"
 }
 
 priv fn main_dispatch() -> u8 needs {
@@ -17,26 +17,29 @@ priv fn main_dispatch() -> u8 needs {
     std.sys.Poll,
     std.sys.Signals,
     std.os.Libc,
-    PosixChmod,
+    PosixFs,
 } {
     let args: Vec<std.bytes.Bytes> = std.os.args_bytes()
-    if args.is_empty() {
-        say_err(usage().clone())
-        return 2u8
-    }
-    let command_opt: Option<str> = arg_text(args[0u64])
-    let .Some(command) = command_opt else {
-        say_err("unknown command: ${arg_display(args[0u64])}")
-        say_err(usage().clone())
-        return 2u8
+    let command: str = if args.is_empty() {
+        "check"
+    } else {
+        let command_opt: Option<str> = arg_text(args[0u64])
+        let .Some(value) = command_opt else {
+            say_err("unknown command: ${arg_display(args[0u64])}")
+            say_err(usage().clone())
+            return 2u8
+        }
+        value
     }
     if command == "-h" || command == "--help" || command == "help" {
-        say(usage())
+        say_err(usage().clone())
         return 0u8
     }
     let rest: Vec<std.bytes.Bytes> = Vec.with_capacity<std.bytes.Bytes>(args.len())
-    for i in 1u64..args.len() {
-        rest.push(args[i].clone())
+    if !args.is_empty() {
+        for i in 1u64..args.len() {
+            rest.push(args[i].clone())
+        }
     }
     if command == "fake-daemon" {
         return run_fake_daemon(rest.view_of())
@@ -73,7 +76,8 @@ pub fn main() -> u8 needs {
     std.sys.Signals,
     std.os.Libc,
 } {
-    provide { PosixChmod } {
+    std.sys.Process.ignore_sigpipe()
+    provide { PosixFs } {
         main_dispatch()
     }
 }

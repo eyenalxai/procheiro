@@ -171,55 +171,6 @@ test "build argument parser preserves conflict and usage errors" {
     assert match parse_gallery_out(bad_gallery.view_of()) { .Err(.Usage) => true, _ => false }
 }
 
-test "environment builder removes, replaces, and appends entries" {
-    let pairs: [(str, str); 3] = [("PATH", "/bin"), ("WAYLAND_DISPLAY", "wayland-9"), ("DISPLAY", ":0")]
-    let unset: [str; 2] = ["DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE"]
-    let set: [(str, str); 2] = [("WAYLAND_DISPLAY", "wayland-1"), ("BLOOD_JOBS", "1")]
-    let entries: Vec<str> = build_env_entries(pairs, unset, set)
-    assert entries.len() == 3u64
-    assert entries[0u64] == "PATH=/bin"
-    assert entries[1u64] == "WAYLAND_DISPLAY=wayland-1"
-    assert entries[2u64] == "BLOOD_JOBS=1"
-}
-
-test "sandbox environment isolates host sessions and harness mode" {
-    let dirs = SandboxDirs {
-        run: "/tmp/run"
-        state: "/tmp/state"
-        config: "/tmp/config"
-        home: "/tmp/home"
-        cache: "/tmp/cache"
-    }
-    let pairs: Vec<(str, str)> = sandbox_env_pairs(dirs, .Some("wayland-1"), true, false, "pixman", "1", [])
-    let joined: str = std.text.join(pairs_keys_values(pairs), "\n")
-    assert joined.contains("XDG_RUNTIME_DIR=/tmp/run")
-    assert joined.contains("WAYLAND_DISPLAY=wayland-1")
-    assert joined.contains("WLR_BACKENDS=headless")
-    assert !joined.contains("PROCHEIRO_HARNESS_MODE")
-    let harness_pairs: Vec<(str, str)> = sandbox_env_pairs(dirs, .None, false, true, "pixman", "1", [])
-    let harness_joined: str = std.text.join(pairs_keys_values(harness_pairs), "\n")
-    assert harness_joined.contains("PROCHEIRO_HARNESS_MODE=1")
-    assert !harness_joined.contains("WAYLAND_DISPLAY=")
-    assert !harness_joined.contains("WLR_BACKENDS=")
-    provide { std.sys.Env.Empty } {
-        let entries: Vec<str> = host_env_entries(ISOLATED_ENV_UNSET, pairs.view_of())
-        let all: str = std.text.join(entries, "\n")
-        assert !all.starts_with("DISPLAY=") && !all.contains("\nDISPLAY=")
-        assert !all.starts_with("WAYLAND_SOCKET=") && !all.contains("\nWAYLAND_SOCKET=")
-        assert !all.contains("SWAYSOCK=")
-        assert !all.contains("I3SOCK=")
-        assert !all.contains("HYPRLAND_INSTANCE_SIGNATURE=")
-    }
-}
-
-priv fn pairs_keys_values(pairs: [(str, str)]) -> Vec<str> {
-    let out: Vec<str> = Vec.with_capacity<str>(pairs.len())
-    for pair in pairs {
-        out.push("${pair.0}=${pair.1}")
-    }
-    out
-}
-
 test "picker trace parser validates fields structurally without regex" {
     let good = "picker: layer_shell=true theme=fallback contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=1440 physical_h=960"
     let trace = match parse_picker_trace_line(good) {
@@ -255,4 +206,19 @@ test "json spacing matches python-style command log separators" {
     let already = "{\"a\": 1, \"b\": 2}"
     assert space_json(already) == already
     assert space_json("{\"s\":\"a,b:c\"}") == "{\"s\": \"a,b:c\"}"
+}
+
+test "build argument error reporting keeps conflicts separate from usage" {
+    provide { std.sys.Stdio.Capture } {
+        report_build_arg_error(ArgError.Conflict { message: "conflict only" })
+        assert std.sys.Stdio.Capture.stderr_text()? == "conflict only\n"
+    }
+    provide { std.sys.Stdio.Capture } {
+        report_build_arg_error(ArgError.Usage)
+        assert std.sys.Stdio.Capture.stderr_text()? == build_usage()
+    }
+    provide { std.sys.Stdio.Capture } {
+        report_build_arg_error(ArgError.Message { message: "bad flag" })
+        assert std.sys.Stdio.Capture.stderr_text()? == "bad flag\n${build_usage()}"
+    }
 }

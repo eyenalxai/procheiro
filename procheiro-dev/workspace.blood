@@ -66,13 +66,16 @@ priv fn stage_workspace(
     std.sys.Random,
     std.sys.Clock,
     std.sys.Process,
-    PosixChmod,
+    std.os.Libc,
+    PosixFs,
 } {
     let base: str = build_temp_base()
-    let work_opt: Option<str> = make_temp_dir(base, "procheiro-build.")
-    let .Some(work) = work_opt else {
-        say_err("cannot create temporary workspace under ${base}")
-        return .None
+    let work: str = match make_temp_dir(base, "procheiro-build.") {
+        .Ok(value) => value,
+        .Err(error) => {
+            say_err("cannot create temporary workspace under ${base}: ${std.sys.IoKind.message(error.kind)} (${error.path})")
+            return .None
+        },
     }
     let ws: str = std.path.join(work, "ws")
     let src: str = std.sys.Env.var_non_empty("BLOOD_SRC") ?? ""
@@ -80,16 +83,16 @@ priv fn stage_workspace(
         std.sys.Fs.create_dir_mode(ws, 0o700u32)?
         if compositor_only {
             copy_tree(
-                std.path.join(repo, "procheiro-wayland"),
-                std.path.join(ws, "procheiro-wayland"),
+                std.path.OsPath.from_str(std.path.join(repo, "procheiro-wayland")),
+                std.path.OsPath.from_str(std.path.join(ws, "procheiro-wayland")),
                 true,
             )?
             copy_tree(
-                std.path.join(repo, "procheiro-compositor"),
-                std.path.join(ws, "procheiro-compositor"),
+                std.path.OsPath.from_str(std.path.join(repo, "procheiro-compositor")),
+                std.path.OsPath.from_str(std.path.join(ws, "procheiro-compositor")),
                 true,
             )?
-            chmod_tree_writable(ws)
+            chmod_tree_writable(std.path.OsPath.from_str(ws))?
             std.sys.write_text(
                 std.path.join(ws, "workspace.blood"),
                 "Workspace {\n    members: [\"procheiro-wayland\", \"procheiro-compositor\"]\n}\n",
@@ -100,24 +103,24 @@ priv fn stage_workspace(
             let pkg_root: str = std.path.join(src, "pkg")
             for name in ["abi", "color", "gpu", "motion", "ui", "toml"] {
                 copy_tree(
-                    std.path.join(pkg_root, name),
-                    std.path.join(pkg_dst, name),
+                    std.path.OsPath.from_str(std.path.join(pkg_root, name)),
+                    std.path.OsPath.from_str(std.path.join(pkg_dst, name)),
                     false,
                 )?
             }
             let members: str = "\"procheiro-core\", \"procheiro-wayland\", \"procheiro-compositor\", \"procheiro\", \"procheiro-dev\", \"pkg/abi\", \"pkg/color\", \"pkg/gpu\", \"pkg/motion\", \"pkg/ui\", \"pkg/ui/authority\", \"pkg/ui/doc\", \"pkg/ui/handoff\", \"pkg/ui/render_plan\", \"pkg/ui/tokens\", \"pkg/toml\""
             if dir_exists(std.path.join(pkg_root, "verify")) {
                 copy_tree(
-                    std.path.join(pkg_root, "verify"),
-                    std.path.join(pkg_dst, "verify"),
+                    std.path.OsPath.from_str(std.path.join(pkg_root, "verify")),
+                    std.path.OsPath.from_str(std.path.join(pkg_dst, "verify")),
                     false,
                 )?
                 members.push(", \"pkg/verify\"")
             }
             for name in ["procheiro-core", "procheiro-wayland", "procheiro-compositor", "procheiro", "procheiro-dev"] {
                 copy_tree(
-                    std.path.join(repo, name),
-                    std.path.join(ws, name),
+                    std.path.OsPath.from_str(std.path.join(repo, name)),
+                    std.path.OsPath.from_str(std.path.join(ws, name)),
                     true,
                 )?
             }
@@ -125,7 +128,7 @@ priv fn stage_workspace(
                 std.path.join(repo, "package.lock"),
                 std.path.join(ws, "package.lock"),
             )?
-            chmod_tree_writable(ws)
+            chmod_tree_writable(std.path.OsPath.from_str(ws))?
             std.sys.write_text(
                 std.path.join(ws, "workspace.blood"),
                 "Workspace {\n    members: [${members}]\n    grants: [\n        Grant { via: [\"sql.sqlite\", \"bsqlite\"], caps: [.Clock, .Fs, .Stdio] }\n    ]\n}\n",
@@ -139,7 +142,7 @@ priv fn stage_workspace(
         .Ok(_) => .Some(Stage { work, ws }),
         .Err(error) => {
             say_err("workspace staging failed: ${std.sys.IoKind.message(error.kind)} ${error.path}")
-            remove_tree_force(work)
+            remove_tree_force(std.path.OsPath.from_str(work))
             .None
         },
     }
@@ -237,7 +240,7 @@ priv fn render_gallery(
     std.sys.Random,
     std.sys.Signals,
     std.os.Libc,
-    PosixChmod,
+    PosixFs,
 } {
     let manifest_path: str = std.path.join(repo, procheiro_core.GALLERY_MANIFEST_REL_PATH)
     let captures: Vec<procheiro_core.GalleryCapture> = match procheiro_core.load_gallery_manifest_at(manifest_path) {
@@ -254,12 +257,12 @@ priv fn render_gallery(
     let .Some(stage) = stage_opt else {
         return 1u8
     }
-    defer remove_tree_force(stage.work)
+    defer remove_tree_force(std.path.OsPath.from_str(stage.work))
     if stop_code(watcher, mut stop) is .Some(code) {
         return code
     }
     let created: Result<(), std.sys.IoError> = try {
-        make_dir_all_os(out_dir)?
+        make_dir_all_os(out_dir, 0o777u32)?
         .Ok(())
     } catch {
         std.sys.IoError { kind, .. } => .Err(std.sys.io(kind, std.path.OsPath.display_safe(out_dir))),
@@ -276,7 +279,20 @@ priv fn render_gallery(
         .Ok(entries) => {
             for entry in entries {
                 if entry.name.ends_with(".png") {
-                    remove_path_os_quiet(out_dir.join_str(entry.name))
+                    let stale: std.path.OsPath = out_dir.join_str(entry.name)
+                    let removed: Result<(), std.sys.IoError> = try {
+                        remove_existing_os(stale)?
+                        .Ok(())
+                    } catch {
+                        std.sys.IoError { kind, path: failed } => .Err(std.sys.io(kind, failed)),
+                    }
+                    match removed {
+                        .Ok(_) => (),
+                        .Err(error) => {
+                            say_err("cannot remove stale gallery capture ${entry.name}: ${std.sys.IoKind.message(error.kind)}")
+                            return 1u8
+                        },
+                    }
                 }
             }
         },
@@ -307,7 +323,7 @@ priv fn render_gallery(
         ("BLOOD_JOBS", "1"),
         ("BLOOD_CC", cc),
     ]
-    let rc: u8 = run_blood(blood_args, stage.ws, ["WAYLAND_DISPLAY", "DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE"], env_set, watcher, mut stop)
+    let rc: u8 = run_blood(blood_args, stage.ws, ISOLATED_ENV_UNSET, env_set, watcher, mut stop)
     if rc != 0u8 {
         return rc
     }
@@ -356,7 +372,8 @@ priv fn build_compositor(
     std.sys.Clock,
     std.sys.Random,
     std.sys.Signals,
-    PosixChmod,
+    std.os.Libc,
+    PosixFs,
 } {
     if !require_toolchain(false) {
         return 2u8
@@ -365,7 +382,7 @@ priv fn build_compositor(
     let .Some(stage) = stage_opt else {
         return 1u8
     }
-    defer remove_tree_force(stage.work)
+    defer remove_tree_force(std.path.OsPath.from_str(stage.work))
     if stop_code(watcher, mut stop) is .Some(code) {
         return code
     }
@@ -417,7 +434,8 @@ priv fn build_normal(
     std.sys.Clock,
     std.sys.Random,
     std.sys.Signals,
-    PosixChmod,
+    std.os.Libc,
+    PosixFs,
 } {
     if !require_toolchain(true) {
         return 2u8
@@ -426,7 +444,7 @@ priv fn build_normal(
     let .Some(stage) = stage_opt else {
         return 1u8
     }
-    defer remove_tree_force(stage.work)
+    defer remove_tree_force(std.path.OsPath.from_str(stage.work))
     if stop_code(watcher, mut stop) is .Some(code) {
         return code
     }
@@ -519,7 +537,7 @@ priv fn cmd_build(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     std.sys.Random,
     std.sys.Signals,
     std.os.Libc,
-    PosixChmod,
+    PosixFs,
 } {
     let options: BuildOptions = match parse_build_options(args) {
         .Ok(value) => value,
@@ -572,7 +590,7 @@ priv fn cmd_gallery(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     std.sys.Random,
     std.sys.Signals,
     std.os.Libc,
-    PosixChmod,
+    PosixFs,
 } {
     let explicit: Option<std.path.OsPath> = match parse_gallery_out(args) {
         .Ok(value) => value,
@@ -605,7 +623,7 @@ priv fn cmd_check(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     std.sys.Random,
     std.sys.Signals,
     std.os.Libc,
-    PosixChmod,
+    PosixFs,
 } {
     if !args.is_empty() {
         say_err("check accepts no arguments")
