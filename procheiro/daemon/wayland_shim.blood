@@ -558,11 +558,11 @@ priv fn nz32(value: u32) -> Option<std.NonZeroU32> {
     std.NonZeroU32.new(value)
 }
 
-priv fn proxy(addr: std.NonZeroU64) -> procheiro_wayland.WlProxy needs { std.Unsafe } {
+priv fn proxy(addr: std.NonZeroU64) -> procheiro_wayland.WlProxy {
     procheiro_wayland.WlProxy.from_raw(addr)
 }
 
-priv fn proxy_opt(addr: Option<std.NonZeroU64>) -> Option<procheiro_wayland.WlProxy> needs { std.Unsafe } {
+priv fn proxy_opt(addr: Option<std.NonZeroU64>) -> Option<procheiro_wayland.WlProxy> {
     match addr {
         .Some(value) => .Some(proxy(value)),
         .None => .None,
@@ -570,7 +570,7 @@ priv fn proxy_opt(addr: Option<std.NonZeroU64>) -> Option<procheiro_wayland.WlPr
 }
 
 priv fn proxy_nz(p: procheiro_wayland.WlProxy) -> Option<std.NonZeroU64> {
-    std.NonZeroU64.new(p.raw())
+    .Some(p.raw())
 }
 
 priv fn selection_kind_from_code(code: i32) -> Option<SelectionKind> {
@@ -902,10 +902,10 @@ priv fn init_state(
     }
 
     proto_ptr(s_addr).write(ProtoPtrs {
-        ext_device: ext.device_iface(),
-        ext_source: ext.source_iface(),
-        wlr_device: wlr.device_iface(),
-        wlr_source: wlr.source_iface(),
+        ext_device: ext.device_interface(),
+        ext_source: ext.source_interface(),
+        wlr_device: wlr.device_interface(),
+        wlr_source: wlr.source_interface(),
     })
     registry_listener_ptr(s_addr).write(RegistryListener {
         global: WaylandClient.cb_registry_global(),
@@ -1214,6 +1214,18 @@ priv fn free_offer_slot(s_addr: u64) -> Option<u64> needs { std.Unsafe } {
     let i = 0u64
     while i < MAX_OFFERS_U {
         if st.offers.add(i).read().state is .Free {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn free_source_slot(s_addr: u64) -> Option<u64> needs { std.Unsafe } {
+    let st = read_state(s_addr)
+    let i = 0u64
+    while i < MAX_SOURCES_U {
+        if st.sources.add(i).read().state is .Free {
             return .Some(i)
         }
         i += 1u64
@@ -2090,7 +2102,7 @@ priv fn connect_impl(
             let bound = WaylandClient.marshal_bind(
                 registry,
                 0u32,
-                ext.manager_iface(),
+                ext.manager_interface(),
                 1u32,
                 0u32,
                 ext_global.name,
@@ -2120,7 +2132,7 @@ priv fn connect_impl(
             let bound = WaylandClient.marshal_bind(
                 registry,
                 0u32,
-                wlr.manager_iface(),
+                wlr.manager_interface(),
                 version,
                 0u32,
                 wlr_global.name,
@@ -2526,18 +2538,8 @@ priv fn source_new_impl(
         set_error(s_addr, "source_new: source id already in use")
         return -1i32
     }
-    let slot = 0u64
-    let found = false
-    let i = 0u64
-    while i < MAX_SOURCES_U {
-        if st.sources.add(i).read().state is .Free {
-            slot = i
-            found = true
-            break
-        }
-        i += 1u64
-    }
-    if !found {
+    let slot_opt = free_source_slot(s_addr)
+    let .Some(slot) = slot_opt else {
         set_error(s_addr, "source table full")
         return -1i32
     }
@@ -2929,8 +2931,6 @@ pub service Shim {
     fn now_ms() -> u64;
 }
 
-/// Live libwayland-client implementation of [[Shim]]. Root entries wire it with
-/// `procheiro.WaylandClient`, `procheiro_wayland.Mem`, and `std.Unsafe`.
 priv fn teardown_resources(
     move resources: std.sync.Mutex<Vec<ConnectionResources>>,
     error_slot: std.cell.Cell<Option<std.NonZeroU64>>,
@@ -2945,6 +2945,8 @@ priv fn teardown_resources(
     free_global_error(error_slot)
 }
 
+/// Live libwayland-client implementation of [[Shim]]. Root entries wire it with
+/// `procheiro.WaylandClient`, `procheiro_wayland.Mem`, and `std.Unsafe`.
 pub layer Shim.Live: Shim needs { WaylandClient, procheiro_wayland.Mem, std.Unsafe } {
     let error_slot: std.cell.Cell<Option<std.NonZeroU64>> = std.cell.Cell.new(Option.None)
     let resources: std.sync.Mutex<Vec<ConnectionResources>> =

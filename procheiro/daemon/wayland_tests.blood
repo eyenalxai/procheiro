@@ -105,6 +105,37 @@ test "offer table full is detected after all slots are used" {
     }
 }
 
+test "source table full is detected after all slots are used" {
+    provide { procheiro.WaylandClient, procheiro_wayland.Mem, std.Unsafe } {
+        let s_opt = alloc_state_mem(.None)
+        let .Some(s_addr) = s_opt else {
+            assert false
+            return
+        }
+        assert free_source_slot(s_addr) is .Some(0u64)
+        let st = read_state(s_addr)
+        let i = 0u64
+        while i < MAX_SOURCES_U {
+            let source_id = nz64(i + 1u64) ?? {
+                assert false
+                return
+            }
+            st.sources.add(i).write(Source {
+                id: .Some(source_id),
+                proxy: .None,
+                shim: .None,
+                seat: 0u32,
+                kind: .Regular,
+                family: .Ext,
+                state: .Active,
+            })
+            i += 1u64
+        }
+        assert free_source_slot(s_addr) is .None
+        free_state_mem(s_addr)
+    }
+}
+
 test "event queue full marks failed and closes the rejected event fd" {
     provide { procheiro.WaylandClient, procheiro_wayland.Mem, std.Unsafe } {
         let s_opt = alloc_state_mem(.None)
