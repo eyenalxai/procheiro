@@ -779,6 +779,11 @@ priv fn expire_ghost_image(m: PickerMotion, image: Option<ui.ImageId>) {
     }
 }
 
+priv fn finish_ghost(m: PickerMotion, run: GhostRun) {
+    m.ghost_run.set(run)
+    m.preview_ghost.set(Option<PreviewGhost>.None)
+}
+
 /// Outgoing preview ghost opacity: SWIFT exit 0.15 s; interruption retargets
 /// from the current pose and velocity instead of restarting at full opacity.
 pub fn PickerMotion.preview_ghost_pose(
@@ -797,8 +802,7 @@ pub fn PickerMotion.preview_ghost_pose(
                 .Idle | .Done { .. } => Option<ui.ImageId>.None,
             };
             expire_ghost_image(m, owned)
-            m.ghost_run.set(GhostRun.Idle)
-            m.preview_ghost.set(Option<PreviewGhost>.None)
+            finish_ghost(m, .Idle)
             opacity.snap(0.0)
             m.ghost_opacity.set(opacity)
             return PreviewGhostPose { show: false, opacity: 0.0, active: false }
@@ -807,7 +811,7 @@ pub fn PickerMotion.preview_ghost_pose(
     let token_opt: Option<u64> = .Some(token_value)
     match run {
         .Done { token: done } if done == token_opt => {
-            m.preview_ghost.set(Option<PreviewGhost>.None)
+            finish_ghost(m, .Done { token: token_opt })
             return PreviewGhostPose { show: false, opacity: 0.0, active: false }
         },
         .Active { token: active_token, start_ns, image: _ } if active_token == token_opt => {
@@ -818,8 +822,7 @@ pub fn PickerMotion.preview_ghost_pose(
                     _ => Option<ui.ImageId>.None,
                 }
                 expire_ghost_image(m, owned)
-                m.ghost_run.set(GhostRun.Done { token: token_opt })
-                m.preview_ghost.set(Option<PreviewGhost>.None)
+                finish_ghost(m, .Done { token: token_opt })
                 opacity.snap(0.0)
                 m.ghost_opacity.set(opacity)
                 return PreviewGhostPose { show: false, opacity: 0.0, active: false }
@@ -828,8 +831,7 @@ pub fn PickerMotion.preview_ghost_pose(
         .Pending { token: pending_token, image: owned } if pending_token == token_opt => {
             if pref is .Instant {
                 expire_ghost_image(m, owned)
-                m.ghost_run.set(GhostRun.Done { token: token_opt })
-                m.preview_ghost.set(Option<PreviewGhost>.None)
+                finish_ghost(m, .Done { token: token_opt })
                 opacity.snap(0.0)
                 m.ghost_opacity.set(opacity)
                 return PreviewGhostPose { show: false, opacity: 0.0, active: false }
@@ -846,7 +848,7 @@ pub fn PickerMotion.preview_ghost_pose(
         },
         .Idle => {
             if pref is .Instant {
-                m.ghost_run.set(GhostRun.Done { token: token_opt })
+                finish_ghost(m, .Done { token: token_opt })
                 opacity.snap(0.0)
                 m.ghost_opacity.set(opacity)
                 return PreviewGhostPose { show: false, opacity: 0.0, active: false }
@@ -860,7 +862,7 @@ pub fn PickerMotion.preview_ghost_pose(
             // A new token retargets from the live fade without snapping to 1.
             if pref is .Instant {
                 expire_ghost_image(m, image)
-                m.ghost_run.set(GhostRun.Done { token: token_opt })
+                finish_ghost(m, .Done { token: token_opt })
                 opacity.snap(0.0)
                 m.ghost_opacity.set(opacity)
                 return PreviewGhostPose { show: false, opacity: 0.0, active: false }
@@ -876,7 +878,7 @@ pub fn PickerMotion.preview_ghost_pose(
         },
         .Done { .. } => {
             if pref is .Instant {
-                m.ghost_run.set(GhostRun.Done { token: token_opt })
+                finish_ghost(m, .Done { token: token_opt })
                 opacity.snap(0.0)
                 m.ghost_opacity.set(opacity)
                 return PreviewGhostPose { show: false, opacity: 0.0, active: false }
@@ -902,8 +904,7 @@ pub fn PickerMotion.preview_ghost_pose(
             _ => Option<ui.ImageId>.None,
         }
         expire_ghost_image(m, owned)
-        m.ghost_run.set(GhostRun.Done { token: token_opt })
-        m.preview_ghost.set(Option<PreviewGhost>.None)
+        finish_ghost(m, .Done { token: token_opt })
         opacity.snap(0.0)
         m.ghost_opacity.set(opacity)
         return PreviewGhostPose { show: false, opacity: 0.0, active: false }

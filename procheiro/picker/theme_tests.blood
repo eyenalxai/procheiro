@@ -62,11 +62,12 @@ priv fn assert_rendered_pairs(p: Palette) {
     assert ratio(p.focus, p.raised) >= 4.5
     assert ratio(p.focus, p.selected) >= 4.5
     assert ratio(p.focus, p.pressed) >= 4.5
-    // Focus markers on those same surfaces meet the 3:1 mark floor.
-    assert ratio(p.focus, p.base) >= 3.0
-    assert ratio(p.focus, p.raised) >= 3.0
-    assert ratio(p.focus, p.selected) >= 3.0
-    assert ratio(p.focus, p.pressed) >= 3.0
+    // Focus markers share the focus ink on those surfaces; the 4.5:1 ink floor
+    // already clears the 3:1 non-text marker floor.
+    assert ratio(p.focus, p.base) >= 4.5
+    assert ratio(p.focus, p.raised) >= 4.5
+    assert ratio(p.focus, p.selected) >= 4.5
+    assert ratio(p.focus, p.pressed) >= 4.5
     // State marks on raised, selected, hover, and pressed surfaces.
     assert ratio(p.accent, p.raised) >= 3.0
     assert ratio(p.accent, p.selected) >= 3.0
@@ -169,6 +170,16 @@ test "rendered-pair validation rejects failing success contrast" {
     assert ratio(p.success, p.base) >= 4.5
     assert ratio(p.success, p.surface) < 4.5
     assert !procheiro.Palette.contrast_ok(p)
+}
+
+test "rendered-pair validation rejects selected equal to another surface role" {
+    let base = procheiro.Palette.fallback()
+    let same_raised = procheiro.Palette { selected: base.raised, ..base }
+    let same_pressed = procheiro.Palette { selected: base.pressed, ..base }
+    let same_focus = procheiro.Palette { selected: base.focus, ..base }
+    assert !procheiro.Palette.contrast_ok(same_raised)
+    assert !procheiro.Palette.contrast_ok(same_pressed)
+    assert !procheiro.Palette.contrast_ok(same_focus)
 }
 
 test "Omarchy dark tokens anchor roles and derive a validated OKLCH ladder" {

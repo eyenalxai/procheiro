@@ -95,7 +95,7 @@ Current populated states have **0 borders**. The card exterior shadow is the sol
 | Pressed row | `pressed` fill | Keeps check and/or focus dot | Fill feedback only; no row scale, no hover dot |
 | Active filter chip / trigger | `selected` fill | Accent check glyph (8 pt) | Trailing; hover uses `pressed` fill and keeps check; focus keeps check + neutral dot |
 | Focused chip/trigger | `raised` fill + `focus` ink | Neutral dot (6 pt) | Leading reserved slot; active check stays if active |
-| Hover chip/trigger | `hover` fill | Neutral dot (4 pt) | Leading slot; never on active/focused controls |
+| Hover chip | `hover` fill | Neutral dot (4 pt) | Leading slot; never on active/focused controls. The fallback trigger is always active and follows the active-filter row |
 | Pressed chip/trigger/button | `pressed` fill + `0.97` scale | Keeps check/dot | Release outside cancels |
 | Action buttons (Clear search / Close) | `raised` idle, `pressed` hover/press, **`focus` fill with `base` ink** when focused | No extra mark needed | Padding `16/12`; visible focus on Enter/Tab, own Enter activation |
 
@@ -209,7 +209,7 @@ These were missing from the earlier rules or code and are now binding:
 - **State bars:** remove all vertical capsule/rail markers; do not stack selection/focus/hover/active bars. Use one coherent check/dot/surface grammar (§4.5).
 - **Row density/spacing:** contiguous full-row fills read as crude slabs; reserve `4 pt` gaps with `36 pt` row surfaces inside `40 pt` targets and a `4 pt` list plate inset.
 - **Chrome:** borderless flatness without a card/plate ladder reads as no chrome; use the inset `14 pt` margin, rounded base card, one registered exterior shadow, and filled search/list/preview plates. Never add borders/glass/blur/gradients.
-- **Selected vs focused:** selected and focused must not share one fill; selected is its own role, focus is neutral; pressed/hover on selected controls must still be visible; active chip hover keeps its check and never stacks a hover dot.
+- **Selected vs focused:** selected and focused must not share one fill; selected is its own role distinct from raised, pressed, and focus; focus is neutral. Pressed stays visible on selected rows and focused controls, hover stays visible on active filter chips/trigger (selected-row hover suppresses the neutral hover dot per §4.5); active chip hover keeps its check and never stacks a hover dot.
 - **Pointer focus flicker:** never blur search on row/chip pointer-down and refocus on release. Restore search on press/cancel, keep the held-press visual through focus echoes, and preserve typing after drag-out/cancel. This was the direct cause of the search bar flicker.
 - **Focus animation:** keyboard focus must not animate in from zero; focus dot/ink snaps visible. Row focus uses stable entry identity and normalizes to search when the entry disappears.
 - **Keyboard ownership/repeat/sheets:** global Enter must not hijack focused controls; toggles/submits must ignore key repeat; open sheets must isolate background list shortcuts.

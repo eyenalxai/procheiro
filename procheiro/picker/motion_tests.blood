@@ -1533,6 +1533,51 @@ test "deleting an image during its loading hold clears the outgoing ghost and re
     assert released
 }
 
+test "instant image swap clears the ghost snapshot and releases the old upload immediately" {
+    let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(2u64)
+    entries.push(motion_image_entry(10u64))
+    entries.push(motion_image_entry(11u64))
+    let s = motion_boot(move entries)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
+    let _ = s.mark_preview_fetching()
+    s.apply_preview(procheiro_core.PreviewInfo {
+        entry: motion_image_entry(10u64)
+        text: .None
+        thumbnail_base64: .Some("AA==")
+        thumbnail_mime: .Some("image/png")
+    })
+    assert s.mark_decode_started(1u64)
+    let old_image = ui.ImageId { raw: 7u32 }
+    s.complete_image_upload(old_image, 160.0, 100.0)
+    w.invalidate()
+    let _ = motion_step(mut w, s, mut sh)
+    ui.dispatch_with(mut w, mut s, Msg.Select(1u64), draw_picker, on_picker)
+    w.invalidate()
+    let _ = motion_step(mut w, s, mut sh)
+    assert s.motion.live_preview_ghost() is .Some(_)
+
+    let _ = s.mark_preview_fetching()
+    s.apply_preview(procheiro_core.PreviewInfo {
+        entry: motion_image_entry(11u64)
+        text: .None
+        thumbnail_base64: .Some("AA==")
+        thumbnail_mime: .Some("image/png")
+    })
+    assert s.mark_decode_started(2u64)
+    s.complete_image_upload(ui.ImageId { raw: 8u32 }, 160.0, 100.0)
+    w.invalidate()
+    let _ = motion_step(mut w, s, mut sh)
+    assert s.motion.live_preview_ghost() is .None
+    assert w.slab.v.decl.find(motion_preview_ghost_id()) is .None
+    let stale = s.take_stale_images()
+    let released = false
+    for image in stale { if image == old_image { released = true } }
+    assert released
+}
+
 test "key repeat snaps selection and text preview with no outgoing preview ghost" {
     let s = motion_boot(motion_plain_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)

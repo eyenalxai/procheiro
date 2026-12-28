@@ -255,9 +255,9 @@ priv fn draw_trigger(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayout, 
     } else if focused {
         st.control_focus
     } else if hovered {
-        if snap_trigger { st.trigger_hover_snap } else { st.trigger_hover }
+        if snap_trigger { st.chip_active_hover_snap } else { st.chip_active_hover }
     } else {
-        if snap_trigger { st.trigger_snap } else { st.trigger }
+        if snap_trigger { st.chip_active_unhover_snap } else { st.chip_active_unhover }
     }
     let label_style = if focused { st.control_label_focus } else { st.control_label_active }
     v.stack("filter_trigger", ui.Box { w: .Fixed { pt: width }, h: .Fixed(PICKER_TARGET), style: bg_style }) { v =>
@@ -916,10 +916,6 @@ priv struct PickerStyles {
     control_label_idle: ui.StyleId
     control_label_active: ui.StyleId
     control_label_focus: ui.StyleId
-    trigger: ui.StyleId
-    trigger_snap: ui.StyleId
-    trigger_hover: ui.StyleId
-    trigger_hover_snap: ui.StyleId
     button_idle: ui.StyleId
     button_idle_snap: ui.StyleId
     button_hover: ui.StyleId
@@ -1116,10 +1112,6 @@ priv fn build_styles(
             inherit_hover: true
             font: ui_medium
         })
-        trigger: control_fill_style(mut v, pal.selected.ui(), nested_control_radius, ui_medium, hover_t)
-        trigger_snap: control_fill_style(mut v, pal.selected.ui(), nested_control_radius, ui_medium, .Snap)
-        trigger_hover: control_fill_style(mut v, pal.pressed.ui(), nested_control_radius, ui_medium, hover_t)
-        trigger_hover_snap: control_fill_style(mut v, pal.pressed.ui(), nested_control_radius, ui_medium, .Snap)
         button_idle: button_fill_style(mut v, pal.raised.ui(), pal.text.ui(), ui_medium, 1.0, hover_t)
         button_idle_snap: button_fill_style(mut v, pal.raised.ui(), pal.text.ui(), ui_medium, 1.0, .Snap)
         button_hover: button_fill_style(mut v, pal.pressed.ui(), pal.text.ui(), ui_medium, 1.0, hover_t)

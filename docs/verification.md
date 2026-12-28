@@ -27,11 +27,11 @@ Observed on NixOS 26.11 (Blood 0.0.24, Clang 21.1.8, nixpkgs rev
 
 - `nix flake check` -> both `checks.x86_64-linux.core` and
   `checks.x86_64-linux.procheiro` built and passed in the sandbox: core 83
-  passed, package 245 passed, `0 lint findings`.
+  passed, package 247 passed, `0 lint findings`.
 - `nix build` -> built `procheiro 0.3.0`; `nix run .# -- --version` printed
   `procheiro 0.3.0`.
 - `./procheiro/verify.sh` (default `check`) -> core `ok: check`, 83/83 tests,
-  `0 lint findings`; package `ok: check`, 245/245 tests, `0 lint findings`;
+  `0 lint findings`; package `ok: check`, 247/247 tests, `0 lint findings`;
   `verify ok: core and procheiro checks`.
 - `./procheiro/verify.sh gallery -o /tmp/...` -> 25 manifest captures at their
   requested logical sizes and scales: 17 baseline `720x480` Scale1x PNGs
@@ -94,7 +94,7 @@ before starting any server or temporary work.
 
 ## Auto-start lifecycle verification
 
-Automated Blood tests (245 total in the single package) cover reuse without
+Automated Blood tests (247 total in the single package) cover reuse without
 spawn, detached spawn with bounded Status polling, concurrent fresh starts
 converging on one server, early lock-loss race tolerance, bounded failure
 reasons from early exit/stderr, timeout without hanging, human notice vs JSON
