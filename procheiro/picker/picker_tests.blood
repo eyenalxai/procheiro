@@ -2266,6 +2266,10 @@ test "fresh Delete deletes the selected entry while search is focused and sheet 
     assert state.query == "g"
     state.pending_actions.clear()
 
+    // Modified Delete stays in the search field rather than invoking the global shortcut.
+    w.input_with(mut state, key_event(.Delete, ui.Mods { cmd: true }), draw_picker, on_picker)
+    assert state.pending_actions.is_empty()
+
     w.input_with(mut state, plain(.Escape), draw_picker, on_picker)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     w.input_with(mut state, plain(.F { n: 1u8 }), draw_picker, on_picker)

@@ -758,7 +758,8 @@ priv fn draw_search_bar(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayou
         v.on_input(|move ev| match ev.kind {
             .Focus => .Send(.FocusEnter(.Search)),
             .Blur => .Send(.FocusLeave(.Search)),
-            .Key { key, repeat } => if key is .Delete && !sheet_open {
+            .Key { key, repeat } => if key is .Delete && !sheet_open
+                && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.opt && !ev.mods.shift {
                 if repeat { .Take } else { .Send(Msg.Delete) }
             } else { search_key_reply(key, repeat, ev.mods) },
             _ => .Pass,
