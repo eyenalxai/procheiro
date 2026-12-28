@@ -3,17 +3,17 @@
 namespace procheiro_dev
 
 /// Fixed 1x1 PNG thumbnail served for image previews.
-pub const FAKE_PNG_BASE64: str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOoWvT9PwAGwAMTz+NwKgAAAABJRU5ErkJggg=="
+priv const FAKE_PNG_BASE64: str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOoWvT9PwAGwAMTz+NwKgAAAABJRU5ErkJggg=="
 
-/// Failsafe marker for connection slot reuse.
+/// Result of a fixture search: matching entries and an optional inline issue.
 @derive(Eq, Show)
-pub struct FakeSearchResult {
-    pub entries: Vec<procheiro_core.Entry>
-    pub issue: Option<str>
+priv struct FakeSearchResult {
+    priv entries: Vec<procheiro_core.Entry>
+    priv issue: Option<str>
 }
 
 /// Deterministic fixture entries matching the former Python fake daemon.
-pub fn fake_entries() -> Vec<procheiro_core.Entry> {
+priv fn fake_entries() -> Vec<procheiro_core.Entry> {
     let entries: Vec<procheiro_core.Entry> = Vec.with_capacity<procheiro_core.Entry>(4u64)
     entries.push(procheiro_core.Entry {
         id: 1u64
@@ -110,9 +110,10 @@ priv fn fake_entry_by_id(entries: [procheiro_core.Entry], id: u64) -> procheiro_
 }
 
 /// Searches fixture entries with the picker filter grammar: whitespace tokens,
-/// `type:text|url|image|file`, `is:pinned`, `-` negation, substring/fuzzy
-/// smart/insensitive/sensitive matching, and regex mode through core.
-pub fn fake_search_in(
+/// `type:text|url|image|file`, `is:pinned`, `-` negation, literal substring
+/// matching with smart/sensitive/insensitive case rules, and regex mode through
+/// the core matcher.
+priv fn fake_search_in(
     entries: [procheiro_core.Entry],
     query: str,
     pattern_mode: procheiro_core.SearchPatternMode,
@@ -166,12 +167,7 @@ pub fn fake_search_in(
         let content_ok: bool = if terms.is_empty() {
             true
         } else if regex_mode {
-            let fold: bool = match case_mode {
-                .Sensitive => false,
-                .Insensitive => true,
-                .Smart => std.text.lower(content) == content,
-            }
-            match procheiro_core.match_regex(content, entry.preview, fold) {
+            match procheiro_core.match_regex(content, entry.preview, case_mode) {
                 .Ok(value) => value,
                 .Err(error) => return FakeSearchResult {
                     entries: Vec.new<procheiro_core.Entry>()
@@ -190,7 +186,7 @@ pub fn fake_search_in(
     FakeSearchResult { entries: matched, issue: .None }
 }
 
-pub fn fake_search(
+priv fn fake_search(
     query: str,
     pattern_mode: procheiro_core.SearchPatternMode,
     case_mode: procheiro_core.SearchCaseMode,
@@ -282,26 +278,26 @@ priv fn fake_response_with_flag(
     }
 }
 
-priv fn fake_log_append(path: str, text: str) needs { std.sys.Fs } {
+priv fn fake_log_append(path: std.path.OsPath, text: str) -> Result<(), std.sys.IoError> needs { std.sys.Fs } {
+    let label: str = std.path.OsPath.display_safe(path)
     let opened: Result<std.os.Fd, std.sys.IoError> = try {
-        .Ok(std.sys.Fs.open(path, std.sys.OpenHow.Append)?)
+        .Ok(std.sys.Fs.open_os(path, std.sys.OpenHow.Append)?)
     } catch {
-        error => .Err(error),
+        std.sys.IoError { kind, .. } => .Err(std.sys.io(kind, label)),
     }
-    match opened {
-        .Ok(fd) => {
-            let bytes: Vec<u8> = std.bytes.of_str(text)
-            let written: Result<(), std.sys.IoError> = try {
-                std.sys.Fs.write_all(fd, bytes.view_of())?
-                .Ok(())
-            } catch {
-                error => .Err(error),
-            }
-            let _ = written
-            std.sys.Fs.close_quiet(move fd)
-        },
-        .Err(_) => (),
+    let fd: std.os.Fd = match opened {
+        .Ok(value) => value,
+        .Err(error) => return .Err(error),
     }
+    let bytes: Vec<u8> = std.bytes.of_str(text)
+    let written: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.write_all(fd, bytes.view_of())?
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, .. } => .Err(std.sys.io(kind, label)),
+    }
+    std.sys.Fs.close_quiet(move fd)
+    written
 }
 
 priv fn send_text(fd: std.os.Fd, text: str) -> bool needs { std.sys.Net, std.sys.Clock } {
@@ -313,7 +309,7 @@ priv fn send_text(fd: std.os.Fd, text: str) -> bool needs { std.sys.Net, std.sys
         let sent: Result<u64, std.sys.IoError> = try {
             .Ok(std.sys.Net.send_from(fd, bytes, offset)?)
         } catch {
-            error => .Err(error),
+            std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
         }
         match sent {
             .Ok(count) => {
@@ -337,35 +333,33 @@ priv fn send_text(fd: std.os.Fd, text: str) -> bool needs { std.sys.Net, std.sys
 }
 
 @derive(Copy)
-struct FakeLineOutcome {
-    keep_open: bool
-    event_sent: bool
+priv struct FakeLineOutcome {
+    priv keep_open: bool
+    priv event_sent: bool
 }
 
 priv fn handle_fake_line(
     fd: std.os.Fd,
     frame: [u8],
-    log_path: str,
+    log_path: std.path.OsPath,
     event_sent: bool,
     entries: [procheiro_core.Entry],
-) -> FakeLineOutcome needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
-    let decoded: Result<procheiro_core.Request, procheiro_core.FrameError> = try {
-        .Ok(procheiro_core.decode_request_frame(frame)?)
-    } catch {
-        error => .Err(error),
-    }
+) -> FakeLineOutcome needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let decoded: Result<procheiro_core.Request, procheiro_core.FrameError> = try procheiro_core.decode_request_frame(frame)
     let request: procheiro_core.Request = match decoded {
         .Ok(value) => value,
         .Err(_) => return FakeLineOutcome { keep_open: true, event_sent },
     }
     let line_text: str = std.text.from_utf8_lossy(frame[0u64..frame.len() - 1u64])
-    fake_log_append(log_path, "{\"received\": ${space_json(line_text)}}\n")
-    let (response, triggers_event): (procheiro_core.Response, bool) = fake_response_with_flag(entries, move request)
-    let encoded: Result<str, procheiro_core.FrameError> = try {
-        .Ok(procheiro_core.encode_response_frame(response)?)
-    } catch {
-        error => .Err(error),
+    match fake_log_append(log_path, "{\"received\": ${space_json(line_text)}}\n") {
+        .Ok(_) => (),
+        .Err(error) => {
+            say_err("fake-daemon: cannot write log: ${std.sys.IoKind.message(error.kind)}")
+            return FakeLineOutcome { keep_open: false, event_sent }
+        },
     }
+    let (response, triggers_event): (procheiro_core.Response, bool) = fake_response_with_flag(entries, move request)
+    let encoded: Result<str, procheiro_core.FrameError> = try procheiro_core.encode_response_frame(response)
     let frame_text: str = match encoded {
         .Ok(value) => value,
         .Err(_) => return FakeLineOutcome { keep_open: false, event_sent },
@@ -377,17 +371,19 @@ priv fn handle_fake_line(
     if triggers_event && !event_sent {
         next_event_sent = true
         let event = procheiro_core.Event.new(procheiro_core.EventBody.Changed { revision: 1u64 })
-        let event_frame: Result<str, procheiro_core.FrameError> = try {
-            .Ok(procheiro_core.encode_event_frame(event)?)
-        } catch {
-            error => .Err(error),
-        }
+        let event_frame: Result<str, procheiro_core.FrameError> = try procheiro_core.encode_event_frame(event)
         let event_text: str = match event_frame {
             .Ok(value) => value,
             .Err(_) => return FakeLineOutcome { keep_open: false, event_sent: next_event_sent },
         }
         let event_json: str = event_text[0u64..event_text.len() - 1u64].clone()
-        fake_log_append(log_path, "{\"sent_event\": ${space_json(event_json)}}\n")
+        match fake_log_append(log_path, "{\"sent_event\": ${space_json(event_json)}}\n") {
+            .Ok(_) => (),
+            .Err(error) => {
+                say_err("fake-daemon: cannot write log: ${std.sys.IoKind.message(error.kind)}")
+                return FakeLineOutcome { keep_open: false, event_sent: next_event_sent }
+            },
+        }
         if !send_text(fd, event_text) {
             return FakeLineOutcome { keep_open: false, event_sent: next_event_sent }
         }
@@ -395,9 +391,9 @@ priv fn handle_fake_line(
     FakeLineOutcome { keep_open: true, event_sent: next_event_sent }
 }
 
-struct FakeConn {
-    fd: std.os.Fd
-    buf: std.bytes.Bytes
+priv struct FakeConn {
+    priv fd: std.os.Fd
+    priv buf: std.bytes.Bytes
 }
 
 priv fn close_fake_conn(move conn: FakeConn, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
@@ -407,7 +403,7 @@ priv fn close_fake_conn(move conn: FakeConn, mut poller: std.sys.Poller) needs {
         std.sys.Poll.deregister_fd(mut poller, fd.borrow())?
         .Ok(())
     } catch {
-        error => .Err(error),
+        std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
     }
     let _ = deregistered
     std.sys.Net.close_quiet(move fd)
@@ -443,7 +439,7 @@ priv fn accept_fake_connections(
         let accepted: Result<std.os.Fd, std.sys.IoError> = try {
             .Ok(std.sys.Net.accept_nonblocking(listener)?)
         } catch {
-            error => .Err(error),
+            std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
         }
         match accepted {
             .Ok(fd) => {
@@ -468,7 +464,7 @@ priv fn accept_fake_connections(
                     )?
                     .Ok(())
                 } catch {
-                    error => .Err(error),
+                    std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
                 }
                 if registered is .Err(_) {
                     std.sys.Net.close_quiet(move fd)
@@ -493,10 +489,10 @@ priv fn process_fake_slot(
     slot: u64,
     mut slots: Vec<Option<FakeConn>>,
     mut poller: std.sys.Poller,
-    log_path: str,
+    log_path: std.path.OsPath,
     event_sent: bool,
     entries: [procheiro_core.Entry],
-) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     if slot >= slots.len_linear() {
         return event_sent
     }
@@ -508,7 +504,7 @@ priv fn process_fake_slot(
     let received: Result<u64, std.sys.IoError> = try {
         .Ok(std.sys.Net.recv_upto(conn.fd, mut conn.buf, 4096u64)?)
     } catch {
-        error => .Err(error),
+        std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
     }
     match received {
         .Err(error) => {
@@ -565,7 +561,7 @@ priv fn fake_close_poller_quiet(mut poller: std.sys.Poller) needs { std.sys.Poll
         std.sys.Poll.close(mut poller)?
         .Ok(())
     } catch {
-        error => .Err(error),
+        std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
     }
     let _ = result
 }
@@ -575,7 +571,7 @@ priv fn fake_close_watcher_quiet(move watcher: std.sys.SignalWatcher) needs { st
         std.sys.Signals.close(move watcher)?
         .Ok(())
     } catch {
-        error => .Err(error),
+        std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
     }
     let _ = result
 }
@@ -587,19 +583,117 @@ priv fn fake_drain_stop(watcher: std.sys.SignalWatcher) -> bool needs { std.sys.
         let next: Result<Option<std.sys.Signal>, std.sys.IoError> = try {
             .Ok(std.sys.Signals.try_recv(watcher)?)
         } catch {
-            error => .Err(error),
+            std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
         }
         match next {
             .Ok(.Some(signal)) => if signal == std.sys.Signal.Int || signal == std.sys.Signal.Term {
                 stop = true
             },
-            .Ok(.None {}) | .Err(_) => running = false,
+            .Ok(.None) | .Err(_) => running = false,
         }
     }
     stop
 }
 
-pub fn run_fake_daemon(args: [str]) -> u8 needs {
+priv fn bind_fake_listener(
+    socket_path: std.path.OsPath,
+) -> Result<std.os.Fd, std.sys.IoError> needs {
+    std.sys.Unix,
+    std.sys.Fs,
+    std.sys.Random,
+    std.sys.Clock,
+    std.sys.Process,
+    std.os.Libc,
+    std.sys.Net,
+} {
+    let socket_text: Option<str> = try {
+        .Some(socket_path.to_str()?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    if socket_text is .Some(text) {
+        return try {
+            .Ok(std.sys.Unix.listen_with_mode(text, 4i32, 384u32)?)
+        } catch {
+            std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
+        }
+    }
+    let stage_name: str = ".proch-fake-${random_suffix()}"
+    let parent_bytes: Option<[u8]> = socket_path.parent()
+    let parent: std.path.OsPath = if parent_bytes is .Some(bytes) && bytes.len > 0u64 {
+        std.path.OsPath.from_bytes(bytes)
+    } else {
+        std.path.OsPath.from_str(".")
+    }
+    let parent_text: Option<str> = try {
+        .Some(parent.to_str()?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    let stage_path: std.path.OsPath = parent.join_str(stage_name)
+    if parent_text is .Some(text) {
+        let bound: Result<std.os.Fd, std.sys.IoError> = try {
+            .Ok(std.sys.Unix.listen_with_mode(std.path.join(text, stage_name), 4i32, 384u32)?)
+        } catch {
+            std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
+        }
+        let fd: std.os.Fd = match bound {
+            .Ok(value) => value,
+            .Err(error) => return .Err(error),
+        }
+        let renamed: Result<(), std.sys.IoError> = try {
+            std.sys.Fs.rename_os(stage_path, socket_path)?
+            .Ok(())
+        } catch {
+            std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
+        }
+        match renamed {
+            .Ok(_) => .Ok(fd),
+            .Err(error) => {
+                std.sys.Net.close_quiet(move fd)
+                remove_path_os_quiet(stage_path)
+                .Err(error)
+            },
+        }
+    } else {
+        let opened: Result<std.os.DirFd, std.os.Errno> = try {
+            .Ok(std.os.DirFd.open_path_bytes(parent.view_of(), true)?)
+        } catch {
+            std.os.Errno { code } => .Err(std.os.Errno { code }),
+        }
+        let dir: std.os.DirFd = match opened {
+            .Ok(value) => value,
+            .Err(error) => return .Err(std.sys.io_of(error.code, std.path.OsPath.display_safe(parent))),
+        }
+        defer std.os.DirFd.close_quiet(move dir)
+        let stage_text: str = "/proc/self/fd/${dir.raw_fd()}/${stage_name}"
+        let bound: Result<std.os.Fd, std.sys.IoError> = try {
+            .Ok(std.sys.Unix.listen_with_mode(stage_text, 4i32, 384u32)?)
+        } catch {
+            std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
+        }
+        let fd: std.os.Fd = match bound {
+            .Ok(value) => value,
+            .Err(error) => return .Err(error),
+        }
+        let renamed: Result<(), std.sys.IoError> = try {
+            std.sys.Fs.rename_os(stage_path, socket_path)?
+            .Ok(())
+        } catch {
+            std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
+        }
+        match renamed {
+            .Ok(_) => .Ok(fd),
+            .Err(error) => {
+                std.sys.Net.close_quiet(move fd)
+                remove_path_os_quiet(stage_path)
+                .Err(error)
+            },
+        }
+    }
+}
+
+priv fn run_fake_daemon(args: [std.bytes.Bytes]) -> u8 needs {
     std.sys.Stdio,
     std.sys.Fs,
     std.sys.Unix,
@@ -607,65 +701,81 @@ pub fn run_fake_daemon(args: [str]) -> u8 needs {
     std.sys.Poll,
     std.sys.Signals,
     std.sys.Clock,
+    std.sys.Random,
+    std.sys.Process,
+    std.os.Libc,
 } {
     if args.len() != 2u64 {
         say_err("usage: procheiro-dev fake-daemon SOCKET LOG_PATH")
         return 2u8
     }
-    let socket_path: str = args[0u64].clone()
-    let log_path: str = args[1u64].clone()
-    let parent_opt: Option<str> = try {
-        .Some(std.path.parent(socket_path)?)
-    } catch {
-        std.NotFound { .. } => .None,
-    }
-    if parent_opt is .Some(parent) && !parent.is_empty() {
+    let socket_path: std.path.OsPath = std.path.OsPath.from_owned_bytes(args[0u64].clone())
+    let log_path: std.path.OsPath = std.path.OsPath.from_owned_bytes(args[1u64].clone())
+    let socket_label: str = std.path.OsPath.display_safe(socket_path)
+    if socket_path.parent() is .Some(parent_bytes) && parent_bytes.len > 0u64 {
+        let parent: std.path.OsPath = std.path.OsPath.from_bytes(parent_bytes)
         let made: Result<(), std.sys.IoError> = try {
-            std.sys.Fs.make_dir_all(parent)?
+            make_dir_all_os(parent)?
             .Ok(())
         } catch {
-            error => .Err(error),
+            std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
         }
-        if made is .Err(error) {
-            say_err("fake-daemon: cannot create socket directory: ${std.sys.IoKind.message(error.kind)}")
-            return 1u8
+        match made {
+            .Ok(_) => (),
+            .Err(error) => {
+                say_err("fake-daemon: cannot create socket directory: ${std.sys.IoKind.message(error.kind)}")
+                return 1u8
+            },
         }
     }
     let stale: Result<(), std.sys.IoError> = try {
-        std.sys.Fs.remove(socket_path)?
+        std.sys.Fs.remove_os(socket_path)?
         .Ok(())
     } catch {
-        error => .Err(error),
+        std.sys.IoError { kind, path } => if kind is std.sys.IoKind.NotFound {
+            .Ok(())
+        } else {
+            .Err(std.sys.io(kind, path))
+        },
     }
-    if stale is .Err(error) && !(error.kind is std.sys.IoKind.NotFound) {
-        say_err("fake-daemon: cannot remove stale socket: ${std.sys.IoKind.message(error.kind)}")
-        return 1u8
+    match stale {
+        .Ok(_) => (),
+        .Err(error) => {
+            say_err("fake-daemon: cannot remove stale socket: ${std.sys.IoKind.message(error.kind)}")
+            return 1u8
+        },
     }
-    let listener_opt: Option<std.os.Fd> = try {
-        .Some(std.sys.Unix.listen_with_mode(socket_path, 4i32, 384u32)?)
-    } catch {
-        std.sys.IoError { .. } => .None,
+    let listener_opt: Result<std.os.Fd, std.sys.IoError> = bind_fake_listener(socket_path)
+    let listener: std.os.Fd = match listener_opt {
+        .Ok(value) => value,
+        .Err(error) => {
+            say_err("fake-daemon: cannot bind ${socket_label}: ${std.sys.IoKind.message(error.kind)}")
+            return 1u8
+        },
     }
-    let .Some(listener) = listener_opt else {
-        say_err("fake-daemon: cannot bind ${socket_path}")
-        return 1u8
-    }
-    defer remove_socket_quiet(socket_path)
+    defer remove_path_os_quiet(socket_path)
     defer std.sys.Net.close_quiet(move listener)
     let nonblocking: Result<(), std.sys.IoError> = try {
         std.sys.Net.set_nonblocking(listener, true)?
         .Ok(())
     } catch {
-        error => .Err(error),
+        std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
     }
-    if nonblocking is .Err(error) {
-        say_err("fake-daemon: cannot configure socket: ${std.sys.IoKind.message(error.kind)}")
-        return 1u8
+    match nonblocking {
+        .Ok(_) => (),
+        .Err(error) => {
+            say_err("fake-daemon: cannot configure socket: ${std.sys.IoKind.message(error.kind)}")
+            return 1u8
+        },
     }
-    let listening_line: str = std.json.encode("listening")
-    let _ = listening_line
-    let socket_json: str = std.json.encode(socket_path.clone())
-    fake_log_append(log_path, "{\"event\": \"listening\", \"path\": ${socket_json}}\n")
+    let socket_json: str = std.json.encode(socket_label)
+    match fake_log_append(log_path, "{\"event\": \"listening\", \"path\": ${socket_json}}\n") {
+        .Ok(_) => (),
+        .Err(error) => {
+            say_err("fake-daemon: cannot write log: ${std.sys.IoKind.message(error.kind)}")
+            return 1u8
+        },
+    }
 
     let poller_opt: Option<std.sys.Poller> = try {
         .Some(std.sys.Poll.open()?)
@@ -698,7 +808,7 @@ pub fn run_fake_daemon(args: [str]) -> u8 needs {
         )?
         .Ok(())
     } catch {
-        error => .Err(error),
+        std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
     }
     if listener_registered is .Err(_) {
         say_err("fake-daemon: cannot watch socket")
@@ -714,7 +824,7 @@ pub fn run_fake_daemon(args: [str]) -> u8 needs {
             )?
             .Ok(())
         } catch {
-            error => .Err(error),
+            std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
         }
         if signal_registered is .Err(_) {
             say_err("fake-daemon: cannot watch signals")
@@ -731,7 +841,7 @@ pub fn run_fake_daemon(args: [str]) -> u8 needs {
         let waited: Result<u64, std.sys.IoError> = try {
             .Ok(std.sys.Poll.wait(mut poller, mut events, .None)?)
         } catch {
-            error => .Err(error),
+            std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
         }
         if waited is .Err(_) {
             running = false
@@ -765,14 +875,4 @@ pub fn run_fake_daemon(args: [str]) -> u8 needs {
         }
     }
     0u8
-}
-
-priv fn remove_socket_quiet(path: str) needs { std.sys.Fs } {
-    let removed: Result<(), std.sys.IoError> = try {
-        std.sys.Fs.remove(path)?
-        .Ok(())
-    } catch {
-        error => .Err(error),
-    }
-    let _ = removed
 }

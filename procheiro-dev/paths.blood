@@ -1,0 +1,138 @@
+/// Repository-root discovery, temp directory allocation, and socket readiness polling.
+namespace procheiro_dev
+
+priv fn random_suffix() -> str needs { std.sys.Random, std.sys.Clock, std.sys.Process } {
+    let bytes_opt: Option<Vec<u8>> = try {
+        .Some(std.sys.Random.bytes(8u64)?)
+    } catch {
+        std.os.Errno { .. } => .None,
+    }
+    match bytes_opt {
+        .Some(bytes) => std.enc.hex_str(bytes.view_of()),
+        .None => {
+            let wall: i64 = std.sys.Clock.wall().ns
+            let pid: u32 = std.sys.Process.pid()
+            "p${pid}-${wall}"
+        },
+    }
+}
+
+priv fn make_temp_dir(base: str, prefix: str) -> Option<str> needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process } {
+    let created_base: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.make_dir_all(base)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { .. } => .Ok(()),
+    }
+    match created_base {
+        .Ok(_) => (),
+        .Err(_) => return .None,
+    }
+    let attempt: u64 = 0u64
+    while attempt < 8u64 {
+        let suffix: str = random_suffix()
+        let path: str = std.path.join(base, "${prefix}${suffix}")
+        let created: Result<bool, std.sys.IoError> = try {
+            std.sys.Fs.create_dir_mode(path, 0o700u32)?
+            .Ok(true)
+        } catch {
+            std.sys.IoError { kind, .. } => if kind is std.sys.IoKind.Exists {
+                .Ok(false)
+            } else {
+                .Err(std.sys.io(kind, path))
+            },
+        }
+        match created {
+            .Ok(true) => return .Some(path),
+            .Ok(false) => attempt += 1u64,
+            .Err(_) => return .None,
+        }
+    }
+    .None
+}
+
+priv fn wait_for_socket(
+    path: str,
+    attempts: u64,
+    sleep_ms: i64,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Signals } {
+    let i: u64 = 0u64
+    while i < attempts {
+        if is_socket_path(path) {
+            return true
+        }
+        if stop_code(watcher, mut stop) is .Some(_) {
+            return false
+        }
+        std.time.sleep(std.time.millis(sleep_ms))
+        i += 1u64
+    }
+    is_socket_path(path)
+}
+
+priv fn repo_root() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    match std.sys.Env.var_non_empty("PROCHEIRO_REPO_ROOT") {
+        .Some(configured) => {
+            if dir_exists(configured) && file_exists(std.path.join(configured, "workspace.blood")) {
+                return .Some(configured)
+            }
+        },
+        .None => (),
+    }
+    let start_opt: Option<str> = try {
+        .Some(std.sys.Fs.resolve(".")?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let .Some(start) = start_opt else {
+        return .None
+    }
+    let current: str = start.clone()
+    while true {
+        if file_exists(std.path.join(current, "workspace.blood")) && file_exists(std.path.join(current, "procheiro/package.blood")) {
+            return .Some(current)
+        }
+        let parent_opt: Option<str> = try {
+            .Some(std.path.parent(current)?)
+        } catch {
+            std.NotFound { .. } => .None,
+        }
+        let .Some(parent) = parent_opt else {
+            return .None
+        }
+        if parent == current || parent.is_empty() {
+            return .None
+        }
+        current = parent
+    }
+    .None
+}
+
+priv fn build_temp_base() -> str needs { std.sys.Env } {
+    let tmpdir: str = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
+    let configured: Option<str> = std.sys.Env.var_non_empty("PROCHEIRO_BUILD_TMP")
+    configured ?? tmpdir
+}
+
+priv fn live_temp_base() -> str needs { std.sys.Env } {
+    let tmpdir: str = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
+    let configured: Option<str> = std.sys.Env.var_non_empty("PROCHEIRO_LIVE_TMP")
+    configured ?? tmpdir
+}
+
+priv fn abs_from_cwd_os(path: std.path.OsPath) -> Option<std.path.OsPath> needs { std.sys.Fs } {
+    if path.is_absolute() {
+        return .Some(path.clone())
+    }
+    let cwd_opt: Option<str> = try {
+        .Some(std.sys.Fs.resolve(".")?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let .Some(cwd) = cwd_opt else {
+        return .None
+    }
+    .Some(std.path.OsPath.from_str(cwd).join_path(path))
+}

@@ -1,6 +1,6 @@
-namespace procheiro_dev_tests
+namespace procheiro_dev
 
-priv fn ids(result: procheiro_dev.FakeSearchResult) -> Vec<u64> {
+priv fn ids(result: FakeSearchResult) -> Vec<u64> {
     let out: Vec<u64> = Vec.with_capacity<u64>(result.entries.len())
     for entry in result.entries {
         out.push(entry.id)
@@ -8,8 +8,8 @@ priv fn ids(result: procheiro_dev.FakeSearchResult) -> Vec<u64> {
     out
 }
 
-priv fn search(query: str) -> procheiro_dev.FakeSearchResult {
-    procheiro_dev.fake_search(
+priv fn search(query: str) -> FakeSearchResult {
+    fake_search(
         query,
         procheiro_core.SearchPatternMode.Fuzzy,
         procheiro_core.SearchCaseMode.Smart,
@@ -17,7 +17,7 @@ priv fn search(query: str) -> procheiro_dev.FakeSearchResult {
 }
 
 test "fake daemon fixtures keep ids, kinds, previews, and pinned state" {
-    let entries = procheiro_dev.fake_entries()
+    let entries = fake_entries()
     assert entries.len() == 4u64
     assert entries[0u64].id == 1u64
     assert entries[0u64].kind is procheiro_core.EntryKind.Text
@@ -32,7 +32,7 @@ test "fake daemon fixtures keep ids, kinds, previews, and pinned state" {
     assert entries[3u64].id == 4u64
     assert entries[3u64].preview == "git rebase -i origin/main"
     assert entries[3u64].app_id == .Some("foot")
-    assert procheiro_dev.FAKE_PNG_BASE64.starts_with("iVBORw0KGgo")
+    assert FAKE_PNG_BASE64.starts_with("iVBORw0KGgo")
 }
 
 test "fake daemon search applies typed filters, negation, and fixture order" {
@@ -72,19 +72,19 @@ test "fake daemon search applies typed filters, negation, and fixture order" {
 test "fake daemon search honors smart, insensitive, and sensitive cases" {
     let smart = search("GIT")
     assert ids(smart) == [1u64, 4u64]
-    let insensitive = procheiro_dev.fake_search(
+    let insensitive = fake_search(
         "GIT",
         procheiro_core.SearchPatternMode.Fuzzy,
         procheiro_core.SearchCaseMode.Insensitive,
     )
     assert ids(insensitive) == [1u64, 4u64]
-    let sensitive = procheiro_dev.fake_search(
+    let sensitive = fake_search(
         "GIT",
         procheiro_core.SearchPatternMode.Fuzzy,
         procheiro_core.SearchCaseMode.Sensitive,
     )
     assert sensitive.entries.len() == 0u64
-    let literal = procheiro_dev.fake_search(
+    let literal = fake_search(
         "git status",
         procheiro_core.SearchPatternMode.Fuzzy,
         procheiro_core.SearchCaseMode.Sensitive,
@@ -95,39 +95,39 @@ test "fake daemon search honors smart, insensitive, and sensitive cases" {
 }
 
 test "fake daemon regex mode matches and reports invalid patterns" {
-    let regex_lower = procheiro_dev.fake_search(
+    let regex_lower = fake_search(
         "^git",
         procheiro_core.SearchPatternMode.Regex,
         procheiro_core.SearchCaseMode.Smart,
     )
     assert ids(regex_lower) == [1u64, 4u64]
     assert regex_lower.issue is .None
-    let regex_smart_upper = procheiro_dev.fake_search(
+    let regex_smart_upper = fake_search(
         "^GIT",
         procheiro_core.SearchPatternMode.Regex,
         procheiro_core.SearchCaseMode.Smart,
     )
     assert regex_smart_upper.entries.len() == 0u64
-    let regex_insensitive = procheiro_dev.fake_search(
+    let regex_insensitive = fake_search(
         "^GIT",
         procheiro_core.SearchPatternMode.Regex,
         procheiro_core.SearchCaseMode.Insensitive,
     )
     assert ids(regex_insensitive) == [1u64, 4u64]
-    let regex_dot = procheiro_dev.fake_search(
+    let regex_dot = fake_search(
         "rebase.*main",
         procheiro_core.SearchPatternMode.Regex,
         procheiro_core.SearchCaseMode.Sensitive,
     )
     assert ids(regex_dot) == [4u64]
-    let invalid = procheiro_dev.fake_search(
+    let invalid = fake_search(
         "[",
         procheiro_core.SearchPatternMode.Regex,
         procheiro_core.SearchCaseMode.Smart,
     )
     assert invalid.entries.len() == 0u64
     assert invalid.issue is .Some(_)
-    let filtered_none = procheiro_dev.fake_search(
+    let filtered_none = fake_search(
         "type:file [",
         procheiro_core.SearchPatternMode.Regex,
         procheiro_core.SearchCaseMode.Smart,

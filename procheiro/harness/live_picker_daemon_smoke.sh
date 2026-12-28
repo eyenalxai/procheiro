@@ -36,6 +36,7 @@ cleanup() {
     live_cleanup
 }
 trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
 live_build_binaries
 TOUCHED=1

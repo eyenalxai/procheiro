@@ -2,21 +2,11 @@
 /// headless Sway ext/wlr clipboard roundtrips.
 namespace procheiro_dev
 
-pub fn headless_usage() -> str {
+priv fn headless_usage() -> str {
     "usage: procheiro-dev headless\n"
 }
 
 priv const SCRIPTED_TINY_PNG_B64: str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="
-
-priv fn remove_path_quiet(path: str) needs { std.sys.Fs } {
-    let removed: Result<(), std.sys.IoError> = try {
-        std.sys.Fs.remove(path)?
-        .Ok(())
-    } catch {
-        error => .Err(error),
-    }
-    let _ = removed
-}
 
 
 priv fn files_equal(a: str, b: str) -> bool needs { std.sys.Fs } {
@@ -45,7 +35,7 @@ priv fn scripted_fail(tmp: str, message: str) -> u8 needs { std.sys.Stdio, std.s
     say_err("FAIL: ${message}")
     for name in ["srv.log", "client.log"] {
         let path: str = std.path.join(tmp, name)
-        let text: str = read_text_or(path, "")
+        let text: str = read_text_optional(path) ?? ""
         if !text.is_empty() {
             say_err("--- ${path}")
             say_err(text.trim_end().clone())
@@ -55,20 +45,49 @@ priv fn scripted_fail(tmp: str, message: str) -> u8 needs { std.sys.Stdio, std.s
 }
 
 
-struct ScriptedRun {
-    rc: u8
-    failure: Option<str>
+priv struct ScriptedRun {
+    priv rc: u8
+    priv failure: Option<str>
+    priv stop_code: Option<u8>
+}
+
+priv struct ScriptedTools {
+    priv tmp: str
+    priv compositor_bin: str
+    priv harness_bin: str
+    priv socket_path: str
+}
+
+priv struct RestoreSpec {
+    priv proto: str
+    priv mime: str
+    priv flag: str
+    priv value: str
+    priv duration_ms: str
+}
+
+priv struct RoundtripCase {
+    priv name: str
+    priv proto: str
+    priv expected_proto: str
+    priv mime: str
+    priv flag: str
+    priv value: str
+    priv expected_file: str
 }
 
 priv fn scripted_execute(
-    tmp: str,
-    compositor_bin: str,
-    harness_bin: str,
+    tools: ScriptedTools,
     scenario: str,
     args: [str],
-    runtime: str,
-    socket_path: str,
-) -> ScriptedRun needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    dirs: SandboxDirs,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> ScriptedRun needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Signals } {
+    let tmp: str = tools.tmp.clone()
+    let compositor_bin: str = tools.compositor_bin.clone()
+    let harness_bin: str = tools.harness_bin.clone()
+    let socket_path: str = tools.socket_path.clone()
     let srv_log: str = std.path.join(tmp, "srv.log")
     let client_log: str = std.path.join(tmp, "client.log")
     let out_path: str = std.path.join(tmp, "out.bin")
@@ -76,49 +95,42 @@ priv fn scripted_execute(
     remove_path_quiet(client_log)
     remove_path_quiet(out_path)
     let server_cmd: std.sys.Command = make_command(compositor_bin, ["wayland-1", scenario.clone()])
-    let server_env: Vec<str> = host_env_entries(
-        [],
-        [
-            ("XDG_RUNTIME_DIR", runtime.clone()),
-            ("WAYLAND_DISPLAY", "wayland-1"),
-        ],
-    )
-    server_cmd.env = .Some { value: server_env }
-    let spawned: Result<std.sys.IoChild, std.sys.IoError> = try {
-        .Ok(spawn_redirect(server_cmd, srv_log, true, "")?)
-    } catch {
-        error => .Err(error),
-    }
+    let server_env: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), false, false, "pixman", "1")
+    server_cmd.env = .Some(server_env)
+    let spawned: Result<std.sys.IoChild, std.sys.IoError> = spawn_redirect(server_cmd, srv_log, true, "")
     let child: std.sys.IoChild = match spawned {
         .Ok(value) => value,
         .Err(_) => return ScriptedRun {
             rc: 127u8
             failure: .Some("fake compositor socket for ${scenario}")
+            stop_code: .None
         },
     }
-    if !wait_for_socket(socket_path, 50u64, 50i64) {
-        let _ = terminate_child(move child, 2_000_000_000u64)
+    if !wait_for_socket(socket_path, 50u64, 50i64, watcher, mut stop) {
+        let _ = terminate_child(move child, watcher, mut stop, 2_000_000_000u64)
+        if stop_code(watcher, mut stop) is .Some(code) {
+            return ScriptedRun { rc: code, failure: .None, stop_code: .Some(code) }
+        }
         return ScriptedRun {
             rc: 127u8
             failure: .Some("fake compositor socket for ${scenario}")
+            stop_code: .None
         }
     }
     let harness_cmd: std.sys.Command = make_command(harness_bin, args)
-    let harness_env: Vec<str> = host_env_entries(
-        [],
-        [
-            ("XDG_RUNTIME_DIR", runtime.clone()),
-            ("WAYLAND_DISPLAY", "wayland-1"),
-            ("PROCHEIRO_HARNESS_MODE", "1"),
-        ],
-    )
-    harness_cmd.env = .Some { value: harness_env }
+    let harness_env: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), false, true, "pixman", "1")
+    harness_cmd.env = .Some(harness_env)
     harness_cmd.stdout = std.sys.Stream.File { path: client_log.clone(), append: false }
     harness_cmd.stderr = std.sys.Stream.MergeStdout
-    let result: RunResult = run_captured(harness_cmd)
-    let _ = terminate_child(move child, 2_000_000_000u64)
+    let result: RunResult = run_captured_watched(harness_cmd, watcher, mut stop)
+    let _ = terminate_child(move child, watcher, mut stop, 2_000_000_000u64)
     remove_path_quiet(socket_path)
-    ScriptedRun { rc: result.code, failure: .None }
+    let interrupted: Option<u8> = stop_code(watcher, mut stop)
+    if interrupted is .Some(code) {
+        ScriptedRun { rc: code, failure: .None, stop_code: .Some(code) }
+    } else {
+        ScriptedRun { rc: result.code, failure: .None, stop_code: .None }
+    }
 }
 
 priv fn scripted_restore_args(proto: str, extra: [str]) -> Vec<str> {
@@ -132,29 +144,30 @@ priv fn scripted_restore_args(proto: str, extra: [str]) -> Vec<str> {
     args
 }
 
-priv fn run_scripted_harness(repo: str, harness_bin: str) -> u8 needs {
+priv fn run_scripted_harness(
+    repo: str,
+    harness_bin: str,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> u8 needs {
     std.sys.Env,
     std.sys.Fs,
     std.sys.Stdio,
     std.sys.Process,
     std.sys.Clock,
     std.sys.Random,
+    std.sys.Signals,
+    PosixChmod,
 } {
-    let tmp_base: str = env_or("TMPDIR", "/tmp")
+    let tmp_base: str = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
     let tmp_opt: Option<str> = make_temp_dir(tmp_base, "proch16-fake.")
     let .Some(tmp) = tmp_opt else {
         say_err("cannot create scripted harness temporary directory")
         return 1u8
     }
     defer remove_tree_force(tmp)
-    let runtime: str = std.path.join(tmp, "runtime")
-    let made_runtime: Result<(), std.sys.IoError> = try {
-        std.sys.Fs.create_dir_mode(runtime, 0o700u32)?
-        .Ok(())
-    } catch {
-        error => .Err(error),
-    }
-    if made_runtime is .Err(_) {
+    let dirs_opt: Option<SandboxDirs> = make_sandbox_dirs(tmp)
+    let .Some(dirs) = dirs_opt else {
         say_err("cannot create scripted harness runtime directory")
         return 1u8
     }
@@ -165,23 +178,29 @@ priv fn run_scripted_harness(repo: str, harness_bin: str) -> u8 needs {
         write_text_file(boundary_expected, "boundary-seat")?
         .Ok(())
     } catch {
-        error => .Err(error),
+        std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
     }
     if fixture_ok is .Err(_) {
         say_err("cannot write scripted harness fixtures")
         return 1u8
     }
     let compositor_bin: str = std.path.join(tmp, "procheiro-compositor")
-    let built: u8 = build_compositor(repo, compositor_bin)
+    let built: u8 = build_compositor(repo, std.path.OsPath.from_str(compositor_bin), watcher, mut stop)
     if built != 0u8 {
         return built
     }
     let out_path: str = std.path.join(tmp, "out.bin")
-    let socket_path: str = std.path.join(runtime, "wayland-1")
+    let socket_path: str = std.path.join(dirs.run, "wayland-1")
     let mime256: str = mime_of_length(256u64)
     let mime257: str = mime_of_length(257u64)
     let srv_log: str = std.path.join(tmp, "srv.log")
     let client_log: str = std.path.join(tmp, "client.log")
+    let tools: ScriptedTools = ScriptedTools {
+        tmp: tmp.clone()
+        compositor_bin: compositor_bin.clone()
+        harness_bin: harness_bin.clone()
+        socket_path: socket_path.clone()
+    }
     for proto in ["ext", "wlr"] {
         // Dynamic seat capture.
         say("--- dynamic seat (${proto})\n")
@@ -196,9 +215,11 @@ priv fn run_scripted_harness(repo: str, harness_bin: str) -> u8 needs {
         dynamic_args_vec.push("--out")
         dynamic_args_vec.push(out_path.clone())
         let run: ScriptedRun = scripted_execute(
-            tmp, compositor_bin, harness_bin, "dynamic",
-            dynamic_args_vec.view_of(), runtime, socket_path,
+            tools, "dynamic", dynamic_args_vec.view_of(), dirs, watcher, mut stop,
         )
+        if run.stop_code is .Some(code) {
+            return code
+        }
         if run.failure is .Some(message) {
             return scripted_fail(tmp, message)
         }
@@ -208,7 +229,7 @@ priv fn run_scripted_harness(repo: str, harness_bin: str) -> u8 needs {
         if !files_equal(out_path, dynamic_expected) {
             return scripted_fail(tmp, "dynamic seat ${proto} payload")
         }
-        let srv_text: str = read_text_or(srv_log, "")
+        let srv_text: str = read_text_optional(srv_log) ?? ""
         if !srv_text.contains("seat_bind seat=1") {
             return scripted_fail(tmp, "dynamic seat ${proto} seat bind")
         }
@@ -227,9 +248,11 @@ priv fn run_scripted_harness(repo: str, harness_bin: str) -> u8 needs {
         let extra_cancel: [str; 6] = ["--mime", "text/plain;charset=utf-8", "--text", "payload", "--duration-ms", "800"]
         let cancel_args: Vec<str> = scripted_restore_args(proto, extra_cancel)
         let run: ScriptedRun = scripted_execute(
-            tmp, compositor_bin, harness_bin, "source-cancel",
-            cancel_args.view_of(), runtime, socket_path,
+            tools, "source-cancel", cancel_args.view_of(), dirs, watcher, mut stop,
         )
+        if run.stop_code is .Some(code) {
+            return code
+        }
         if run.failure is .Some(message) {
             return scripted_fail(tmp, message)
         }
@@ -239,7 +262,7 @@ priv fn run_scripted_harness(repo: str, harness_bin: str) -> u8 needs {
         if !file_contains(client_log, "source cancelled source=1") {
             return scripted_fail(tmp, "source cancel ${proto} client event")
         }
-        let srv_text: str = read_text_or(srv_log, "")
+        let srv_text: str = read_text_optional(srv_log) ?? ""
         if !srv_text.contains("source_cancelled_sent proto=${proto}") {
             return scripted_fail(tmp, "source cancel ${proto} server event")
         }
@@ -252,16 +275,18 @@ priv fn run_scripted_harness(repo: str, harness_bin: str) -> u8 needs {
         let extra_device: [str; 6] = ["--mime", "text/plain;charset=utf-8", "--text", "payload", "--duration-ms", "900"]
         let device_args: Vec<str> = scripted_restore_args(proto, extra_device)
         let run: ScriptedRun = scripted_execute(
-            tmp, compositor_bin, harness_bin, "device-finished",
-            device_args.view_of(), runtime, socket_path,
+            tools, "device-finished", device_args.view_of(), dirs, watcher, mut stop,
         )
+        if run.stop_code is .Some(code) {
+            return code
+        }
         if run.failure is .Some(message) {
             return scripted_fail(tmp, message)
         }
         if run.rc != 0u8 {
             return scripted_fail(tmp, "device finish ${proto} client exit ${run.rc}")
         }
-        let srv_text: str = read_text_or(srv_log, "")
+        let srv_text: str = read_text_optional(srv_log) ?? ""
         if !srv_text.contains("device_finished_sent seat=0 proto=${proto}") {
             return scripted_fail(tmp, "device finish ${proto} server event")
         }
@@ -276,16 +301,18 @@ priv fn run_scripted_harness(repo: str, harness_bin: str) -> u8 needs {
         say("--- global seat removal cleanup (${proto})\n")
         let global_args: Vec<str> = scripted_restore_args(proto, extra_device)
         let run: ScriptedRun = scripted_execute(
-            tmp, compositor_bin, harness_bin, "global-remove",
-            global_args.view_of(), runtime, socket_path,
+            tools, "global-remove", global_args.view_of(), dirs, watcher, mut stop,
         )
+        if run.stop_code is .Some(code) {
+            return code
+        }
         if run.failure is .Some(message) {
             return scripted_fail(tmp, message)
         }
         if run.rc != 0u8 {
             return scripted_fail(tmp, "global remove ${proto} client exit ${run.rc}")
         }
-        let srv_text: str = read_text_or(srv_log, "")
+        let srv_text: str = read_text_optional(srv_log) ?? ""
         if !srv_text.contains("global_removed seat=0") {
             return scripted_fail(tmp, "global remove ${proto} server event")
         }
@@ -311,9 +338,11 @@ priv fn run_scripted_harness(repo: str, harness_bin: str) -> u8 needs {
         mime256_args_vec.push("--out")
         mime256_args_vec.push(out_path.clone())
         let run: ScriptedRun = scripted_execute(
-            tmp, compositor_bin, harness_bin, "mime-256",
-            mime256_args_vec.view_of(), runtime, socket_path,
+            tools, "mime-256", mime256_args_vec.view_of(), dirs, watcher, mut stop,
         )
+        if run.stop_code is .Some(code) {
+            return code
+        }
         if run.failure is .Some(message) {
             return scripted_fail(tmp, message)
         }
@@ -323,7 +352,7 @@ priv fn run_scripted_harness(repo: str, harness_bin: str) -> u8 needs {
         if !files_equal(out_path, boundary_expected) {
             return scripted_fail(tmp, "MIME 256 ${proto} payload")
         }
-        let srv_text: str = read_text_or(srv_log, "")
+        let srv_text: str = read_text_optional(srv_log) ?? ""
         if !srv_text.contains("boundary_mime_len=256") {
             return scripted_fail(tmp, "MIME 256 ${proto} server length")
         }
@@ -347,9 +376,11 @@ priv fn run_scripted_harness(repo: str, harness_bin: str) -> u8 needs {
         mime257_args_vec.push("--out")
         mime257_args_vec.push(out_path.clone())
         let run: ScriptedRun = scripted_execute(
-            tmp, compositor_bin, harness_bin, "mime-257",
-            mime257_args_vec.view_of(), runtime, socket_path,
+            tools, "mime-257", mime257_args_vec.view_of(), dirs, watcher, mut stop,
         )
+        if run.stop_code is .Some(code) {
+            return code
+        }
         if run.failure is .Some(message) {
             return scripted_fail(tmp, message)
         }
@@ -362,7 +393,7 @@ priv fn run_scripted_harness(repo: str, harness_bin: str) -> u8 needs {
         if !file_contains(client_log, "SkipReason.EmptyOffer") {
             return scripted_fail(tmp, "MIME 257 ${proto} skip reason")
         }
-        let srv_text: str = read_text_or(srv_log, "")
+        let srv_text: str = read_text_optional(srv_log) ?? ""
         if !srv_text.contains("boundary_mime_len=257") {
             return scripted_fail(tmp, "MIME 257 ${proto} server length")
         }
@@ -374,91 +405,109 @@ priv fn run_scripted_harness(repo: str, harness_bin: str) -> u8 needs {
     0u8
 }
 
-priv fn sway_env_entries(runtime: str, display_opt: Option<str>, harness_mode: bool) -> Vec<str> needs { std.sys.Env } {
-    let set: Vec<(str, str)> = Vec.with_capacity<(str, str)>(8u64)
-    set.push(("XDG_RUNTIME_DIR", runtime.clone()))
-    set.push(("DBUS_SESSION_BUS_ADDRESS", "unix:path=${runtime}/bus"))
-    if harness_mode {
-        set.push(("WLR_BACKENDS", "headless"))
-        set.push(("WLR_LIBINPUT_NO_DEVICES", "1"))
-        set.push(("WLR_RENDERER", "pixman"))
+priv fn make_sandbox_dirs(base: str) -> Option<SandboxDirs> needs { std.sys.Fs } {
+    let run: str = std.path.join(base, "run")
+    let state: str = std.path.join(base, "state")
+    let config: str = std.path.join(base, "config")
+    let home: str = std.path.join(base, "home")
+    let cache: str = std.path.join(base, "cache")
+    for dir in [run.clone(), state.clone(), config.clone(), home.clone(), cache.clone(), std.path.join(run, "procheiro")] {
+        let created: Result<(), std.sys.IoError> = try {
+            std.sys.Fs.create_dir_mode(dir, 0o700u32)?
+            .Ok(())
+        } catch {
+            std.sys.IoError { kind, path } => if kind is std.sys.IoKind.Exists {
+                .Ok(())
+            } else {
+                .Err(std.sys.io(kind, path))
+            },
+        }
+        match created {
+            .Ok(_) => (),
+            .Err(_) => return .None,
+        }
     }
-    if display_opt is .Some(display) {
-        set.push(("WAYLAND_DISPLAY", display.clone()))
-    }
-    if harness_mode {
-        set.push(("PROCHEIRO_HARNESS_MODE", "1"))
-    }
-    host_env_entries([], set.view_of())
+    .Some(SandboxDirs { run, state, config, home, cache })
 }
 
-priv fn sway_wl_paste_env(runtime: str) -> Vec<str> needs { std.sys.Env } {
-    host_env_entries(
-        [],
-        [
-            ("XDG_RUNTIME_DIR", runtime.clone()),
-            ("WAYLAND_DISPLAY", "wayland-1"),
-        ],
-    )
-}
-
-priv fn run_sway_harness_cmd(harness_bin: str, args: [str], runtime: str, log_path: str) -> u8 needs { std.sys.Env, std.sys.Process } {
+priv fn run_sway_harness_cmd(
+    harness_bin: str,
+    args: [str],
+    dirs: SandboxDirs,
+    log_path: str,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Clock } {
     let cmd: std.sys.Command = make_command(harness_bin, args)
-    cmd.env = .Some { value: sway_env_entries(runtime, .Some("wayland-1"), true) }
+    let env_entries: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), false, true, "pixman", "1")
+    cmd.env = .Some(env_entries)
     cmd.stdout = std.sys.Stream.File { path: log_path.clone(), append: false }
     cmd.stderr = std.sys.Stream.MergeStdout
-    run_captured(cmd).code
+    run_captured_watched(cmd, watcher, mut stop).code
 }
 
 priv fn spawn_sway_writer(
     harness_bin: str,
     args: [str],
-    runtime: str,
+    dirs: SandboxDirs,
     log_path: str,
 ) -> Result<std.sys.IoChild, std.sys.IoError> needs { std.sys.Env, std.sys.Process } {
     let cmd: std.sys.Command = make_command(harness_bin, args)
-    cmd.env = .Some { value: sway_env_entries(runtime, .Some("wayland-1"), true) }
-    try {
-        .Ok(spawn_redirect(cmd, log_path, true, "")?)
-    } catch {
-        error => .Err(error),
-    }
+    let env_entries: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), false, true, "pixman", "1")
+    cmd.env = .Some(env_entries)
+    spawn_redirect(cmd, log_path, true, "")
 }
 
-priv fn run_wl_paste(mime: str, out_path: str, err_path: str, runtime: str) -> u8 needs { std.sys.Env, std.sys.Process } {
+priv fn run_wl_paste(
+    mime: str,
+    out_path: str,
+    err_path: str,
+    dirs: SandboxDirs,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Clock } {
     let cmd: std.sys.Command = make_command("wl-paste", ["--no-newline", "--type", mime.clone()])
-    cmd.env = .Some { value: sway_wl_paste_env(runtime) }
+    let env_entries: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), false, false, "pixman", "1")
+    cmd.env = .Some(env_entries)
     cmd.stdout = std.sys.Stream.File { path: out_path.clone(), append: false }
     cmd.stderr = std.sys.Stream.File { path: err_path.clone(), append: false }
-    run_captured(cmd).code
+    run_captured_watched(cmd, watcher, mut stop).code
 }
 
-priv fn sway_restore_args(proto: str, mime: str, flag: str, value: str, duration_ms: str) -> Vec<str> {
+priv fn sway_restore_args(spec: RestoreSpec) -> Vec<str> {
     let args: Vec<str> = Vec.with_capacity<str>(9u64)
     args.push("restore")
     args.push("--protocol")
-    args.push(proto.clone())
+    args.push(spec.proto.clone())
     args.push("--mime")
-    args.push(mime.clone())
-    args.push(flag.clone())
-    args.push(value.clone())
+    args.push(spec.mime.clone())
+    args.push(spec.flag.clone())
+    args.push(spec.value.clone())
     args.push("--duration-ms")
-    args.push(duration_ms.clone())
+    args.push(spec.duration_ms.clone())
     args
 }
 
 priv fn run_sway_roundtrip(
     tmp: str,
     harness_bin: str,
-    runtime: str,
-    name: str,
-    proto: str,
-    expected_proto: str,
-    mime: str,
-    flag: str,
-    value: str,
-    expected_file: str,
-) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    dirs: SandboxDirs,
+    case: RoundtripCase,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Option<str> needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Signals,
+} {
+    let name: str = case.name.clone()
+    let proto: str = case.proto.clone()
+    let expected_proto: str = case.expected_proto.clone()
+    let mime: str = case.mime.clone()
+    let expected_file: str = case.expected_file.clone()
     say("--- ${name} protocol=${proto} mime=${mime}\n")
     let out_path: str = std.path.join(tmp, "out.bin")
     let pasted_path: str = std.path.join(tmp, "pasted.bin")
@@ -469,9 +518,15 @@ priv fn run_sway_roundtrip(
     remove_path_quiet(pasted_path)
     remove_path_quiet(w_log)
     remove_path_quiet(r_log)
-    let writer_args: Vec<str> = sway_restore_args(proto, mime, flag, value, "1600")
+    let writer_args: Vec<str> = sway_restore_args(RestoreSpec {
+        proto: case.proto.clone()
+        mime: case.mime.clone()
+        flag: case.flag.clone()
+        value: case.value.clone()
+        duration_ms: "1600"
+    })
     let writer_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_sway_writer(
-        harness_bin, writer_args.view_of(), runtime, w_log,
+        harness_bin, writer_args.view_of(), dirs, w_log,
     )
     let writer: std.sys.IoChild = match writer_spawn {
         .Ok(child) => child,
@@ -488,9 +543,9 @@ priv fn run_sway_roundtrip(
     reader_args.push("1048576")
     reader_args.push("--out")
     reader_args.push(out_path.clone())
-    let r_rc: u8 = run_sway_harness_cmd(harness_bin, reader_args.view_of(), runtime, r_log)
-    let p_rc: u8 = run_wl_paste(mime, pasted_path, paste_err, runtime)
-    let w_rc: u8 = wait_child(move writer, 10_000_000_000u64)
+    let r_rc: u8 = run_sway_harness_cmd(harness_bin, reader_args.view_of(), dirs, r_log, watcher, mut stop)
+    let p_rc: u8 = run_wl_paste(mime, pasted_path, paste_err, dirs, watcher, mut stop)
+    let w_rc: u8 = wait_child(move writer, watcher, mut stop, 10_000_000_000u64)
     if !file_contains(w_log, "connected protocol=${expected_proto}") {
         return .Some("${name} writer protocol")
     }
@@ -524,58 +579,119 @@ priv fn run_sway_roundtrip(
     .None
 }
 
-priv fn run_sway_cases(tmp: str, harness_bin: str, runtime: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+priv fn run_sway_cases(
+    tmp: str,
+    harness_bin: str,
+    dirs: SandboxDirs,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Option<str> needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Signals,
+} {
     let text_file: str = std.path.join(tmp, "text.txt")
     let url_file: str = std.path.join(tmp, "url.txt")
     let tiny_file: str = std.path.join(tmp, "tiny.png")
     let sidecar_file: str = std.path.join(tmp, "sidecar.txt")
     let long_file: str = std.path.join(tmp, "long.txt")
     let failure: Option<str> = run_sway_roundtrip(
-        tmp, harness_bin, runtime,
-        "text", "auto", "ext-data-control-v1", "text/plain;charset=utf-8",
-        "--text", "hello from procheiro", text_file,
+        tmp, harness_bin, dirs,
+        RoundtripCase {
+            name: "text"
+            proto: "auto"
+            expected_proto: "ext-data-control-v1"
+            mime: "text/plain;charset=utf-8"
+            flag: "--text"
+            value: "hello from procheiro"
+            expected_file: text_file.clone()
+        },
+        watcher, mut stop,
     )
-    if failure is .Some(message) {
+    if failure is .Some(_) {
         return failure
     }
     let failure: Option<str> = run_sway_roundtrip(
-        tmp, harness_bin, runtime,
-        "url-list", "auto", "ext-data-control-v1", "text/uri-list",
-        "--text", "https://example.com/a?b=1", url_file,
+        tmp, harness_bin, dirs,
+        RoundtripCase {
+            name: "url-list"
+            proto: "auto"
+            expected_proto: "ext-data-control-v1"
+            mime: "text/uri-list"
+            flag: "--text"
+            value: "https://example.com/a?b=1"
+            expected_file: url_file.clone()
+        },
+        watcher, mut stop,
     )
-    if failure is .Some(message) {
+    if failure is .Some(_) {
         return failure
     }
     let failure: Option<str> = run_sway_roundtrip(
-        tmp, harness_bin, runtime,
-        "image", "auto", "ext-data-control-v1", "image/png",
-        "--file", tiny_file, tiny_file,
+        tmp, harness_bin, dirs,
+        RoundtripCase {
+            name: "image"
+            proto: "auto"
+            expected_proto: "ext-data-control-v1"
+            mime: "image/png"
+            flag: "--file"
+            value: tiny_file.clone()
+            expected_file: tiny_file.clone()
+        },
+        watcher, mut stop,
     )
-    if failure is .Some(message) {
+    if failure is .Some(_) {
         return failure
     }
     let failure: Option<str> = run_sway_roundtrip(
-        tmp, harness_bin, runtime,
-        "wlr-text", "wlr", "wlr-data-control-unstable-v1", "text/plain;charset=utf-8",
-        "--text", "hello from procheiro", text_file,
+        tmp, harness_bin, dirs,
+        RoundtripCase {
+            name: "wlr-text"
+            proto: "wlr"
+            expected_proto: "wlr-data-control-unstable-v1"
+            mime: "text/plain;charset=utf-8"
+            flag: "--text"
+            value: "hello from procheiro"
+            expected_file: text_file.clone()
+        },
+        watcher, mut stop,
     )
-    if failure is .Some(message) {
+    if failure is .Some(_) {
         return failure
     }
     let failure: Option<str> = run_sway_roundtrip(
-        tmp, harness_bin, runtime,
-        "wlr-url-list", "wlr", "wlr-data-control-unstable-v1", "text/uri-list",
-        "--text", "https://example.com/a?b=1", url_file,
+        tmp, harness_bin, dirs,
+        RoundtripCase {
+            name: "wlr-url-list"
+            proto: "wlr"
+            expected_proto: "wlr-data-control-unstable-v1"
+            mime: "text/uri-list"
+            flag: "--text"
+            value: "https://example.com/a?b=1"
+            expected_file: url_file.clone()
+        },
+        watcher, mut stop,
     )
-    if failure is .Some(message) {
+    if failure is .Some(_) {
         return failure
     }
     let failure: Option<str> = run_sway_roundtrip(
-        tmp, harness_bin, runtime,
-        "wlr-image", "wlr", "wlr-data-control-unstable-v1", "image/png",
-        "--file", tiny_file, tiny_file,
+        tmp, harness_bin, dirs,
+        RoundtripCase {
+            name: "wlr-image"
+            proto: "wlr"
+            expected_proto: "wlr-data-control-unstable-v1"
+            mime: "image/png"
+            flag: "--file"
+            value: tiny_file.clone()
+            expected_file: tiny_file.clone()
+        },
+        watcher, mut stop,
     )
-    if failure is .Some(message) {
+    if failure is .Some(_) {
         return failure
     }
 
@@ -601,7 +717,7 @@ priv fn run_sway_cases(tmp: str, harness_bin: str, runtime: str) -> Option<str> 
     blocked_writer_args.push("--duration-ms")
     blocked_writer_args.push("900")
     let writer_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_sway_writer(
-        harness_bin, blocked_writer_args.view_of(), runtime, w_log,
+        harness_bin, blocked_writer_args.view_of(), dirs, w_log,
     )
     let writer: std.sys.IoChild = match writer_spawn {
         .Ok(child) => child,
@@ -620,8 +736,8 @@ priv fn run_sway_cases(tmp: str, harness_bin: str, runtime: str) -> Option<str> 
     reader_args.push("application/x-procheiro-blocked")
     reader_args.push("--out")
     reader_args.push(out_path.clone())
-    let r_rc: u8 = run_sway_harness_cmd(harness_bin, reader_args.view_of(), runtime, r_log)
-    let w_rc: u8 = wait_child(move writer, 10_000_000_000u64)
+    let r_rc: u8 = run_sway_harness_cmd(harness_bin, reader_args.view_of(), dirs, r_log, watcher, mut stop)
+    let w_rc: u8 = wait_child(move writer, watcher, mut stop, 10_000_000_000u64)
     if r_rc != 10u8 {
         return .Some("blocked MIME skip expected skip exit, got ${r_rc}")
     }
@@ -644,28 +760,28 @@ priv fn run_sway_cases(tmp: str, harness_bin: str, runtime: str) -> Option<str> 
     say("--- source cancellation\n")
     let w1_log: str = std.path.join(tmp, "w1.log")
     let w2_log: str = std.path.join(tmp, "w2.log")
-    let w1_args: Vec<str> = sway_restore_args("auto", "text/plain;charset=utf-8", "--text", "first source", "1600")
+    let w1_args: Vec<str> = sway_restore_args(RestoreSpec { proto: "auto", mime: "text/plain;charset=utf-8", flag: "--text", value: "first source", duration_ms: "1600" })
     let w1_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_sway_writer(
-        harness_bin, w1_args.view_of(), runtime, w1_log,
+        harness_bin, w1_args.view_of(), dirs, w1_log,
     )
     let w1: std.sys.IoChild = match w1_spawn {
         .Ok(child) => child,
         .Err(_) => return .Some("cancellation first writer spawn failed"),
     }
     std.time.sleep(std.time.millis(300i64))
-    let w2_args: Vec<str> = sway_restore_args("auto", "text/plain;charset=utf-8", "--text", "second source", "700")
+    let w2_args: Vec<str> = sway_restore_args(RestoreSpec { proto: "auto", mime: "text/plain;charset=utf-8", flag: "--text", value: "second source", duration_ms: "700" })
     let w2_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_sway_writer(
-        harness_bin, w2_args.view_of(), runtime, w2_log,
+        harness_bin, w2_args.view_of(), dirs, w2_log,
     )
     let w2: std.sys.IoChild = match w2_spawn {
         .Ok(child) => child,
         .Err(_) => {
-            let _ = wait_child(move w1, 10_000_000_000u64)
+            let _ = wait_child(move w1, watcher, mut stop, 10_000_000_000u64)
             return .Some("cancellation second writer spawn failed")
         },
     }
-    let w2_rc: u8 = wait_child(move w2, 10_000_000_000u64)
-    let w1_rc: u8 = wait_child(move w1, 10_000_000_000u64)
+    let w2_rc: u8 = wait_child(move w2, watcher, mut stop, 10_000_000_000u64)
+    let w1_rc: u8 = wait_child(move w1, watcher, mut stop, 10_000_000_000u64)
     if w2_rc != 0u8 {
         return .Some("cancellation second writer exit ${w2_rc}")
     }
@@ -686,9 +802,9 @@ priv fn run_sway_cases(tmp: str, harness_bin: str, runtime: str) -> Option<str> 
     remove_path_quiet(out_path)
     remove_path_quiet(w_log)
     remove_path_quiet(r_log)
-    let bound_args: Vec<str> = sway_restore_args("auto", "text/plain;charset=utf-8", "--file", long_file, "1000")
+    let bound_args: Vec<str> = sway_restore_args(RestoreSpec { proto: "auto", mime: "text/plain;charset=utf-8", flag: "--file", value: long_file.clone(), duration_ms: "1000" })
     let writer_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_sway_writer(
-        harness_bin, bound_args.view_of(), runtime, w_log,
+        harness_bin, bound_args.view_of(), dirs, w_log,
     )
     let writer: std.sys.IoChild = match writer_spawn {
         .Ok(child) => child,
@@ -705,8 +821,8 @@ priv fn run_sway_cases(tmp: str, harness_bin: str, runtime: str) -> Option<str> 
     bound_reader_args.push("32")
     bound_reader_args.push("--out")
     bound_reader_args.push(out_path.clone())
-    let r_rc: u8 = run_sway_harness_cmd(harness_bin, bound_reader_args.view_of(), runtime, r_log)
-    let w_rc: u8 = wait_child(move writer, 10_000_000_000u64)
+    let r_rc: u8 = run_sway_harness_cmd(harness_bin, bound_reader_args.view_of(), dirs, r_log, watcher, mut stop)
+    let w_rc: u8 = wait_child(move writer, watcher, mut stop, 10_000_000_000u64)
     if r_rc != 1u8 {
         return .Some("capture bound expected failure exit, got ${r_rc}")
     }
@@ -725,7 +841,7 @@ priv fn run_sway_cases(tmp: str, harness_bin: str, runtime: str) -> Option<str> 
 priv fn sway_fail(tmp: str, message: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     say_err("FAIL: ${message}")
     for name in ["sway.log", "w.log", "w1.log", "w2.log", "r.log", "paste.err"] {
-        let text: str = read_text_or(std.path.join(tmp, name), "")
+        let text: str = read_text_optional(std.path.join(tmp, name)) ?? ""
         if !text.is_empty() {
             say_err("--- ${name}")
             say_err(text.trim_end().clone())
@@ -734,13 +850,19 @@ priv fn sway_fail(tmp: str, message: str) -> u8 needs { std.sys.Stdio, std.sys.F
     1u8
 }
 
-priv fn run_sway_harness(harness_bin: str) -> u8 needs {
+priv fn run_sway_harness(
+    harness_bin: str,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> u8 needs {
     std.sys.Env,
     std.sys.Fs,
     std.sys.Stdio,
     std.sys.Process,
     std.sys.Clock,
     std.sys.Random,
+    std.sys.Signals,
+    PosixChmod,
 } {
     if !binary_available("sway") {
         say_err("sway is required for the headless harness")
@@ -750,21 +872,15 @@ priv fn run_sway_harness(harness_bin: str) -> u8 needs {
         say_err("wl-paste is required for the headless harness")
         return 1u8
     }
-    let tmp_base: str = env_or("TMPDIR", "/tmp")
+    let tmp_base: str = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
     let tmp_opt: Option<str> = make_temp_dir(tmp_base, "proch16-headless.")
     let .Some(tmp) = tmp_opt else {
         say_err("cannot create headless harness temporary directory")
         return 1u8
     }
     defer remove_tree_force(tmp)
-    let runtime: str = std.path.join(tmp, "runtime")
-    let made_runtime: Result<(), std.sys.IoError> = try {
-        std.sys.Fs.create_dir_mode(runtime, 0o700u32)?
-        .Ok(())
-    } catch {
-        error => .Err(error),
-    }
-    if made_runtime is .Err(_) {
+    let dirs_opt: Option<SandboxDirs> = make_sandbox_dirs(tmp)
+    let .Some(dirs) = dirs_opt else {
         say_err("cannot create headless harness runtime directory")
         return 1u8
     }
@@ -785,7 +901,7 @@ priv fn run_sway_harness(harness_bin: str) -> u8 needs {
         write_text_file(std.path.join(tmp, "long.txt"), long_text)?
         .Ok(())
     } catch {
-        error => .Err(error),
+        std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
     }
     if fixtures is .Err(_) {
         say_err("cannot write headless harness fixtures")
@@ -793,12 +909,9 @@ priv fn run_sway_harness(harness_bin: str) -> u8 needs {
     }
     let sway_log: str = std.path.join(tmp, "sway.log")
     let sway_cmd: std.sys.Command = make_command("sway", ["-c", std.path.join(tmp, "sway.conf")])
-    sway_cmd.env = .Some { value: sway_env_entries(runtime, .None, true) }
-    let sway_spawn: Result<std.sys.IoChild, std.sys.IoError> = try {
-        .Ok(spawn_redirect(sway_cmd, sway_log, true, "")?)
-    } catch {
-        error => .Err(error),
-    }
+    let sway_env: Vec<str> = sandbox_env_default(dirs, .None, true, false, "pixman", "1")
+    sway_cmd.env = .Some(sway_env)
+    let sway_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_redirect(sway_cmd, sway_log, true, "")
     let sway_child: std.sys.IoChild = match sway_spawn {
         .Ok(child) => child,
         .Err(error) => {
@@ -806,15 +919,21 @@ priv fn run_sway_harness(harness_bin: str) -> u8 needs {
             return 1u8
         },
     }
-    let socket_path: str = std.path.join(runtime, "wayland-1")
-    if !wait_for_socket(socket_path, 50u64, 100i64) {
-        let _ = terminate_child(move sway_child, 2_000_000_000u64)
+    let socket_path: str = std.path.join(dirs.run, "wayland-1")
+    if !wait_for_socket(socket_path, 50u64, 100i64, watcher, mut stop) {
+        let _ = terminate_child(move sway_child, watcher, mut stop, 2_000_000_000u64)
+        if stop_code(watcher, mut stop) is .Some(code) {
+            return code
+        }
         print_log_file(sway_log)
         say_err("headless sway did not create wayland-1")
         return 1u8
     }
-    let failure: Option<str> = run_sway_cases(tmp, harness_bin, runtime)
-    let _ = terminate_child(move sway_child, 2_000_000_000u64)
+    let failure: Option<str> = run_sway_cases(tmp, harness_bin, dirs, watcher, mut stop)
+    let _ = terminate_child(move sway_child, watcher, mut stop, 2_000_000_000u64)
+    if stop_code(watcher, mut stop) is .Some(code) {
+        return code
+    }
     match failure {
         .None => {
             say("headless Wayland harness passed (ext and wlr protocol paths)\n")
@@ -824,22 +943,28 @@ priv fn run_sway_harness(harness_bin: str) -> u8 needs {
     }
 }
 
-pub fn cmd_headless(repo: str, args: [str]) -> u8 needs {
+priv fn cmd_headless(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     std.sys.Env,
     std.sys.Fs,
     std.sys.Stdio,
     std.sys.Process,
     std.sys.Clock,
     std.sys.Random,
+    std.sys.Signals,
+    PosixChmod,
 } {
     if !args.is_empty() {
         say_err("headless accepts no arguments")
         return 2u8
     }
-    let env_bin: str = match std.sys.Env.var_non_empty("HARNESS_BIN") {
-        .Some(value) => value,
-        .None => env_or("PROCHEIRO_BIN", ""),
+    let watcher_opt: Option<std.sys.SignalWatcher> = open_stop_watcher()
+    let .Some(watcher) = watcher_opt else {
+        say_err("signal handling unavailable")
+        return 1u8
     }
+    defer close_stop_watcher_quiet(move watcher)
+    let stop: StopState = StopState { code: .None }
+    let env_bin: str = std.sys.Env.var_non_empty("HARNESS_BIN") ?? (std.sys.Env.var_non_empty("PROCHEIRO_BIN") ?? "")
     let bin_work_opt: Option<str> = make_temp_dir(live_temp_base(), "procheiro-headless-bin.")
     let .Some(bin_work) = bin_work_opt else {
         say_err("cannot create headless harness binary workspace")
@@ -848,8 +973,22 @@ pub fn cmd_headless(repo: str, args: [str]) -> u8 needs {
     defer remove_tree_force(bin_work)
     let harness_bin: str = if env_bin.is_empty() {
         let target: str = std.path.join(bin_work, "procheiro")
-        let options = BuildOptions { out: .Some(target.clone()), check: false, verify: false, gallery: false, compositor: false, help: false }
-        let rc: u8 = build_normal(repo, options, target, false)
+        let options: BuildOptions = BuildOptions {
+            out: .Some(std.path.OsPath.from_str(target))
+            check: false
+            verify: false
+            gallery: false
+            compositor: false
+            help: false
+        }
+        let rc: u8 = build_normal(
+            repo,
+            options,
+            std.path.OsPath.from_str(target),
+            false,
+            watcher,
+            mut stop,
+        )
         if rc != 0u8 {
             return rc
         }
@@ -861,11 +1000,11 @@ pub fn cmd_headless(repo: str, args: [str]) -> u8 needs {
         }
         env_bin
     }
-    let scripted_rc: u8 = run_scripted_harness(repo, harness_bin)
+    let scripted_rc: u8 = run_scripted_harness(repo, harness_bin, watcher, mut stop)
     if scripted_rc != 0u8 {
         return scripted_rc
     }
-    let sway_rc: u8 = run_sway_harness(harness_bin)
+    let sway_rc: u8 = run_sway_harness(harness_bin, watcher, mut stop)
     if sway_rc != 0u8 {
         return sway_rc
     }

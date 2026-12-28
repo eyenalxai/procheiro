@@ -1,0 +1,31 @@
+/// Developer-tool standard output and error reporting.
+namespace procheiro_dev
+
+priv fn say(text: str) needs { std.sys.Stdio } {
+    let failed: Option<std.sys.IoKind> = try {
+        std.sys.Stdio.write_out(text)?
+        .None
+    } catch {
+        std.sys.IoError { kind, .. } => .Some(kind),
+    }
+    if failed is .Some(kind) && !(kind is std.sys.IoKind.BrokenPipe) {
+        std.sys.Stdio.eprintln("procheiro-dev: output write failed: ${std.sys.IoKind.message(kind)}")
+    }
+}
+
+priv fn say_err(text: str) needs { std.sys.Stdio } {
+    if text.ends_with("\n") {
+        std.sys.Stdio.eprintln(text[0u64..text.len() - 1u64].clone())
+    } else {
+        std.sys.Stdio.eprintln(text)
+    }
+}
+
+priv fn print_log_file(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    match read_text_optional(path) {
+        .Some(text) => if !text.is_empty() {
+            say_err(text.trim_end().clone())
+        },
+        .None => (),
+    }
+}

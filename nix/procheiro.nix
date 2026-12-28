@@ -192,7 +192,9 @@ let
 
   coreCheck = mkCheck "core" ''
     cd "$TMPDIR/repo"
-    PROCHEIRO_CORE_ONLY=1 procheiro-dev check
+    blood check
+    blood test
+    blood lint
   '';
 
   packageCheck = mkCheck "procheiro" ''
@@ -211,7 +213,7 @@ let
       ]
       ++ uiPackages
       ++ headlessTools
-      ++ [ pkgs.python3 ]; # retained until the live smoke scripts move to Blood
+      ++ [ pkgs.python3 ]; # legacy live smoke scripts only; packages/apps stay python-free until PROCH-58
     shellHook = ''
       ${exportToolEnv}
       defaultCache="''${XDG_CACHE_HOME:-$HOME/.cache}/procheiro/blood-pkgs-${depsKey}"

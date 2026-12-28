@@ -771,33 +771,21 @@ priv fn empty_query_search(collapsed: [SearchDoc], matching: [u64], options: Sea
     SearchResult { entries, issue: .None }
 }
 
-/// Regex matching failure with a bounded diagnostic.
+/// Categories of regex pattern validation and compilation failures.
+@derive(Copy, std.Eq, std.Show)
+pub enum RegexMatchError.Kind {
+    PatternTooLong
+    CompileFailed
+}
+
+/// Regex matching failure with a typed kind and bounded diagnostic.
 @derive(std.Eq, Show)
 pub struct RegexMatchError {
+    pub kind: RegexMatchError.Kind
     pub message: str
 }
 
-/// Matches one regex pattern against text, optionally ASCII/Unicode case-folded with `(?i)`.
-/// Used by search and the fake developer daemon so both share one regex engine.
-pub fn match_regex(pattern: str, text: str, fold: bool) -> Result<bool, RegexMatchError> {
-    let full: str = if fold { "(?i)${pattern}" } else { pattern.clone() }
-    if full.len() > REGEX_MAX_PATTERN_BYTES {
-        return .Err(RegexMatchError {
-            message: "regex pattern too long (limit ${REGEX_MAX_PATTERN_BYTES} bytes)",
-        })
-    }
-    let matcher: regex.Matcher = try {
-        regex.Matcher.compile(full, regex.CompileOptions { budget: regex.BudgetMode.ConstBounded })?
-    } catch {
-        err => {
-            let msg: str = cap_utf8_bytes("regex error at byte ${err.from}: ${err.why}", MAX_ERROR_MESSAGE_BYTES)
-            return .Err(RegexMatchError { message: msg })
-        },
-    }
-    .Ok(regex.is_match(matcher, text))
-}
-
-priv fn regex_fold(pattern: str, mode: fuzzy.CaseMode) -> bool {
+priv fn regex_case_folds(pattern: str, mode: SearchCaseMode) -> bool {
     match mode {
         .Sensitive => false,
         .Insensitive => true,
@@ -805,26 +793,52 @@ priv fn regex_fold(pattern: str, mode: fuzzy.CaseMode) -> bool {
     }
 }
 
-priv fn regex_search(collapsed: [SearchDoc], matching: [u64], content: str, options: SearchOptions) -> SearchResult {
-    let fold: bool = regex_fold(content, options.case_mode)
-    let pattern: str = if fold { "(?i)${content}" } else { content.clone() }
-    if pattern.len() > REGEX_MAX_PATTERN_BYTES {
-        return SearchResult {
-            entries: Vec.new<Entry>(),
-            issue: .Some(SearchIssue.Regex {
-                message: "regex pattern too long (limit ${REGEX_MAX_PATTERN_BYTES} bytes)",
-            }),
-        }
+/// Compiles one regex pattern under the shared pattern-size limit and bounded budget,
+/// applying case folding by prepending `(?i)` when the case mode asks for it.
+priv fn compile_regex(pattern: str, case_mode: SearchCaseMode) -> Result<regex.Matcher, RegexMatchError> {
+    let fold: bool = regex_case_folds(pattern, case_mode)
+    let full: str = if fold { "(?i)${pattern}" } else { pattern.clone() }
+    if full.len() > REGEX_MAX_PATTERN_BYTES {
+        return .Err(RegexMatchError {
+            kind: .PatternTooLong
+            message: "regex pattern too long (limit ${REGEX_MAX_PATTERN_BYTES} bytes)"
+        })
     }
     let matcher: regex.Matcher = try {
-        regex.Matcher.compile(pattern, regex.CompileOptions { budget: regex.BudgetMode.ConstBounded })?
+        regex.Matcher.compile(full, regex.CompileOptions { budget: regex.BudgetMode.ConstBounded })?
     } catch {
-        err => {
-            let msg: str = cap_utf8_bytes("regex error at byte ${err.from}: ${err.why}", MAX_ERROR_MESSAGE_BYTES)
-            return SearchResult {
-                entries: Vec.new<Entry>(),
-                issue: .Some(SearchIssue.Regex { message: msg }),
-            }
+        regex.Refused { from, why } => {
+            let msg: str = cap_utf8_bytes("regex error at byte ${from}: ${why}", MAX_ERROR_MESSAGE_BYTES)
+            return .Err(RegexMatchError { kind: .CompileFailed, message: msg })
+        },
+    }
+    .Ok(matcher)
+}
+
+/// Matches one regex pattern against text using the canonical compile/error owner shared
+/// by search and the fake developer daemon.
+pub fn match_regex(pattern: str, text: str, case_mode: SearchCaseMode) -> Result<bool, RegexMatchError> {
+    let matcher: regex.Matcher = match compile_regex(pattern, case_mode) {
+        .Ok(value) => value,
+        .Err(error) => return .Err(error),
+    }
+    .Ok(regex.is_match(matcher, text))
+}
+
+priv fn search_case_mode(mode: fuzzy.CaseMode) -> SearchCaseMode {
+    match mode {
+        .Sensitive => .Sensitive,
+        .Insensitive => .Insensitive,
+        .Smart => .Smart,
+    }
+}
+
+priv fn regex_search(collapsed: [SearchDoc], matching: [u64], content: str, options: SearchOptions) -> SearchResult {
+    let matcher: regex.Matcher = match compile_regex(content, search_case_mode(options.case_mode)) {
+        .Ok(value) => value,
+        .Err(error) => return SearchResult {
+            entries: Vec.new<Entry>()
+            issue: .Some(SearchIssue.Regex { message: error.message })
         },
     }
     let candidates: Vec<Candidate> = Vec.new<Candidate>()

@@ -32,6 +32,13 @@ priv fn error_text(result: Result<Vec<str>, procheiro_core.GalleryError>) -> str
     }
 }
 
+priv fn error_kind(result: Result<Vec<str>, procheiro_core.GalleryError>) -> Option<procheiro_core.GalleryError.Kind> {
+    match result {
+        .Ok(_) => .None,
+        .Err(error) => .Some(error.kind),
+    }
+}
+
 test "gallery manifest parser accepts valid lines and rejects malformed entries" {
     let parsed = procheiro_core.parse_gallery_manifest("# comment\n\n01-empty 720 480 1 empty\n")
     match parsed {
@@ -54,19 +61,19 @@ test "gallery manifest parser accepts valid lines and rejects malformed entries"
     assert procheiro_core.parse_gallery_manifest("01-empty 720 480 1").is_none()
 
     assert match procheiro_core.validate_gallery_manifest_text("01-empty w 480 1 empty") {
-        .Err(error) if error.message == "gallery manifest invalid width for 01-empty: w" => true,
+        .Err(error) if error.message == "gallery manifest invalid width for 01-empty: w" && error.kind is .InvalidWidth => true,
         _ => false,
     }
     assert match procheiro_core.validate_gallery_manifest_text("01-empty 0 480 1 empty") {
-        .Err(error) if error.message == "gallery manifest width must be positive for 01-empty" => true,
+        .Err(error) if error.message == "gallery manifest width must be positive for 01-empty" && error.kind is .ZeroWidth => true,
         _ => false,
     }
     assert match procheiro_core.validate_gallery_manifest_text("01-empty 720 480 9 empty") {
-        .Err(error) if error.message == "gallery manifest invalid scale for 01-empty: 9" => true,
+        .Err(error) if error.message == "gallery manifest invalid scale for 01-empty: 9" && error.kind is .InvalidScale => true,
         _ => false,
     }
     assert match procheiro_core.validate_gallery_manifest_text("01-empty 720 480 1") {
-        .Err(error) if error.message.starts_with("gallery manifest malformed entry:") => true,
+        .Err(error) if error.message.starts_with("gallery manifest malformed entry:") && error.kind is .ManifestMalformed => true,
         _ => false,
     }
 }
@@ -108,13 +115,15 @@ test "gallery output verification rejects missing, extra, malformed, and wrong-s
 
         // Wrong dimensions.
         std.sys.Fs.write(std.path.join(out, "b.png"), test_png_header(4u32, 3u32))?
-        let wrong = error_text(procheiro_core.verify_gallery_output(out, captures.view_of()))
-        assert wrong == "gallery capture b is 4x3, expected 4x2 for 2x1 Scale2x"
+        let wrong_result = procheiro_core.verify_gallery_output(out, captures.view_of())
+        assert error_text(wrong_result) == "gallery capture b is 4x3, expected 4x2 for 2x1 Scale2x"
+        assert error_kind(procheiro_core.verify_gallery_output(out, captures.view_of())) == .Some(procheiro_core.GalleryError.Kind.DimensionMismatch)
 
         // Malformed PNG.
         std.sys.Fs.write(std.path.join(out, "b.png"), [1u8, 2u8, 3u8])?
         let malformed = error_text(procheiro_core.verify_gallery_output(out, captures.view_of()))
         assert malformed == "gallery capture b is not a readable PNG: ${std.path.join(out, "b.png")}"
+        assert error_kind(procheiro_core.verify_gallery_output(out, captures.view_of())) == .Some(procheiro_core.GalleryError.Kind.UnreadablePng)
 
         // Restore a valid b, then replace a with an extra c so counts match but a is missing.
         std.sys.Fs.write(std.path.join(out, "b.png"), test_png_header(4u32, 2u32))?
@@ -122,11 +131,13 @@ test "gallery output verification rejects missing, extra, malformed, and wrong-s
         std.sys.Fs.remove(std.path.join(out, "a.png"))?
         let missing = error_text(procheiro_core.verify_gallery_output(out, captures.view_of()))
         assert missing == "gallery missing manifest capture: a (${std.path.join(out, "a.png")})"
+        assert error_kind(procheiro_core.verify_gallery_output(out, captures.view_of())) == .Some(procheiro_core.GalleryError.Kind.MissingCapture)
 
         // Three PNGs for two manifest captures is an extra capture count failure.
         std.sys.Fs.write(std.path.join(out, "a.png"), test_png_header(3u32, 2u32))?
         let count = error_text(procheiro_core.verify_gallery_output(out, captures.view_of()))
         assert count == "gallery produced 3 PNGs, expected 2 from manifest"
+        assert error_kind(procheiro_core.verify_gallery_output(out, captures.view_of())) == .Some(procheiro_core.GalleryError.Kind.OutputCountMismatch)
 
         // No PNGs and then no output directory.
         std.sys.Fs.remove(std.path.join(out, "a.png"))?
@@ -137,5 +148,6 @@ test "gallery output verification rejects missing, extra, malformed, and wrong-s
         std.sys.Fs.remove(out)?
         let no_dir = error_text(procheiro_core.verify_gallery_output(out, captures.view_of()))
         assert no_dir == "gallery output directory missing: ${out}"
+        assert error_kind(procheiro_core.verify_gallery_output(out, captures.view_of())) == .Some(procheiro_core.GalleryError.Kind.OutputDirMissing)
     }
 }

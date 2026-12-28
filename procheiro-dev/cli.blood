@@ -1,39 +1,42 @@
-/// Pure argument parsing and trace/size helpers for the Procheiro developer tool.
+/// Argument parsing and picker trace/size helpers for the Procheiro developer tool.
 namespace procheiro_dev
 
-/// Command-line validation failure. An empty `message` means print usage only.
+/// Command-line validation failure. Conflicts print only their message; usage
+/// errors print usage alone; message errors print the message and usage.
 @derive(std.Eq, Show)
-pub struct ArgError {
-    pub message: str
+priv enum ArgError {
+    Usage
+    Message { priv message: str }
+    Conflict { priv message: str }
 }
 
 /// Parsed `preview` options with defaults resolved by the caller.
 @derive(std.Eq, Show)
-pub struct PreviewOptions {
-    pub out: Option<str>
-    pub picker_width: u32
-    pub picker_height: u32
-    pub explicit_size: bool
-    pub type_text: Option<str>
-    pub key: Option<str>
-    pub help: bool
+priv struct PreviewOptions {
+    priv out: Option<std.path.OsPath>
+    priv picker_width: u32
+    priv picker_height: u32
+    priv explicit_size: bool
+    priv type_text: Option<str>
+    priv key: Option<str>
+    priv help: bool
 }
 
 /// Parsed structured picker startup trace line.
 @derive(std.Eq, Show)
-pub struct PickerTrace {
-    pub theme: str
-    pub font_set: str
-    pub motion: str
-    pub logical_w: u32
-    pub logical_h: u32
-    pub physical_w: u32
-    pub physical_h: u32
+priv struct PickerTrace {
+    priv theme: str
+    priv font_set: str
+    priv motion: str
+    priv logical_w: u32
+    priv logical_h: u32
+    priv physical_w: u32
+    priv physical_h: u32
 }
 
 /// Strips leading zeros from a positive decimal dimension and rejects zero,
 /// non-digits, and values longer than nine significant digits.
-pub fn parse_positive_dimension(raw: str) -> Option<u32> {
+priv fn parse_positive_dimension(raw: str) -> Option<u32> {
     if raw.is_empty() {
         return .None
     }
@@ -62,7 +65,7 @@ pub fn parse_positive_dimension(raw: str) -> Option<u32> {
 }
 
 /// Parses one `WxH` pair of positive dimensions.
-pub fn parse_size_pair(raw: str) -> Option<(u32, u32)> {
+priv fn parse_size_pair(raw: str) -> Option<(u32, u32)> {
     let x_pos: u64 = 0u64
     let found = for i in 0..raw.len() {
         if raw.byte(i) == 120u8 {
@@ -92,10 +95,27 @@ pub fn parse_size_pair(raw: str) -> Option<(u32, u32)> {
     .Some((width, height))
 }
 
-/// Parses `preview` command arguments. Conflicting size forms fail with the
-/// same messages the former shell helper printed.
-pub fn parse_preview_options(args: [str]) -> Result<PreviewOptions, ArgError> {
-    let out: Option<str> = .None
+priv fn arg_is(raw: std.bytes.Bytes, flag: str) -> bool {
+    let expected: [u8] = flag
+    std.bytes.eq(raw.view_of(), expected)
+}
+
+priv fn arg_text(raw: std.bytes.Bytes) -> Option<str> {
+    try {
+        .Some(raw.to_str()?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn arg_display(raw: std.bytes.Bytes) -> str {
+    std.path.OsPath.display_safe(std.path.OsPath.from_bytes(raw.view_of()))
+}
+
+/// Parses `preview` command arguments from raw OS argument bytes. Path values stay
+/// lossless `OsPath` values; string flags (`--size`, `--type`, `--key`, ...) decode as UTF-8.
+priv fn parse_preview_options(args: [std.bytes.Bytes]) -> Result<PreviewOptions, ArgError> {
+    let out: Option<std.path.OsPath> = .None
     let picker_width: u32 = 720u32
     let picker_height: u32 = 480u32
     let has_size: bool = false
@@ -105,60 +125,87 @@ pub fn parse_preview_options(args: [str]) -> Result<PreviewOptions, ArgError> {
     let key: Option<str> = .None
     let i: u64 = 0u64
     while i < args.len() {
-        let arg: str = args[i]
-        if arg == "-o" {
+        let arg: std.bytes.Bytes = args[i]
+        if arg_is(arg, "-o") {
             if i + 1u64 >= args.len() {
-                return .Err(ArgError { message: "" })
+                return .Err(ArgError.Usage)
             }
-            out = .Some(args[i + 1u64].clone())
+            out = .Some(std.path.OsPath.from_owned_bytes(args[i + 1u64].clone()))
             i += 2u64
-        } else if arg == "--size" {
+        } else if arg_is(arg, "--size") {
             if i + 1u64 >= args.len() {
-                return .Err(ArgError { message: "" })
+                return .Err(ArgError.Usage)
             }
-            let raw: str = args[i + 1u64].clone()
+            let raw: str = match arg_text(args[i + 1u64]) {
+                .Some(value) => value,
+                .None => return .Err(ArgError.Message {
+                    message: "invalid size: ${arg_display(args[i + 1u64])} (expected WxH positive integers)"
+                }),
+            }
             match parse_size_pair(raw) {
                 .Some(pair) => {
                     picker_width = pair.0
                     picker_height = pair.1
                     has_size = true
                 },
-                .None => return .Err(ArgError { message: "invalid size: ${raw} (expected WxH positive integers)" }),
+                .None => return .Err(ArgError.Message { message: "invalid size: ${raw} (expected WxH positive integers)" }),
             }
             i += 2u64
-        } else if arg == "--width" {
+        } else if arg_is(arg, "--width") {
             if i + 1u64 >= args.len() {
-                return .Err(ArgError { message: "" })
+                return .Err(ArgError.Usage)
             }
-            let raw: str = args[i + 1u64].clone()
+            let raw: str = match arg_text(args[i + 1u64]) {
+                .Some(value) => value,
+                .None => return .Err(ArgError.Message {
+                    message: "invalid width: ${arg_display(args[i + 1u64])} (expected positive integer)"
+                }),
+            }
             match parse_positive_dimension(raw) {
                 .Some(value) => width = .Some(value),
-                .None => return .Err(ArgError { message: "invalid width: ${raw} (expected positive integer)" }),
+                .None => return .Err(ArgError.Message { message: "invalid width: ${raw} (expected positive integer)" }),
             }
             i += 2u64
-        } else if arg == "--height" {
+        } else if arg_is(arg, "--height") {
             if i + 1u64 >= args.len() {
-                return .Err(ArgError { message: "" })
+                return .Err(ArgError.Usage)
             }
-            let raw: str = args[i + 1u64].clone()
+            let raw: str = match arg_text(args[i + 1u64]) {
+                .Some(value) => value,
+                .None => return .Err(ArgError.Message {
+                    message: "invalid height: ${arg_display(args[i + 1u64])} (expected positive integer)"
+                }),
+            }
             match parse_positive_dimension(raw) {
                 .Some(value) => height = .Some(value),
-                .None => return .Err(ArgError { message: "invalid height: ${raw} (expected positive integer)" }),
+                .None => return .Err(ArgError.Message { message: "invalid height: ${raw} (expected positive integer)" }),
             }
             i += 2u64
-        } else if arg == "--type" {
+        } else if arg_is(arg, "--type") {
             if i + 1u64 >= args.len() {
-                return .Err(ArgError { message: "" })
+                return .Err(ArgError.Usage)
             }
-            type_text = .Some(args[i + 1u64].clone())
+            let value: str = match arg_text(args[i + 1u64]) {
+                .Some(text) => text,
+                .None => return .Err(ArgError.Message {
+                    message: "invalid --type value: ${arg_display(args[i + 1u64])} (expected UTF-8)"
+                }),
+            }
+            type_text = .Some(value)
             i += 2u64
-        } else if arg == "--key" {
+        } else if arg_is(arg, "--key") {
             if i + 1u64 >= args.len() {
-                return .Err(ArgError { message: "" })
+                return .Err(ArgError.Usage)
             }
-            key = .Some(args[i + 1u64].clone())
+            let value: str = match arg_text(args[i + 1u64]) {
+                .Some(text) => text,
+                .None => return .Err(ArgError.Message {
+                    message: "invalid --key value: ${arg_display(args[i + 1u64])} (expected UTF-8)"
+                }),
+            }
+            key = .Some(value)
             i += 2u64
-        } else if arg == "-h" || arg == "--help" {
+        } else if arg_is(arg, "-h") || arg_is(arg, "--help") {
             return .Ok(PreviewOptions {
                 out
                 picker_width
@@ -169,16 +216,16 @@ pub fn parse_preview_options(args: [str]) -> Result<PreviewOptions, ArgError> {
                 help: true
             })
         } else {
-            return .Err(ArgError { message: "unknown argument: ${arg}" })
+            return .Err(ArgError.Message { message: "unknown argument: ${arg_display(arg)}" })
         }
     }
     if has_size && (width is .Some(_) || height is .Some(_)) {
-        return .Err(ArgError { message: "--size cannot be combined with --width or --height" })
+        return .Err(ArgError.Message { message: "--size cannot be combined with --width or --height" })
     }
     let has_width: bool = width is .Some(_)
     let has_height: bool = height is .Some(_)
     if has_width != has_height {
-        return .Err(ArgError { message: "--width and --height must be provided together" })
+        return .Err(ArgError.Message { message: "--width and --height must be provided together" })
     }
     let explicit_size: bool = has_size || has_width
     if has_width {
@@ -204,76 +251,77 @@ pub fn parse_preview_options(args: [str]) -> Result<PreviewOptions, ArgError> {
 
 /// Parsed launch options for `build` / `check` workflows.
 @derive(std.Eq, Show)
-pub struct BuildOptions {
-    pub out: Option<str>
-    pub check: bool
-    pub verify: bool
-    pub gallery: bool
-    pub compositor: bool
-    pub help: bool
+priv struct BuildOptions {
+    priv out: Option<std.path.OsPath>
+    priv check: bool
+    priv verify: bool
+    priv gallery: bool
+    priv compositor: bool
+    priv help: bool
 }
 
-/// Parses `build` flags, preserving legacy conflict errors and exit behavior.
-pub fn parse_build_options(args: [str]) -> Result<BuildOptions, ArgError> {
-    let out: Option<str> = .None
+/// Parses `build` flags from raw OS argument bytes, preserving legacy conflict errors
+/// and exit behavior. Path output stays a lossless `OsPath`.
+priv fn parse_build_options(args: [std.bytes.Bytes]) -> Result<BuildOptions, ArgError> {
+    let out: Option<std.path.OsPath> = .None
     let check: bool = false
     let verify: bool = false
     let gallery: bool = false
     let compositor: bool = false
     let i: u64 = 0u64
     while i < args.len() {
-        let arg: str = args[i]
-        if arg == "-o" {
+        let arg: std.bytes.Bytes = args[i]
+        if arg_is(arg, "-o") {
             if i + 1u64 >= args.len() {
-                return .Err(ArgError { message: "USAGE" })
+                return .Err(ArgError.Usage)
             }
-            out = .Some(args[i + 1u64].clone())
+            out = .Some(std.path.OsPath.from_owned_bytes(args[i + 1u64].clone()))
             i += 2u64
-        } else if arg == "--check" {
+        } else if arg_is(arg, "--check") {
             check = true
             i += 1u64
-        } else if arg == "--verify" {
+        } else if arg_is(arg, "--verify") {
             verify = true
             i += 1u64
-        } else if arg == "--gallery" {
+        } else if arg_is(arg, "--gallery") {
             gallery = true
             i += 1u64
-        } else if arg == "--compositor" {
+        } else if arg_is(arg, "--compositor") {
             compositor = true
             i += 1u64
-        } else if arg == "-h" || arg == "--help" {
+        } else if arg_is(arg, "-h") || arg_is(arg, "--help") {
             return .Ok(BuildOptions { out, check, verify, gallery, compositor, help: true })
         } else {
-            return .Err(ArgError { message: "unknown argument: ${arg}" })
+            return .Err(ArgError.Message { message: "unknown argument: ${arg_display(arg)}" })
         }
     }
     if gallery && (check || verify) {
-        return .Err(ArgError { message: "--gallery cannot be combined with --check or --verify" })
+        return .Err(ArgError.Conflict { message: "--gallery cannot be combined with --check or --verify" })
     }
     if compositor && (check || verify || gallery) {
-        return .Err(ArgError { message: "--compositor cannot be combined with --check, --verify, or --gallery" })
+        return .Err(ArgError.Conflict { message: "--compositor cannot be combined with --check, --verify, or --gallery" })
     }
     if check && verify {
-        return .Err(ArgError { message: "--check and --verify are mutually exclusive" })
+        return .Err(ArgError.Conflict { message: "--check and --verify are mutually exclusive" })
     }
     if gallery && out is .Some(_) {
-        return .Err(ArgError { message: "-o cannot be used with --gallery; set PROCHEIRO_GALLERY_OUT instead" })
+        return .Err(ArgError.Conflict { message: "-o cannot be used with --gallery; set PROCHEIRO_GALLERY_OUT instead" })
     }
     if check && out is .Some(_) {
-        return .Err(ArgError { message: "-o cannot be used with --check" })
+        return .Err(ArgError.Conflict { message: "-o cannot be used with --check" })
     }
     .Ok(BuildOptions { out, check, verify, gallery, compositor, help: false })
 }
 
-/// Parses `gallery` command arguments (`-o DIR` only).
-pub fn parse_gallery_out(args: [str]) -> Result<Option<str>, ArgError> {
+/// Parses `gallery` command arguments (`-o DIR` only) from raw OS argument bytes.
+priv fn parse_gallery_out(args: [std.bytes.Bytes]) -> Result<Option<std.path.OsPath>, ArgError> {
     if args.len() == 0u64 {
         return .Ok(.None)
     }
-    if args.len() == 2u64 && args[0u64] == "-o" {
-        return .Ok(.Some(args[1u64].clone()))
+    if args.len() == 2u64 && arg_is(args[0u64], "-o") {
+        return .Ok(.Some(std.path.OsPath.from_owned_bytes(args[1u64].clone())))
     }
-    .Err(ArgError { message: "USAGE" })
+    .Err(ArgError.Usage)
 }
 
 priv fn trace_u32(raw: str) -> Option<u32> {
@@ -302,7 +350,7 @@ priv fn trace_value(token: str, prefix: str) -> Option<str> {
 }
 
 /// Structurally parses one picker startup trace line with no regex dependency.
-pub fn parse_picker_trace_line(line: str) -> Option<PickerTrace> {
+priv fn parse_picker_trace_line(line: str) -> Option<PickerTrace> {
     let parts: Vec<str> = std.text.split_whitespace(line.trim())
     if parts.len() < 11u64 {
         return .None
@@ -369,7 +417,7 @@ pub fn parse_picker_trace_line(line: str) -> Option<PickerTrace> {
 
 /// True when `text` contains a valid picker trace matching the requested
 /// logical and physical picker dimensions.
-pub fn text_has_picker_trace(text: str, width: u32, height: u32) -> bool {
+priv fn text_has_picker_trace(text: str, width: u32, height: u32) -> bool {
     for line in text.lines() {
         if parse_picker_trace_line(line) is .Some(trace) {
             if trace.logical_w == width
@@ -385,7 +433,7 @@ pub fn text_has_picker_trace(text: str, width: u32, height: u32) -> bool {
 
 /// Inserts spaces after JSON `:` and `,` separators outside strings so command
 /// logs match the former Python `json.dumps` formatting.
-pub fn space_json(text: str) -> str {
+priv fn space_json(text: str) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len() + 16u64)
     let in_string: bool = false
     let escaped: bool = false

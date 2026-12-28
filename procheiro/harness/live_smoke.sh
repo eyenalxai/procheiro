@@ -17,15 +17,17 @@ export PROCHEIRO_REPO_ROOT
 BLOOD_SRC="${BLOOD_SRC:-}"
 BLOOD_CC="${BLOOD_CC:-}"
 
-procheiro_dev_cmd() {
-    if [ -n "${PROCHEIRO_DEV_BIN:-}" ]; then
-        "$PROCHEIRO_DEV_BIN" "$@"
-    elif command -v procheiro-dev >/dev/null 2>&1; then
-        procheiro-dev "$@"
+if [ -z "${PROCHEIRO_DEV_BIN:-}" ]; then
+    if command -v procheiro-dev >/dev/null 2>&1; then
+        PROCHEIRO_DEV_BIN=$(command -v procheiro-dev)
     else
         echo "procheiro-dev unavailable (run inside 'nix develop' or set PROCHEIRO_DEV_BIN)" >&2
         exit 2
     fi
+fi
+[ -x "$PROCHEIRO_DEV_BIN" ] || {
+    echo "PROCHEIRO_DEV_BIN is not executable: $PROCHEIRO_DEV_BIN" >&2
+    exit 2
 }
 
 command -v hyprctl >/dev/null 2>&1 || { echo "skip: hyprctl unavailable" >&2; exit 2; }
@@ -39,13 +41,23 @@ RUN="$WORK/run"
 PICKER_PID=0
 FAKE_PID=0
 cleanup() {
-    [ "$PICKER_PID" != 0 ] && kill "$PICKER_PID" 2>/dev/null || true
-    [ "$FAKE_PID" != 0 ] && kill "$FAKE_PID" 2>/dev/null || true
-    [ "$PICKER_PID" != 0 ] && wait "$PICKER_PID" 2>/dev/null || true
-    [ "$FAKE_PID" != 0 ] && wait "$FAKE_PID" 2>/dev/null || true
-    [ -n "$WORK" ] && rm -rf "$WORK"
+    if [ "$PICKER_PID" != 0 ]; then
+        kill "$PICKER_PID" 2>/dev/null || true
+        wait "$PICKER_PID" 2>/dev/null || true
+        PICKER_PID=0
+    fi
+    if [ "$FAKE_PID" != 0 ]; then
+        kill "$FAKE_PID" 2>/dev/null || true
+        wait "$FAKE_PID" 2>/dev/null || true
+        FAKE_PID=0
+    fi
+    if [ -n "$WORK" ]; then
+        rm -rf "$WORK"
+        WORK=""
+    fi
 }
 trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
 mkdir -p "$RUN/procheiro"
 chmod 700 "$RUN" "$RUN/procheiro"
@@ -55,7 +67,7 @@ if [ -n "${PROCHEIRO_BIN:-}" ]; then
 else
     PROCHEIRO_BIN="$WORK/procheiro"
     BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="$BLOOD_CC" PROCHEIRO_BUILD_TMP="${PROCHEIRO_BUILD_TMP:-$WORK}" \
-        procheiro_dev_cmd build -o "$PROCHEIRO_BIN" >/dev/null
+        "$PROCHEIRO_DEV_BIN" build -o "$PROCHEIRO_BIN" >/dev/null
 fi
 
 case "$WAYLAND_DISPLAY" in
@@ -64,7 +76,7 @@ case "$WAYLAND_DISPLAY" in
 esac
 
 LOG="$WORK/fake.log"
-procheiro_dev_cmd fake-daemon "$RUN/procheiro/procheiro.sock" "$LOG" >"$WORK/fake.out" 2>&1 &
+"$PROCHEIRO_DEV_BIN" fake-daemon "$RUN/procheiro/procheiro.sock" "$LOG" >"$WORK/fake.out" 2>&1 &
 FAKE_PID=$!
 i=0
 while [ "$i" -lt 50 ]; do

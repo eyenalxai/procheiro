@@ -2,123 +2,60 @@
 namespace procheiro_dev
 
 @derive(Eq, Show)
-struct PreviewFailure {
-    message: str
-    show_picker_err: bool
-    code: u8
+priv struct PreviewFailure {
+    priv message: str
+    priv show_picker_err: bool
+    priv code: u8
 }
 
-pub fn preview_usage() -> str {
+priv fn preview_usage() -> str {
     "usage: procheiro-dev preview [-o OUT] [--size WxH | --width W --height H] [--type TEXT] [--key KEY]\n  -o OUT        output PNG path (default: <repo>/bin/picker-preview.png)\n  --size WxH    logical picker size in positive integers (default: 720x480)\n  --width W     logical picker width; requires --height H\n  --height H    logical picker height; requires --width W\n  --type TEXT   type text into the picker search field before capture\n  --key KEY     send one wtype key name after optional text before capture\n"
 }
 
-priv fn print_log_file(path: str) needs { std.sys.Fs, std.sys.Stdio } {
-    let text: str = read_text_or(path, "")
-    if !text.is_empty() {
-        say_err(text.trim_end().clone())
-    }
-}
 
-priv fn make_private_dir(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+priv fn make_private_dir(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio, PosixChmod } {
     let made: Result<(), std.sys.IoError> = try {
         std.sys.Fs.make_dir_all(path)?
         .Ok(())
     } catch {
-        error => .Err(error),
+        std.sys.IoError { kind, .. } => .Err(std.sys.io(kind, path)),
     }
-    if made is .Err(error) {
-        say_err("cannot create directory ${path}: ${std.sys.IoKind.message(error.kind)}")
-        return false
+    match made {
+        .Ok(_) => (),
+        .Err(error) => {
+            say_err("cannot create directory ${path}: ${std.sys.IoKind.message(error.kind)}")
+            return false
+        },
     }
     let mode_changed: Result<(), std.sys.IoError> = try {
         chmod_path(path, 0o700u32)?
         .Ok(())
     } catch {
-        error => .Err(error),
+        std.sys.IoError { kind, .. } => .Err(std.sys.io(kind, path)),
     }
-    if mode_changed is .Err(error) {
-        say_err("cannot secure directory ${path}: ${std.sys.IoKind.message(error.kind)}")
-        return false
+    match mode_changed {
+        .Ok(_) => true,
+        .Err(error) => {
+            say_err("cannot secure directory ${path}: ${std.sys.IoKind.message(error.kind)}")
+            false
+        },
     }
-    true
 }
 
-priv fn preview_env_pairs(
-    run: str,
-    state: str,
-    config: str,
-    home: str,
-    cache: str,
-    wayland: Option<str>,
-    renderer: str,
-    renderer_allow: str,
-) -> Vec<(str, str)> {
-    let set: Vec<(str, str)> = Vec.with_capacity<(str, str)>(24u64)
-    set.push(("XDG_RUNTIME_DIR", run.clone()))
-    set.push(("DBUS_SESSION_BUS_ADDRESS", "unix:path=${run}/bus"))
-    set.push(("XDG_STATE_HOME", state.clone()))
-    set.push(("XDG_CONFIG_HOME", config.clone()))
-    set.push(("HOME", home.clone()))
-    set.push(("XDG_CACHE_HOME", cache.clone()))
-    set.push(("XDG_CURRENT_DESKTOP", "sway"))
-    set.push(("WLR_BACKENDS", "headless"))
-    set.push(("WLR_RENDERER", renderer.clone()))
-    set.push(("WLR_RENDERER_ALLOW_SOFTWARE", renderer_allow.clone()))
-    set.push(("WLR_HEADLESS_OUTPUTS", "1"))
-    set.push(("WLR_LIBINPUT_NO_DEVICES", "1"))
-    match wayland {
-        .Some(value) => set.push(("WAYLAND_DISPLAY", value.clone())),
-        .None => (),
-    }
-    set
-}
-
-priv fn preview_env_entries(
-    run: str,
-    state: str,
-    config: str,
-    home: str,
-    cache: str,
-    wayland: Option<str>,
-    renderer: str,
-    renderer_allow: str,
-    extra: [(str, str)],
-) -> Vec<str> needs { std.sys.Env } {
-    let unset: [str; 7] = [
-        "DISPLAY",
-        "HYPRLAND_INSTANCE_SIGNATURE",
-        "DBUS_SESSION_BUS_ADDRESS",
-        "WAYLAND_DISPLAY",
-        "WAYLAND_SOCKET",
-        "SWAYSOCK",
-        "I3SOCK",
-    ]
-    let set: Vec<(str, str)> = preview_env_pairs(run, state, config, home, cache, wayland, renderer, renderer_allow)
-    for entry in extra {
-        set.push((entry.0.clone(), entry.1.clone()))
-    }
-    host_env_entries(unset, set.view_of())
-}
-
-priv fn preview_env_default(
-    run: str,
-    state: str,
-    config: str,
-    home: str,
-    cache: str,
-    wayland: Option<str>,
-    renderer: str,
-    renderer_allow: str,
-) -> Vec<str> needs { std.sys.Env } {
-    let extra: Vec<(str, str)> = Vec.new<(str, str)>()
-    preview_env_entries(run, state, config, home, cache, wayland, renderer, renderer_allow, extra.view_of())
-}
-
-priv fn wait_picker_trace(pid: u32, err_path: str, attempts: u64) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+priv fn wait_picker_trace(
+    pid: u32,
+    err_path: str,
+    attempts: u64,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Signals } {
     let i: u64 = 0u64
     while i < attempts {
         if file_contains(err_path, "picker: layer_shell=true") {
             return true
+        }
+        if stop_code(watcher, mut stop) is .Some(_) {
+            return false
         }
         if !process_alive(pid) {
             break
@@ -129,11 +66,20 @@ priv fn wait_picker_trace(pid: u32, err_path: str, attempts: u64) -> bool needs 
     file_contains(err_path, "picker: layer_shell=true")
 }
 
-priv fn wait_fake_search(pid: u32, log_path: str, attempts: u64) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+priv fn wait_fake_search(
+    pid: u32,
+    log_path: str,
+    attempts: u64,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Signals } {
     let i: u64 = 0u64
     while i < attempts {
         if file_contains(log_path, "\"search\"") {
             return true
+        }
+        if stop_code(watcher, mut stop) is .Some(_) {
+            return false
         }
         if !process_alive(pid) {
             break
@@ -144,57 +90,62 @@ priv fn wait_fake_search(pid: u32, log_path: str, attempts: u64) -> bool needs {
     file_contains(log_path, "\"search\"")
 }
 
-priv fn file_nonempty(path: str) -> bool needs { std.sys.Fs } {
-    try {
-        let stat: std.sys.Stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
-        stat.kind is std.sys.FileKind.File && stat.len > 0u64
-    } catch {
-        std.sys.IoError { .. } => false,
-    }
+priv fn run_with_entries(
+    program: str,
+    args: [str],
+    env_entries: Vec<str>,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> u8 needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
+    let cmd: std.sys.Command = make_command(program, args)
+    cmd.env = .Some(env_entries.clone())
+    run_inherited_watched(mut cmd, watcher, mut stop)
 }
 
-priv fn run_with_entries(program: str, args: [str], env_entries: Vec<str>) -> u8 needs { std.sys.Process } {
-    let cmd: std.sys.Command = make_command(program, args)
-    cmd.env = .Some { value: env_entries.clone() }
-    run_inherited(mut cmd)
+priv struct PreviewSession {
+    priv picker_pid: u32
+    priv picker_err: str
+    priv fake_log: str
+    priv capture_path: str
+    priv picker_w: u32
+    priv picker_h: u32
+    priv crop_x: u32
+    priv crop_y: u32
+    priv type_text: Option<str>
+    priv key: Option<str>
+    priv dirs: SandboxDirs
+    priv wayland_display: str
+    priv renderer: str
+    priv renderer_allow: str
 }
 
 priv fn run_preview_session(
-    picker_pid: u32,
-    picker_err: str,
-    fake_log: str,
-    out_path: str,
-    picker_w: u32,
-    picker_h: u32,
-    crop_x: u32,
-    crop_y: u32,
-    type_text: Option<str>,
-    key: Option<str>,
-    run: str,
-    state: str,
-    config: str,
-    home: str,
-    cache: str,
-    wayland_display: str,
-    renderer: str,
-    renderer_allow: str,
-) -> Option<PreviewFailure> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    if !wait_picker_trace(picker_pid, picker_err, 60u64) {
+    session: PreviewSession,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Option<PreviewFailure> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Signals } {
+    if !wait_picker_trace(session.picker_pid, session.picker_err, 60u64, watcher, mut stop) {
+        if stop_code(watcher, mut stop) is .Some(code) {
+            return .Some(PreviewFailure { message: "", show_picker_err: false, code })
+        }
         return .Some(PreviewFailure {
             message: "picker did not open in headless sway"
             show_picker_err: true
             code: 1u8
         })
     }
-    let trace_text: str = read_text_or(picker_err, "")
-    if !text_has_picker_trace(trace_text, picker_w, picker_h) {
+    let trace_text: str = read_text_optional(session.picker_err) ?? ""
+    if !text_has_picker_trace(trace_text, session.picker_w, session.picker_h) {
         return .Some(PreviewFailure {
-            message: "picker trace did not report font set, motion mode, or ${picker_w}x${picker_h} logical/physical size"
+            message: "picker trace did not report font set, motion mode, or ${session.picker_w}x${session.picker_h} logical/physical size"
             show_picker_err: true
             code: 1u8
         })
     }
-    if !wait_fake_search(picker_pid, fake_log, 50u64) {
+    if !wait_fake_search(session.picker_pid, session.fake_log, 50u64, watcher, mut stop) {
+        if stop_code(watcher, mut stop) is .Some(code) {
+            return .Some(PreviewFailure { message: "", show_picker_err: false, code })
+        }
         return .Some(PreviewFailure {
             message: "picker did not send an initial search request"
             show_picker_err: true
@@ -202,21 +153,31 @@ priv fn run_preview_session(
         })
     }
     std.time.sleep(std.time.millis(500i64))
-    if !process_alive(picker_pid) {
+    if stop_code(watcher, mut stop) is .Some(code) {
+        return .Some(PreviewFailure { message: "", show_picker_err: false, code })
+    }
+    if !process_alive(session.picker_pid) {
         return .Some(PreviewFailure {
             message: "picker exited before capture"
             show_picker_err: true
             code: 1u8
         })
     }
-    let env_entries: Vec<str> = preview_env_default(
-        run, state, config, home, cache,
-        .Some(wayland_display.clone()), renderer, renderer_allow,
+    let env_entries: Vec<str> = sandbox_env_default(
+        session.dirs,
+        .Some(session.wayland_display.clone()),
+        true,
+        false,
+        session.renderer,
+        session.renderer_allow,
     )
-    if type_text is .Some(text) {
-        let before: u64 = count_lines_containing(fake_log, "\"search\"")
+    if session.type_text is .Some(text) {
+        let before: u64 = count_lines_containing(session.fake_log, "\"search\"")
         let args: [str; 2] = ["--", text.clone()]
-        let typed_rc: u8 = run_with_entries("wtype", args, env_entries)
+        let typed_rc: u8 = run_with_entries("wtype", args, env_entries, watcher, mut stop)
+        if stop_code(watcher, mut stop) is .Some(code) {
+            return .Some(PreviewFailure { message: "", show_picker_err: false, code })
+        }
         if typed_rc != 0u8 {
             return .Some(PreviewFailure {
                 message: "typing failed"
@@ -224,17 +185,20 @@ priv fn run_preview_session(
                 code: typed_rc
             })
         }
-        let after: u64 = count_lines_containing(fake_log, "\"search\"")
+        let after: u64 = count_lines_containing(session.fake_log, "\"search\"")
         let i: u64 = 0u64
         while i < 50u64 && after <= before {
-            if !process_alive(picker_pid) {
+            if stop_code(watcher, mut stop) is .Some(code) {
+                return .Some(PreviewFailure { message: "", show_picker_err: false, code })
+            }
+            if !process_alive(session.picker_pid) {
                 break
             }
             std.time.sleep(std.time.millis(100i64))
-            after = count_lines_containing(fake_log, "\"search\"")
+            after = count_lines_containing(session.fake_log, "\"search\"")
             i += 1u64
         }
-        if !process_alive(picker_pid) {
+        if !process_alive(session.picker_pid) {
             return .Some(PreviewFailure {
                 message: "picker exited after typing"
                 show_picker_err: false
@@ -249,9 +213,12 @@ priv fn run_preview_session(
             })
         }
     }
-    if key is .Some(key_name) {
+    if session.key is .Some(key_name) {
         let args: [str; 2] = ["-k", key_name.clone()]
-        let key_rc: u8 = run_with_entries("wtype", args, env_entries)
+        let key_rc: u8 = run_with_entries("wtype", args, env_entries, watcher, mut stop)
+        if stop_code(watcher, mut stop) is .Some(code) {
+            return .Some(PreviewFailure { message: "", show_picker_err: false, code })
+        }
         if key_rc != 0u8 {
             return .Some(PreviewFailure {
                 message: "key press failed"
@@ -260,7 +227,10 @@ priv fn run_preview_session(
             })
         }
         std.time.sleep(std.time.millis(300i64))
-        if !process_alive(picker_pid) {
+        if stop_code(watcher, mut stop) is .Some(code) {
+            return .Some(PreviewFailure { message: "", show_picker_err: false, code })
+        }
+        if !process_alive(session.picker_pid) {
             return .Some(PreviewFailure {
                 message: "picker exited after key"
                 show_picker_err: false
@@ -268,26 +238,29 @@ priv fn run_preview_session(
             })
         }
     }
-    let geometry: str = "${crop_x},${crop_y} ${picker_w}x${picker_h}"
-    let grim_args: [str; 3] = ["-g", geometry, out_path.clone()]
-    let grim_rc: u8 = run_with_entries("grim", grim_args, env_entries)
+    let geometry: str = "${session.crop_x},${session.crop_y} ${session.picker_w}x${session.picker_h}"
+    let grim_args: [str; 3] = ["-g", geometry, session.capture_path.clone()]
+    let grim_rc: u8 = run_with_entries("grim", grim_args, env_entries, watcher, mut stop)
+    if stop_code(watcher, mut stop) is .Some(code) {
+        return .Some(PreviewFailure { message: "", show_picker_err: false, code })
+    }
     if grim_rc != 0u8 {
         return .Some(PreviewFailure {
-            message: "screenshot failed writing ${out_path}"
+            message: "screenshot failed writing ${session.capture_path}"
             show_picker_err: false
             code: grim_rc
         })
     }
-    if !process_alive(picker_pid) {
+    if !process_alive(session.picker_pid) {
         return .Some(PreviewFailure {
             message: "picker exited during capture"
             show_picker_err: false
             code: 1u8
         })
     }
-    if !file_nonempty(out_path) {
+    if !file_nonempty(session.capture_path) {
         return .Some(PreviewFailure {
-            message: "screenshot failed writing ${out_path}"
+            message: "screenshot failed writing ${session.capture_path}"
             show_picker_err: false
             code: 1u8
         })
@@ -295,21 +268,43 @@ priv fn run_preview_session(
     .None
 }
 
-pub fn cmd_preview(repo: str, args: [str]) -> u8 needs {
+priv fn report_preview_arg_error(error: ArgError) needs { std.sys.Stdio } {
+    match error {
+        .Usage => say_err(preview_usage()),
+        .Message { message } => {
+            say_err(message)
+            say_err(preview_usage())
+        },
+        .Conflict { message } => say_err(message),
+    }
+}
+
+priv fn cleanup_preview_children(
+    move picker: std.sys.IoChild,
+    move fake: std.sys.IoChild,
+    move sway: std.sys.IoChild,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
+    let _ = terminate_child(move picker, watcher, mut stop, 2_000_000_000u64)
+    let _ = terminate_child(move fake, watcher, mut stop, 2_000_000_000u64)
+    let _ = terminate_child(move sway, watcher, mut stop, 2_000_000_000u64)
+}
+
+priv fn cmd_preview(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     std.sys.Env,
     std.sys.Fs,
     std.sys.Stdio,
     std.sys.Process,
     std.sys.Clock,
     std.sys.Random,
+    std.sys.Signals,
+    PosixChmod,
 } {
     let options: PreviewOptions = match parse_preview_options(args) {
         .Ok(value) => value,
         .Err(error) => {
-            if !error.message.is_empty() {
-                say_err(error.message)
-            }
-            say_err(preview_usage().clone())
+            report_preview_arg_error(error)
             return 2u8
         },
     }
@@ -317,9 +312,9 @@ pub fn cmd_preview(repo: str, args: [str]) -> u8 needs {
         say_err(preview_usage().clone())
         return 0u8
     }
-    let out_opt: Option<str> = match options.out {
-        .Some(value) => abs_from_cwd(value),
-        .None => .Some(std.path.join(repo, "bin/picker-preview.png")),
+    let out_opt: Option<std.path.OsPath> = match options.out {
+        .Some(value) => abs_from_cwd_os(value),
+        .None => .Some(std.path.OsPath.from_str(std.path.join(repo, "bin/picker-preview.png"))),
     }
     let .Some(out_path) = out_opt else {
         say_err("cannot resolve preview output path")
@@ -337,12 +332,12 @@ pub fn cmd_preview(repo: str, args: [str]) -> u8 needs {
             return 2u8
         }
     }
-    let proc_bin_env: str = env_or("PROCHEIRO_BIN", "")
+    let proc_bin_env: str = std.sys.Env.var_non_empty("PROCHEIRO_BIN") ?? ""
     if proc_bin_env.is_empty() {
         if !require_blood() {
             return 2u8
         }
-        let cc: str = env_or("BLOOD_CC", "")
+        let cc: str = std.sys.Env.var_non_empty("BLOOD_CC") ?? ""
         if cc.is_empty() {
             say_err("missing BLOOD_CC; run inside 'nix develop' or set BLOOD_CC")
             return 2u8
@@ -351,7 +346,7 @@ pub fn cmd_preview(repo: str, args: [str]) -> u8 needs {
             say_err("BLOOD_CC is not executable: ${cc}")
             return 2u8
         }
-        let src: str = env_or("BLOOD_SRC", "")
+        let src: str = std.sys.Env.var_non_empty("BLOOD_SRC") ?? ""
         if src.is_empty() {
             say_err("missing BLOOD_SRC; run inside 'nix develop' or set BLOOD_SRC")
             return 2u8
@@ -360,23 +355,29 @@ pub fn cmd_preview(repo: str, args: [str]) -> u8 needs {
         say_err("procheiro binary is not executable: ${proc_bin_env}")
         return 2u8
     }
-    let out_parent_opt: Option<str> = try {
-        .Some(std.path.parent(out_path)?)
-    } catch {
-        std.NotFound { .. } => .None,
-    }
-    if out_parent_opt is .Some(parent) && !parent.is_empty() {
+    if out_path.parent() is .Some(parent_bytes) && parent_bytes.len > 0u64 {
+        let parent: std.path.OsPath = std.path.OsPath.from_bytes(parent_bytes)
         let made: Result<(), std.sys.IoError> = try {
-            std.sys.Fs.make_dir_all(parent)?
+            make_dir_all_os(parent)?
             .Ok(())
         } catch {
-            error => .Err(error),
+            std.sys.IoError { kind, .. } => .Err(std.sys.io(kind, std.path.OsPath.display_safe(parent))),
         }
-        if made is .Err(error) {
-            say_err("cannot create output directory: ${std.sys.IoKind.message(error.kind)}")
-            return 1u8
+        match made {
+            .Ok(_) => (),
+            .Err(error) => {
+                say_err("cannot create output directory: ${std.sys.IoKind.message(error.kind)}")
+                return 1u8
+            },
         }
     }
+    let watcher_opt: Option<std.sys.SignalWatcher> = open_stop_watcher()
+    let .Some(watcher) = watcher_opt else {
+        say_err("signal handling unavailable")
+        return 1u8
+    }
+    defer close_stop_watcher_quiet(move watcher)
+    let stop: StopState = StopState { code: .None }
     let work_opt: Option<str> = make_temp_dir(live_temp_base(), "procheiro-preview.")
     let .Some(work) = work_opt else {
         say_err("cannot create preview workspace")
@@ -393,8 +394,15 @@ pub fn cmd_preview(repo: str, args: [str]) -> u8 needs {
             return 1u8
         }
     }
-    let host_home: str = env_or("HOME", "")
-    let user_state: str = env_or("XDG_STATE_HOME", std.path.join(host_home, ".local/state"))
+    let dirs: SandboxDirs = SandboxDirs {
+        run: run.clone()
+        state: state.clone()
+        config: config.clone()
+        home: home.clone()
+        cache: cache.clone()
+    }
+    let host_home: str = std.sys.Env.var_non_empty("HOME") ?? ""
+    let user_state: str = std.sys.Env.var_non_empty("XDG_STATE_HOME") ?? std.path.join(host_home, ".local/state")
     let theme_dir: str = std.path.join(user_state, "omarchy/current/theme")
     if dir_exists(theme_dir) {
         let dest_dir: str = std.path.join(state, "omarchy/current/theme")
@@ -402,9 +410,15 @@ pub fn cmd_preview(repo: str, args: [str]) -> u8 needs {
             std.sys.Fs.make_dir_all(dest_dir)?
             .Ok(())
         } catch {
-            error => .Err(error),
+            std.sys.IoError { kind, .. } => .Err(std.sys.io(kind, dest_dir)),
         }
-        let _ = made
+        match made {
+            .Ok(_) => (),
+            .Err(error) => {
+                say_err("cannot create theme state directory: ${std.sys.IoKind.message(error.kind)}")
+                return 1u8
+            },
+        }
         for token in ["colors.toml", "shell.toml"] {
             let source: str = std.path.join(theme_dir, token)
             if file_exists(source) {
@@ -412,31 +426,55 @@ pub fn cmd_preview(repo: str, args: [str]) -> u8 needs {
                 let copied: Result<u64, std.sys.IoError> = try {
                     .Ok(std.sys.Fs.copy_file(source, dest)?)
                 } catch {
-                    error => .Err(error),
+                    std.sys.IoError { kind, path } => if kind is std.sys.IoKind.NotFound {
+                        .Ok(0u64)
+                    } else {
+                        .Err(std.sys.io(kind, path))
+                    },
                 }
-                if copied is .Ok(_) {
+                match copied {
+                    .Ok(_) => (),
+                    .Err(error) => {
+                        say_err("cannot copy theme token ${token}: ${std.sys.IoKind.message(error.kind)}")
+                        return 1u8
+                    },
+                }
+                if file_exists(dest) {
                     let chmod_result: Result<(), std.sys.IoError> = try {
                         chmod_path(dest, 0o444u32)?
                         .Ok(())
                     } catch {
-                        error => .Err(error),
+                        std.sys.IoError { kind, .. } => .Err(std.sys.io(kind, dest)),
                     }
-                    let _ = chmod_result
+                    match chmod_result {
+                        .Ok(_) => (),
+                        .Err(error) => {
+                            say_err("cannot secure theme token ${token}: ${std.sys.IoKind.message(error.kind)}")
+                            return 1u8
+                        },
+                    }
                 }
             }
         }
     }
     let proc_bin: str = if proc_bin_env.is_empty() {
         let built: str = std.path.join(work, "procheiro")
-        let build_options = BuildOptions {
-            out: .Some(built.clone())
+        let build_options: BuildOptions = BuildOptions {
+            out: .Some(std.path.OsPath.from_str(built))
             check: false
             verify: false
             gallery: false
             compositor: false
             help: false
         }
-        let rc: u8 = build_normal(repo, build_options, built, false)
+        let rc: u8 = build_normal(
+            repo,
+            build_options,
+            std.path.OsPath.from_str(built),
+            false,
+            watcher,
+            mut stop,
+        )
         if rc != 0u8 {
             return rc
         }
@@ -454,14 +492,17 @@ pub fn cmd_preview(repo: str, args: [str]) -> u8 needs {
         write_text_file(sway_conf, conf_text)?
         .Ok(())
     } catch {
-        error => .Err(error),
+        std.sys.IoError { kind, .. } => .Err(std.sys.io(kind, sway_conf)),
     }
-    if wrote is .Err(error) {
-        say_err("cannot write sway configuration: ${std.sys.IoKind.message(error.kind)}")
-        return 1u8
+    match wrote {
+        .Ok(_) => (),
+        .Err(error) => {
+            say_err("cannot write sway configuration: ${std.sys.IoKind.message(error.kind)}")
+            return 1u8
+        },
     }
-    let renderer: str = env_or("WLR_RENDERER", "pixman")
-    let renderer_allow: str = env_or("WLR_RENDERER_ALLOW_SOFTWARE", "1")
+    let renderer: str = std.sys.Env.var_non_empty("WLR_RENDERER") ?? "pixman"
+    let renderer_allow: str = std.sys.Env.var_non_empty("WLR_RENDERER_ALLOW_SOFTWARE") ?? "1"
     let socket_path: str = std.path.join(run, "procheiro/procheiro.sock")
     let fake_log: str = std.path.join(work, "fake.log")
     let fake_out: str = std.path.join(work, "fake.out")
@@ -476,16 +517,9 @@ pub fn cmd_preview(repo: str, args: [str]) -> u8 needs {
     }
     let fake_args: [str; 3] = ["fake-daemon", socket_path.clone(), fake_log.clone()]
     let fake_cmd: std.sys.Command = make_command(self_path, fake_args)
-    let fake_env: Vec<str> = preview_env_default(
-        run, state, config, home, cache,
-        .None, renderer, renderer_allow,
-    )
-    fake_cmd.env = .Some { value: fake_env }
-    let fake_spawn: Result<std.sys.IoChild, std.sys.IoError> = try {
-        .Ok(spawn_redirect(fake_cmd, fake_out, true, "")?)
-    } catch {
-        error => .Err(error),
-    }
+    let fake_env: Vec<str> = sandbox_env_default(dirs, .None, true, false, renderer, renderer_allow)
+    fake_cmd.env = .Some(fake_env)
+    let fake_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_redirect(fake_cmd, fake_out, true, "")
     let fake_child: std.sys.IoChild = match fake_spawn {
         .Ok(value) => value,
         .Err(error) => {
@@ -493,8 +527,11 @@ pub fn cmd_preview(repo: str, args: [str]) -> u8 needs {
             return 1u8
         },
     }
-    if !wait_for_socket(socket_path, 50u64, 100i64) {
-        let _ = terminate_child(move fake_child, 2_000_000_000u64)
+    if !wait_for_socket(socket_path, 50u64, 100i64, watcher, mut stop) {
+        let _ = terminate_child(move fake_child, watcher, mut stop, 2_000_000_000u64)
+        if stop_code(watcher, mut stop) is .Some(code) {
+            return code
+        }
         print_log_file(fake_out)
         say_err("fake daemon socket missing")
         return 1u8
@@ -502,20 +539,13 @@ pub fn cmd_preview(repo: str, args: [str]) -> u8 needs {
     let sway_log: str = std.path.join(work, "sway.log")
     let sway_args: [str; 2] = ["-c", sway_conf.clone()]
     let sway_cmd: std.sys.Command = make_command("sway", sway_args)
-    let sway_env: Vec<str> = preview_env_default(
-        run, state, config, home, cache,
-        .None, renderer, renderer_allow,
-    )
-    sway_cmd.env = .Some { value: sway_env }
-    let sway_spawn: Result<std.sys.IoChild, std.sys.IoError> = try {
-        .Ok(spawn_redirect(sway_cmd, sway_log, true, "")?)
-    } catch {
-        error => .Err(error),
-    }
+    let sway_env: Vec<str> = sandbox_env_default(dirs, .None, true, false, renderer, renderer_allow)
+    sway_cmd.env = .Some(sway_env)
+    let sway_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_redirect(sway_cmd, sway_log, true, "")
     let sway_child: std.sys.IoChild = match sway_spawn {
         .Ok(value) => value,
         .Err(error) => {
-            let _ = terminate_child(move fake_child, 2_000_000_000u64)
+            let _ = terminate_child(move fake_child, watcher, mut stop, 2_000_000_000u64)
             say_err("cannot start headless sway: ${std.sys.IoKind.message(error.kind)}")
             return 1u8
         },
@@ -524,19 +554,27 @@ pub fn cmd_preview(repo: str, args: [str]) -> u8 needs {
     let sway_ready: bool = false
     let attempt: u64 = 0u64
     while attempt < 50u64 && !sway_ready {
+        if stop_code(watcher, mut stop) is .Some(code) {
+            let _ = terminate_child(move sway_child, watcher, mut stop, 2_000_000_000u64)
+            let _ = terminate_child(move fake_child, watcher, mut stop, 2_000_000_000u64)
+            return code
+        }
         let listed: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try {
             .Ok(std.sys.Fs.list(run)?)
         } catch {
-            error => .Err(error),
+            std.sys.IoError { .. } => .Ok(Vec.new<std.sys.DirEntry>()),
         }
-        if listed is .Ok(entries) {
-            for entry in entries {
-                if entry.name.starts_with("wayland-") && is_socket_path(std.path.join(run, entry.name)) {
-                    wayland_display = entry.name.clone()
-                    sway_ready = true
-                    break
+        match listed {
+            .Ok(entries) => {
+                for entry in entries {
+                    if entry.name.starts_with("wayland-") && is_socket_path(std.path.join(run, entry.name)) {
+                        wayland_display = entry.name.clone()
+                        sway_ready = true
+                        break
+                    }
                 }
-            }
+            },
+            .Err(_) => (),
         }
         if !sway_ready {
             std.time.sleep(std.time.millis(100i64))
@@ -544,8 +582,11 @@ pub fn cmd_preview(repo: str, args: [str]) -> u8 needs {
         attempt += 1u64
     }
     if !sway_ready {
-        let _ = terminate_child(move sway_child, 2_000_000_000u64)
-        let _ = terminate_child(move fake_child, 2_000_000_000u64)
+        let _ = terminate_child(move sway_child, watcher, mut stop, 2_000_000_000u64)
+        let _ = terminate_child(move fake_child, watcher, mut stop, 2_000_000_000u64)
+        if stop_code(watcher, mut stop) is .Some(code) {
+            return code
+        }
         print_log_file(sway_log)
         say_err("headless sway did not create a wayland socket")
         return 1u8
@@ -556,60 +597,74 @@ pub fn cmd_preview(repo: str, args: [str]) -> u8 needs {
     let extra: Vec<(str, str)> = Vec.with_capacity<(str, str)>(2u64)
     extra.push(("PROCHEIRO_PICKER_SIZE", "${picker_w}x${picker_h}"))
     extra.push(("PROCHEIRO_PICKER_TRACE", "1"))
-    let picker_env: Vec<str> = preview_env_entries(
-        run, state, config, home, cache,
-        .Some(wayland_display.clone()), renderer, renderer_allow,
+    let picker_env: Vec<str> = sandbox_env_entries(
+        dirs,
+        .Some(wayland_display.clone()),
+        true,
+        false,
+        renderer,
+        renderer_allow,
         extra.view_of(),
     )
-    picker_cmd.env = .Some { value: picker_env }
-    let picker_spawn: Result<std.sys.IoChild, std.sys.IoError> = try {
-        .Ok(spawn_redirect(picker_cmd, picker_out, false, picker_err)?)
-    } catch {
-        error => .Err(error),
-    }
+    picker_cmd.env = .Some(picker_env)
+    let picker_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_redirect(picker_cmd, picker_out, false, picker_err)
     let picker_child: std.sys.IoChild = match picker_spawn {
         .Ok(value) => value,
         .Err(error) => {
-            let _ = terminate_child(move sway_child, 2_000_000_000u64)
-            let _ = terminate_child(move fake_child, 2_000_000_000u64)
+            let _ = terminate_child(move sway_child, watcher, mut stop, 2_000_000_000u64)
+            let _ = terminate_child(move fake_child, watcher, mut stop, 2_000_000_000u64)
             say_err("cannot start picker: ${std.sys.IoKind.message(error.kind)}")
             return 1u8
         },
     }
-    let picker_pid: u32 = picker_child.pid()
-    let failure: Option<PreviewFailure> = run_preview_session(
-        picker_pid,
-        picker_err,
-        fake_log,
-        out_path,
-        picker_w,
-        picker_h,
-        crop_x,
-        crop_y,
-        options.type_text,
-        options.key,
-        run,
-        state,
-        config,
-        home,
-        cache,
-        wayland_display,
-        renderer,
-        renderer_allow,
-    )
-    let _ = terminate_child(move picker_child, 2_000_000_000u64)
-    let _ = terminate_child(move fake_child, 2_000_000_000u64)
-    let _ = terminate_child(move sway_child, 2_000_000_000u64)
+    let capture_path: str = std.path.join(work, "picker-preview.png")
+    let session: PreviewSession = PreviewSession {
+        picker_pid: picker_child.pid()
+        picker_err: picker_err.clone()
+        fake_log: fake_log.clone()
+        capture_path: capture_path.clone()
+        picker_w
+        picker_h
+        crop_x
+        crop_y
+        type_text: options.type_text
+        key: options.key
+        dirs
+        wayland_display
+        renderer
+        renderer_allow
+    }
+    let failure: Option<PreviewFailure> = run_preview_session(session, watcher, mut stop)
+    cleanup_preview_children(move picker_child, move fake_child, move sway_child, watcher, mut stop)
+    if stop_code(watcher, mut stop) is .Some(code) {
+        return code
+    }
     match failure {
         .None => {
-            say("headless picker preview: ${out_path}\n")
-            0u8
+            let installed: Result<(), std.sys.IoError> = try {
+                std.sys.Fs.rename_os(std.path.OsPath.from_str(capture_path), out_path)?
+                .Ok(())
+            } catch {
+                std.sys.IoError { kind, .. } => .Err(std.sys.io(kind, std.path.OsPath.display_safe(out_path))),
+            }
+            match installed {
+                .Ok(_) => {
+                    say("headless picker preview: ${std.path.OsPath.display_safe(out_path)}\n")
+                    0u8
+                },
+                .Err(error) => {
+                    say_err("cannot install preview PNG ${std.path.OsPath.display_safe(out_path)}: ${std.sys.IoKind.message(error.kind)}")
+                    1u8
+                },
+            }
         },
         .Some(problem) => {
             if problem.show_picker_err {
                 print_log_file(picker_err)
             }
-            say_err(problem.message)
+            if !problem.message.is_empty() {
+                say_err(problem.message)
+            }
             problem.code
         },
     }

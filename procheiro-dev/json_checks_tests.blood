@@ -1,0 +1,98 @@
+namespace procheiro_dev
+
+test "json read and nested field lookup handle objects and arrays" {
+    let text = "{\"entries\":[{\"id\":7,\"pinned\":true,\"preview\":\"git\"}],\"daemon_version\":\"0.3.0\"}"
+    let root = match parse_json(text) {
+        .Ok(value) => value,
+        .Err(_) => {
+            assert false
+            std.json.Value.Null
+        },
+    }
+    assert root.is_object()
+    let id = match json_field(text, "entries[0].id") {
+        .Ok(value) => value,
+        .Err(_) => {
+            assert false
+            std.json.Value.Null
+        },
+    }
+    assert id.as_u64() == .Some(7u64)
+    assert json_assert_str_field(text, "daemon_version", "0.3.0") is .Ok(_)
+    assert json_assert_u64_field(text, "entries[0].id", 7u64) is .Ok(_)
+    assert json_assert_bool_field(text, "entries[0].pinned", true) is .Ok(_)
+    assert json_assert_len(text, "entries", 1u64) is .Ok(_)
+}
+
+test "json assertions report parse, missing, type, and mismatch errors" {
+    assert match json_assert_u64_field("{bad", "a", 1u64) {
+        .Err(.Parse { .. }) => true,
+        _ => false,
+    }
+    assert match json_assert_u64_field("{\"a\":1}", "b", 1u64) {
+        .Err(.Missing { .. }) => true,
+        _ => false,
+    }
+    assert match json_field("[1,2]", "a") {
+        .Err(.Type { .. }) => true,
+        _ => false,
+    }
+    assert match json_field("{\"a\":[1]}", "a.x") {
+        .Err(.Type { .. }) => true,
+        _ => false,
+    }
+    assert match json_field("{\"a\":1}", "[0]") {
+        .Err(.Type { .. }) => true,
+        _ => false,
+    }
+    assert match json_assert_u64_field("{\"a\":1}", "a", 2u64) {
+        .Err(.Mismatch { .. }) => true,
+        _ => false,
+    }
+    assert match json_assert_u64_field("{\"a\":\"x\"}", "a", 1u64) {
+        .Err(.Mismatch { .. }) => true,
+        _ => false,
+    }
+    assert match json_assert_len("{\"a\":{}}", "a", 1u64) {
+        .Err(.Mismatch { .. }) => true,
+        _ => false,
+    }
+    assert match json_assert_len("{\"a\":1}", "a", 1u64) {
+        .Err(.Type { .. }) => true,
+        _ => false,
+    }
+}
+
+test "json poll helpers read files and report timeouts" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("prochjson")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path: str = std.path.join(std.r#test.TempDir.path(td), "status.json")
+        write_text_file(path, "{\"entries\":0,\"ready\":false}")?
+        assert match json_poll_field_present(path, "entries", 3u64, 1i64) {
+            .Ok(value) => value.as_u64() == .Some(0u64),
+            .Err(_) => false,
+        }
+        assert match json_poll_field(path, "ready", std.json.Value.Bool { value: false }, 3u64, 1i64) {
+            .Ok(value) => value == std.json.Value.Bool { value: false },
+            .Err(_) => false,
+        }
+        assert match json_poll_min_u64(path, "entries", 0u64, 3u64, 1i64) {
+            .Ok(value) => value == 0u64,
+            .Err(_) => false,
+        }
+        assert match json_poll_min_u64(path, "entries", 2u64, 2u64, 1i64) {
+            .Err(.Mismatch { .. }) => true,
+            _ => false,
+        }
+        assert match json_poll_field(path, "ready", std.json.Value.Bool { value: true }, 2u64, 1i64) {
+            .Err(.Mismatch { .. }) => true,
+            _ => false,
+        }
+        let missing: str = std.path.join(std.r#test.TempDir.path(td), "missing.json")
+        assert match json_poll_field_present(missing, "entries", 2u64, 1i64) {
+            .Err(.Missing { .. }) => true,
+            _ => false,
+        }
+    }
+}

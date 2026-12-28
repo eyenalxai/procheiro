@@ -3,11 +3,11 @@
 Commands and observed outcomes for the single-binary `procheiro`, systemd user
 unit, and acceptance work.
 
-`./procheiro/verify.sh` defaults to safe headless checks. `./procheiro/verify.sh live`,
-`./procheiro/verify.sh acceptance`, `scripts/acceptance.sh`, and the live smoke
-harnesses intentionally open the picker layer on the live Hyprland output and take
-keyboard focus. Use the invisible previews described at the end of this document for
-visual inspection without appearing on the live session.
+`procheiro-dev check` defaults to safe headless checks. The live smoke harnesses
+(`procheiro/harness/live_*.sh`) and `scripts/acceptance.sh` intentionally open the
+picker layer on the live Hyprland output and take keyboard focus. Use the invisible
+previews described at the end of this document for visual inspection without
+appearing on the live session.
 
 ## Fresh build and headless checks from a clean copy
 
@@ -15,39 +15,39 @@ Enter the Nix dev shell (`nix develop`) or use the flake outputs directly:
 
 ```sh
 nix flake check
-./procheiro/verify.sh
-./procheiro/verify.sh gallery -o /tmp/proch-gallery
-./procheiro/verify.sh preview -o /tmp/proch-picker-preview.png --type git
-./procheiro/verify.sh preview --size 320x280 -o /tmp/proch-picker-preview-320.png
-./procheiro/verify.sh headless
+procheiro-dev check
+procheiro-dev gallery -o /tmp/proch-gallery
+procheiro-dev preview -o /tmp/proch-picker-preview.png --type git
+procheiro-dev preview --size 320x280 -o /tmp/proch-picker-preview-320.png
+procheiro-dev headless
 ```
 
 Observed on NixOS 26.11 (Blood 0.0.24, Clang 21.1.8, nixpkgs rev
 `a70507a5bf7d2cf17e49402ec3da4471a4d2867d`, Hyprland 0.57.2, Mesa/RADV):
 
 - `nix flake check` -> both `checks.x86_64-linux.core` and
-  `checks.x86_64-linux.procheiro` built and passed in the sandbox: core 83
-  passed, package 248 passed, `0 lint findings`.
+  `checks.x86_64-linux.procheiro` built and passed in the sandbox: core workspace
+  123 passed, package 256 passed, `0 lint findings`.
 - `nix build` -> built `procheiro 0.3.0`; `nix run .# -- --version` printed
   `procheiro 0.3.0`.
-- `./procheiro/verify.sh` (default `check`) -> core `ok: check`, 83/83 tests,
-  `0 lint findings`; package `ok: check`, 248/248 tests, `0 lint findings`;
+- `procheiro-dev check` -> core workspace `ok: check`, 123/123 tests,
+  `0 lint findings`; package `ok: check`, 256/256 tests, `0 lint findings`;
   `verify ok: core and procheiro checks`.
-- `./procheiro/verify.sh gallery -o /tmp/...` -> 25 manifest captures at their
+- `procheiro-dev gallery -o /tmp/...` -> 25 manifest captures at their
   requested logical sizes and scales: 17 baseline `720x480` Scale1x PNGs
   (`01-empty` through `17-shortcuts`) plus 8 responsive PNGs (`320x280`,
   `360x600`, `480x320`, `1024x768`, `300x260`) and
   `25-720x480-scale2x-text.png` at physical `1440x960`, exit 0 (RADV warning
   only).
-- `./procheiro/verify.sh preview -o /tmp/... --type git` -> `720x480` PNG,
+- `procheiro-dev preview -o /tmp/... --type git` -> `720x480` PNG,
   exit 0; startup trace reports `font_set`, `motion=full`,
   `rendered_pairs=ok`, `logical_w=720 logical_h=480 physical_w=720 physical_h=480`.
   `--size 320x280` produced a `320x280` PNG; invalid sizes such as `0x480`,
   `720X480`, or `--width` without `--height` failed usage with exit 2.
-- `./procheiro/verify.sh headless` -> `scripted compositor harness passed
+- `procheiro-dev headless` -> `scripted compositor harness passed
   (dynamic seats, cancellation, device removal, MIME bounds on ext and wlr)`
   and `headless Wayland harness passed (ext and wlr protocol paths)`.
-- `procheiro/build.sh --gallery` and `procheiro/verify.sh gallery` read
+- `procheiro-dev gallery` and `procheiro-dev build --gallery` read
   `procheiro/picker/gallery_manifest.tsv`, require the manifest capture count
   and each PNG's logical-size-times-scale pixel dimensions, and fail if a
   manifest capture is missing. Normal `blood test procheiro` keeps the gallery
@@ -94,7 +94,8 @@ before starting any server or temporary work.
 
 ## Auto-start lifecycle verification
 
-Automated Blood tests (248 total in the single package) cover reuse without
+Automated Blood tests (256 total in the single package, plus 123 in the core and
+developer-tool workspace) cover reuse without
 spawn, detached spawn with bounded Status polling, concurrent fresh starts
 converging on one server, early lock-loss race tolerance, bounded failure
 reasons from early exit/stderr, timeout without hanging, human notice vs JSON
@@ -120,14 +121,13 @@ Live harnesses were exercised with `PROCHEIRO_BIN=bin/procheiro`:
   preview ready, search+copy, Ctrl+P pin, Delete delete, four clean closes,
   startup failure opened unavailable status with bounded reason, server
   shutdown, host config unchanged`.
-- `procheiro/harness/live_smoke.sh` is run by `./procheiro/verify.sh live` and
-  passed as recorded above.
+- `procheiro/harness/live_smoke.sh` passed as recorded above.
 - `procheiro/harness/live_hyprland_smoke.sh` was invoked; it skipped because
   the host clipboard had no readable selection.
-- `procheiro/harness/run_fake_compositor.sh` -> `scripted compositor harness
+- `procheiro-dev headless` scripted compositor phase -> `scripted compositor harness
   passed (dynamic seats, cancellation, device removal, MIME bounds on ext and
   wlr)`.
-- `procheiro/harness/run_headless.sh` -> `headless Wayland harness passed (ext
+- `procheiro-dev headless` Sway phase -> `headless Wayland harness passed (ext
   and wlr protocol paths)`.
 - These Wayland shim harnesses build the same single `bin/procheiro` binary and
   invoke its test-only shim harness mode (`PROCHEIRO_HARNESS_MODE=1`); the
@@ -140,8 +140,8 @@ Clipboard-backed live checks (`scripts/acceptance.sh`,
 used for the test payload and cleared on exit; host config (`~/.config/hypr`,
 `~/.config/omarchy`, `~/.config/systemd/user`, and `~/.local/state/procheiro`)
 is snapshotted before and after and must be unchanged.
-`procheiro/harness/live_smoke.sh` (also run by `./procheiro/verify.sh live`) uses a fake
-server over a temporary Unix socket and temporary runtime/log files, never reads
+`procheiro/harness/live_smoke.sh` uses a fake server over a temporary Unix socket
+and temporary runtime/log files, never reads
 or writes the real clipboard, and does not write host configuration.
 
 ## Systemd user unit verification
@@ -250,18 +250,15 @@ Visual inspection stays windowless; use the manifest gallery and isolated
 headless preview only:
 
 ```sh
-./procheiro/verify.sh gallery -o /tmp/proch-gallery
-./procheiro/verify.sh preview -o /tmp/proch-picker-preview.png --type git
-./procheiro/verify.sh preview --size 320x280 -o /tmp/proch-picker-preview-320.png
-./procheiro/verify.sh preview --width 1024 --height 768 --key F1 -o /tmp/proch-picker-preview-1024.png
-# or directly:
-./procheiro/harness/render_ui_gallery.sh
-./procheiro/harness/headless_picker_preview.sh -o /tmp/proch-picker-preview.png --type git
+procheiro-dev gallery -o /tmp/proch-gallery
+procheiro-dev preview -o /tmp/proch-picker-preview.png --type git
+procheiro-dev preview --size 320x280 -o /tmp/proch-picker-preview-320.png
+procheiro-dev preview --width 1024 --height 768 --key F1 -o /tmp/proch-picker-preview-1024.png
 ```
 
 Observed with NixOS 26.11 (Blood 0.0.24, Clang 21.1.8) in the dev shell:
 
-- `./procheiro/verify.sh gallery -o /tmp/proch-gallery` rendered all 25 captures
+- `procheiro-dev gallery -o /tmp/proch-gallery` rendered all 25 captures
   from `procheiro/picker/gallery_manifest.tsv`: 17 baseline `720x480` Scale1x
   PNGs (`01-empty` through `17-shortcuts`, including list, query, filters, regex
   error, preview failure/hidden, unavailable daemon, image
@@ -277,7 +274,7 @@ Observed with NixOS 26.11 (Blood 0.0.24, Clang 21.1.8) in the dev shell:
   count and each capture's physical pixel dimensions. The gallery test runs with
   `WAYLAND_DISPLAY`, `DISPLAY`, and `HYPRLAND_INSTANCE_SIGNATURE` unset and
   creates no layer on Hyprland.
-- `./procheiro/verify.sh preview -o /tmp/proch-picker-preview.png --type git`
+- `procheiro-dev preview -o /tmp/proch-picker-preview.png --type git`
   -> `headless picker preview: ...` and a `720x480` PNG showing the filtered
   picker with the fake daemon preview on a contrasting slate backdrop (so the
   transparent card margin and exterior shadow are visible); the startup trace
@@ -288,7 +285,7 @@ Observed with NixOS 26.11 (Blood 0.0.24, Clang 21.1.8) in the dev shell:
   post-typing search request, and leaves no `sway` or fake-daemon process
   running. `--size 320x280` produced a `320x280` PNG; invalid or mismatched
   size options exited 2 with usage.
-- `./procheiro/verify.sh headless` passed both the scripted compositor harness
+- `procheiro-dev headless` passed both the scripted compositor harness
   and the headless Wayland harness.
 - Hyprland layers/clients were unchanged during both preview paths; the live
   clipboard and `~/.local/state/procheiro` were not used. Temporary headless

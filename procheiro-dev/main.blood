@@ -1,11 +1,11 @@
 /// Procheiro developer tool entry and subcommand dispatch.
 namespace procheiro_dev
 
-pub fn usage() -> str {
+priv fn usage() -> str {
     "usage: procheiro-dev <check|build|gallery|headless|preview|fake-daemon> [args]\n  check                 run core and isolated package check/test/lint\n  build [args]          build procheiro, run checks, gallery, or compositor\n  gallery [-o DIR]      render every manifest gallery capture headlessly\n  headless              run scripted compositor and headless Sway harnesses\n  preview [args]        capture the picker in isolated headless Sway\n  fake-daemon SOCK LOG  serve deterministic fixtures for picker smoke tests\n"
 }
 
-pub fn main() -> u8 needs {
+priv fn main_dispatch() -> u8 needs {
     std.sys.Env,
     std.sys.Stdio,
     std.sys.Fs,
@@ -16,18 +16,25 @@ pub fn main() -> u8 needs {
     std.sys.Unix,
     std.sys.Poll,
     std.sys.Signals,
+    std.os.Libc,
+    PosixChmod,
 } {
-    let args: Vec<str> = std.os.args()
+    let args: Vec<std.bytes.Bytes> = std.os.args_bytes()
     if args.is_empty() {
         say_err(usage().clone())
         return 2u8
     }
-    let command: str = args[0u64].clone()
+    let command_opt: Option<str> = arg_text(args[0u64])
+    let .Some(command) = command_opt else {
+        say_err("unknown command: ${arg_display(args[0u64])}")
+        say_err(usage().clone())
+        return 2u8
+    }
     if command == "-h" || command == "--help" || command == "help" {
         say(usage())
         return 0u8
     }
-    let rest: Vec<str> = Vec.with_capacity<str>(args.len())
+    let rest: Vec<std.bytes.Bytes> = Vec.with_capacity<std.bytes.Bytes>(args.len())
     for i in 1u64..args.len() {
         rest.push(args[i].clone())
     }
@@ -50,5 +57,23 @@ pub fn main() -> u8 needs {
             say_err(usage().clone())
             2u8
         },
+    }
+}
+
+pub fn main() -> u8 needs {
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Net,
+    std.sys.Unix,
+    std.sys.Poll,
+    std.sys.Signals,
+    std.os.Libc,
+} {
+    provide { PosixChmod } {
+        main_dispatch()
     }
 }

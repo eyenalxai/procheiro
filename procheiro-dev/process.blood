@@ -1,0 +1,434 @@
+/// Child-process execution, signal-aware waits, and process-group cleanup.
+namespace procheiro_dev
+
+/// Result of running one command with captured text streams.
+@derive(std.Eq, Show)
+priv struct RunResult {
+    priv code: u8
+    priv stdout: str
+    priv stderr: str
+    priv timed_out: bool
+    priv interrupted: bool
+}
+
+/// Sticky stop state filled when SIGINT or SIGTERM arrives on a watched command.
+@derive(Copy)
+priv struct StopState {
+    priv code: Option<u8> = .None
+}
+
+priv enum WaitStatus {
+    Exited { priv exit: std.sys.Exit }
+    TimedOut
+    Interrupted { priv code: u8 }
+    Failed { priv kind: std.sys.IoKind, priv path: str }
+}
+
+priv fn exit_code(exit: std.sys.Exit) -> u8 {
+    match exit {
+        .Code { code } => code,
+        .Signal { number } => {
+            let total: u16 = 128u16 + number.to_u16()
+            if total > 255u16 { 255u8 } else { total.to_u8() }
+        },
+        .Unknown => 255u8,
+    }
+}
+
+priv fn open_stop_watcher() -> Option<std.sys.SignalWatcher> needs { std.sys.Signals } {
+    let signals: Vec<std.sys.Signal> = [std.sys.Signal.Int, std.sys.Signal.Term]
+    try {
+        .Some(std.sys.Signals.open(signals)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+priv fn close_stop_watcher_quiet(move watcher: std.sys.SignalWatcher) needs { std.sys.Signals } {
+    let closed: Result<(), std.sys.IoError> = try {
+        std.sys.Signals.close(move watcher)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { .. } => .Ok(()),
+    }
+    let _ = closed
+}
+
+/// Returns the sticky interrupt status (130 for SIGINT, 143 for SIGTERM), draining
+/// any newly arrived watched signal into `stop`.
+priv fn stop_code(watcher: std.sys.SignalWatcher, mut stop: StopState) -> Option<u8> needs { std.sys.Signals } {
+    if stop.code is .Some(code) {
+        return .Some(code)
+    }
+    let reading: bool = true
+    while reading {
+        let next: Result<Option<std.sys.Signal>, std.sys.IoError> = try {
+            .Ok(std.sys.Signals.try_recv(watcher)?)
+        } catch {
+            std.sys.IoError { .. } => return .None,
+        }
+        match next {
+            .Ok(.Some(signal)) => {
+                match signal {
+                    .Int => stop.code = .Some(130u8),
+                    .Term => stop.code = .Some(143u8),
+                    .Hup | .Quit | .Usr1 | .Usr2 => (),
+                }
+            },
+            .Ok(.None) => reading = false,
+            .Err(_) => reading = false,
+        }
+    }
+    stop.code
+}
+
+priv fn make_command(program: str, args: [str]) -> std.sys.Command {
+    let cmd: std.sys.Command = std.sys.command(program)
+    for arg in args {
+        std.sys.arg(mut cmd, arg)
+    }
+    cmd
+}
+
+priv fn process_alive(pid: u32) -> bool needs { std.sys.Process } {
+    try {
+        std.sys.Process.kill(pid.to_u64(), 0i32)?
+        true
+    } catch {
+        std.os.Errno { code } => code != std.os.ESRCH,
+    }
+}
+
+priv fn wait_until_exit(
+    mut child: std.sys.IoChild,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+    timeout_ns: u64,
+) -> WaitStatus needs { std.sys.Signals, std.sys.Clock } {
+    let started: u64 = std.sys.Clock.now()
+    let slice_ns: u64 = 50_000_000u64
+    let waiting: bool = true
+    while waiting {
+        if stop_code(watcher, mut stop) is .Some(code) {
+            return WaitStatus.Interrupted { code }
+        }
+        let wait_slice: u64 = slice_ns
+        if timeout_ns > 0u64 {
+            let elapsed: u64 = std.sys.Clock.now() - started
+            if elapsed >= timeout_ns {
+                return .TimedOut
+            }
+            let remaining: u64 = timeout_ns - elapsed
+            if remaining < wait_slice {
+                wait_slice = remaining
+            }
+        }
+        let waited: Option<std.sys.Exit> = try {
+            child.wait_within(wait_slice)?
+        } catch {
+            std.sys.IoError { kind, path } => {
+                return WaitStatus.Failed { kind, path: path.clone() }
+            },
+        }
+        if waited is .Some(exit) {
+            return WaitStatus.Exited { exit }
+        }
+    }
+    WaitStatus.TimedOut
+}
+
+/// Runs a command and captures its text streams, returning non-zero status as data.
+priv fn run_captured_watched(
+    cmd: std.sys.Command,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> RunResult needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
+    let stdout_stream: std.sys.Stream = cmd.stdout.clone()
+    let stderr_stream: std.sys.Stream = cmd.stderr.clone()
+    let options: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null
+        stdout: stdout_stream
+        stderr: stderr_stream
+        own_group: true
+        reset_sigpipe: true
+    }
+    let spawned: Result<std.sys.IoChild, std.sys.IoError> = try {
+        .Ok(std.sys.spawn_io(cmd, options)?)
+    } catch {
+        std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
+    }
+    let child: std.sys.IoChild = match spawned {
+        .Ok(value) => value,
+        .Err(error) => return RunResult {
+            code: 127u8
+            stdout: ""
+            stderr: "process error ${std.sys.IoKind.message(error.kind)} ${error.path}"
+            timed_out: false
+            interrupted: false
+        },
+    }
+    match wait_until_exit(mut child, watcher, mut stop, 0u64) {
+        .Exited { exit } => {
+            let closed: Result<std.sys.Output, std.sys.IoError> = try {
+                .Ok(child.close()?)
+            } catch {
+                std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
+            }
+            match closed {
+                .Ok(output) => RunResult {
+                    code: exit_code(exit)
+                    stdout: output.stdout
+                    stderr: output.stderr
+                    timed_out: output.timed_out
+                    interrupted: false
+                },
+                .Err(error) => RunResult {
+                    code: 127u8
+                    stdout: ""
+                    stderr: "process error ${std.sys.IoKind.message(error.kind)} ${error.path}"
+                    timed_out: false
+                    interrupted: false
+                },
+            }
+        },
+        .TimedOut => {
+            child.abort()
+            RunResult { code: 124u8, stdout: "", stderr: "", timed_out: true, interrupted: false }
+        },
+        .Interrupted { code } => {
+            child.abort()
+            RunResult { code, stdout: "", stderr: "", timed_out: false, interrupted: true }
+        },
+        .Failed { kind, path } => {
+            child.abort()
+            RunResult {
+                code: 127u8
+                stdout: ""
+                stderr: "process error ${std.sys.IoKind.message(kind)} ${path}"
+                timed_out: false
+                interrupted: false
+            }
+        },
+    }
+}
+
+/// Runs a command with inherited stdout/stderr and returns its exit status.
+priv fn run_inherited_watched(
+    mut cmd: std.sys.Command,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> u8 needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
+    cmd.stdout = std.sys.Stream.Inherit
+    cmd.stderr = std.sys.Stream.Inherit
+    let options: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Inherit
+        stdout: std.sys.Stream.Inherit
+        stderr: std.sys.Stream.Inherit
+        own_group: true
+        reset_sigpipe: true
+    }
+    let spawned: Result<std.sys.IoChild, std.sys.IoError> = try {
+        .Ok(std.sys.spawn_io(cmd, options)?)
+    } catch {
+        std.sys.IoError { .. } => .Err(std.sys.io(std.sys.IoKind.Invalid, "")),
+    }
+    let child: std.sys.IoChild = match spawned {
+        .Ok(value) => value,
+        .Err(_) => return 127u8,
+    }
+    match wait_until_exit(mut child, watcher, mut stop, 0u64) {
+        .Exited { exit } => {
+            let closed: Result<std.sys.Output, std.sys.IoError> = try {
+                .Ok(child.close()?)
+            } catch {
+                std.sys.IoError { .. } => .Err(std.sys.io(std.sys.IoKind.Other { code: 0i32 }, "")),
+            }
+            match closed {
+                .Ok(_) => exit_code(exit),
+                .Err(_) => 127u8,
+            }
+        },
+        .TimedOut => {
+            child.abort()
+            124u8
+        },
+        .Interrupted { code } => {
+            child.abort()
+            code
+        },
+        .Failed { .. } => {
+            child.abort()
+            127u8
+        },
+    }
+}
+
+/// Runs a command with suppressed stdout and inherited stderr, returning exit status.
+priv fn run_quiet_watched(
+    mut cmd: std.sys.Command,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> u8 needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
+    cmd.stdout = std.sys.Stream.Null
+    cmd.stderr = std.sys.Stream.Inherit
+    let options: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Inherit
+        stdout: std.sys.Stream.Null
+        stderr: std.sys.Stream.Inherit
+        own_group: true
+        reset_sigpipe: true
+    }
+    let spawned: Result<std.sys.IoChild, std.sys.IoError> = try {
+        .Ok(std.sys.spawn_io(cmd, options)?)
+    } catch {
+        std.sys.IoError { .. } => .Err(std.sys.io(std.sys.IoKind.Invalid, "")),
+    }
+    let child: std.sys.IoChild = match spawned {
+        .Ok(value) => value,
+        .Err(_) => return 127u8,
+    }
+    match wait_until_exit(mut child, watcher, mut stop, 0u64) {
+        .Exited { exit } => {
+            let closed: Result<std.sys.Output, std.sys.IoError> = try {
+                .Ok(child.close()?)
+            } catch {
+                std.sys.IoError { .. } => .Err(std.sys.io(std.sys.IoKind.Other { code: 0i32 }, "")),
+            }
+            match closed {
+                .Ok(_) => exit_code(exit),
+                .Err(_) => 127u8,
+            }
+        },
+        .TimedOut => {
+            child.abort()
+            124u8
+        },
+        .Interrupted { code } => {
+            child.abort()
+            code
+        },
+        .Failed { .. } => {
+            child.abort()
+            127u8
+        },
+    }
+}
+
+priv fn spawn_redirect(
+    cmd: std.sys.Command,
+    stdout_path: str,
+    merge_stderr: bool,
+    stderr_path: str,
+) -> Result<std.sys.IoChild, std.sys.IoError> needs { std.sys.Process } {
+    let stderr_stream: std.sys.Stream = if merge_stderr {
+        std.sys.Stream.MergeStdout
+    } else {
+        std.sys.Stream.File { path: stderr_path.clone(), append: false }
+    }
+    let options: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null
+        stdout: std.sys.Stream.File { path: stdout_path.clone(), append: false }
+        stderr: stderr_stream
+        own_group: true
+        reset_sigpipe: true
+    }
+    try {
+        .Ok(std.sys.spawn_io(cmd, options)?)
+    } catch {
+        std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
+    }
+}
+
+/// Sends SIGTERM, waits up to `timeout_ns` for exit while watching signals, and
+/// kills any remaining process-group members with abort.
+priv fn terminate_child(
+    move child: std.sys.IoChild,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+    timeout_ns: u64,
+) -> u8 needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
+    if stop_code(watcher, mut stop) is .Some(code) {
+        child.abort()
+        return code
+    }
+    let pid: u32 = child.pid()
+    let kill_result: Result<(), std.os.Errno> = try {
+        std.sys.Process.kill(pid.to_u64(), 15i32)?
+        .Ok(())
+    } catch {
+        std.os.Errno { .. } => .Ok(()),
+    }
+    match kill_result {
+        .Ok(_) => (),
+        .Err(_) => (),
+    }
+    let started: u64 = std.sys.Clock.now()
+    let finished: bool = false
+    let exit_code_opt: Option<u8> = .None
+    let slice_ns: u64 = 50_000_000u64
+    while !finished {
+        if stop_code(watcher, mut stop) is .Some(code) {
+            child.abort()
+            return code
+        }
+        let elapsed: u64 = std.sys.Clock.now() - started
+        if elapsed >= timeout_ns {
+            finished = true
+        } else {
+            let remaining: u64 = timeout_ns - elapsed
+            let wait_slice: u64 = if remaining < slice_ns { remaining } else { slice_ns }
+            let waited: Option<std.sys.Exit> = try {
+                child.wait_within(wait_slice)?
+            } catch {
+                std.sys.IoError { .. } => {
+                    finished = true
+                    .None
+                },
+            }
+            if waited is .Some(exit) {
+                let .Some(value) = waited else { break }
+                exit_code_opt = .Some(exit_code(value))
+                finished = true
+            }
+        }
+    }
+    child.abort()
+    match exit_code_opt {
+        .Some(code) => code,
+        .None => 143u8,
+    }
+}
+
+/// Waits for a child to exit on its own, aborting it after the timeout or a stop signal.
+priv fn wait_child(
+    move child: std.sys.IoChild,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+    timeout_ns: u64,
+) -> u8 needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
+    match wait_until_exit(mut child, watcher, mut stop, timeout_ns) {
+        .Exited { exit } => {
+            let closed: Result<std.sys.Output, std.sys.IoError> = try {
+                .Ok(child.close()?)
+            } catch {
+                std.sys.IoError { .. } => .Err(std.sys.io(std.sys.IoKind.Other { code: 0i32 }, "")),
+            }
+            match closed {
+                .Ok(_) => exit_code(exit),
+                .Err(_) => 127u8,
+            }
+        },
+        .TimedOut => {
+            child.abort()
+            124u8
+        },
+        .Interrupted { code } => {
+            child.abort()
+            code
+        },
+        .Failed { .. } => {
+            child.abort()
+            127u8
+        },
+    }
+}

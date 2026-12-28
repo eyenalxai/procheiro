@@ -40,10 +40,11 @@ Paths:
   macOS, and Windows are out of scope.
 - Linux x86-64-v3 or arm64 as supported by Blood. `glibc` 2.27+.
 - For clipboard-backed live tests and acceptance: `wl-clipboard` (`wl-copy`,
-  `wl-paste`), `wtype`, `hyprctl` in the active Hyprland session, and `python3`.
-  The picker fake-server smoke uses `wtype`, `hyprctl`, and `python3` without
-  `wl-clipboard`. These tools are used by the harnesses/acceptance, not required
-  by the picker UI itself.
+  `wl-paste`), `wtype`, `hyprctl` in the active Hyprland session, and `python3`
+  for the legacy live shell scripts until PROCH-58 replaces them. The picker
+  fake-server smoke uses `wtype`, `hyprctl`, and `procheiro-dev` without
+  `wl-clipboard` or `python3`. These tools are used by the harnesses/acceptance,
+  not required by the picker UI itself.
 
 ### Nix flake toolchain
 
@@ -53,8 +54,9 @@ host's nixpkgs 26.11 revision and Blood v0.0.24 source commit
 
 - `nix develop`: a dev shell with Blood 0.0.24, the pinned Blood source and
   package cache, a generated compiler wrapper with wgpu-native v29 headers and
-  libraries plus the UI headers/libraries, and `sway`, `wtype`, `grim`,
-  `python3`, and `wl-clipboard`.
+  libraries plus the UI headers/libraries, `procheiro-dev`, and `sway`, `wtype`,
+  `grim`, and `wl-clipboard`. `python3` stays only in the dev shell for the
+  legacy live smoke scripts; package and flake-app closures do not include it.
 - `nix build`: the single `procheiro` binary at `result/bin/procheiro`.
 - `nix flake check`: safe headless checks for `procheiro-core` (including
   `procheiro-wayland` and `procheiro-compositor`) and `procheiro`
@@ -78,26 +80,25 @@ headers and libraries.
 
 ### Local Blood source and isolated workspace
 
-The root `workspace.blood` contains `procheiro-core`, `procheiro-wayland`, and
-`procheiro-compositor`.
+The root `workspace.blood` contains `procheiro-core`, `procheiro-wayland`,
+`procheiro-compositor`, and `procheiro-dev`.
 Blood 0.0.24 resolves its UI packages as local workspace members, so
-`procheiro/build.sh` (used by
-`procheiro/verify.sh`, the live smoke harnesses, and acceptance) assembles a
-temporary workspace from:
+`procheiro-dev build` (used by the flake dev shell, live smoke harnesses, and
+acceptance) assembles a temporary workspace from:
 
 - `procheiro-core/`, `procheiro-wayland/`, `procheiro-compositor/`,
-  `procheiro/`, and `package.lock` from this repo;
+  `procheiro/`, `procheiro-dev/`, and `package.lock` from this repo;
 - the pinned Blood 0.0.24 source's `pkg/abi`, `pkg/color`, `pkg/gpu`,
   `pkg/motion`, `pkg/ui`, `pkg/toml`, and optional `pkg/verify` (read from
   `BLOOD_SRC`, supplied by `nix develop`).
 
-`build.sh --compositor` stages only `procheiro-wayland` and
+`procheiro-dev build --compositor` stages only `procheiro-wayland` and
 `procheiro-compositor` and does not need `BLOOD_SRC` or the UI packages.
 The temporary workspace is created under `${PROCHEIRO_BUILD_TMP:-${TMPDIR:-/tmp}}`
 and removed on exit. The root workspace commands (`blood check`, `blood test`,
-`blood lint`) cover `procheiro-core`, `procheiro-wayland`, and
-`procheiro-compositor`; use `procheiro/verify.sh` or `procheiro/build.sh` for
-the single binary.
+`blood lint`) cover `procheiro-core`, `procheiro-wayland`,
+`procheiro-compositor`, and `procheiro-dev`; use `procheiro-dev build` or
+`procheiro-dev check` for the single binary and package checks.
 
 ### Hyprland session
 
@@ -121,10 +122,11 @@ nix develop
 Inside the shell:
 
 ```sh
-./procheiro/verify.sh          # safe default: core + procheiro check/test/lint
-./procheiro/verify.sh build    # build bin/procheiro
-./procheiro/verify.sh gallery -o bin/ui-gallery
-./procheiro/verify.sh preview -o bin/picker-preview.png --type git
+procheiro-dev check            # core + procheiro check/test/lint
+procheiro-dev build            # build bin/procheiro
+procheiro-dev gallery -o bin/ui-gallery
+procheiro-dev preview -o bin/picker-preview.png --type git
+procheiro-dev headless         # scripted compositor + headless Sway harnesses
 ```
 
 Outside the shell, use the flake outputs directly:
@@ -140,22 +142,23 @@ nix run .#preview -- -o bin/picker-preview.png --type git
 ```
 
 `blood check`, `blood test`, and `blood lint` at the repository root cover
-`procheiro-core`, `procheiro-wayland`, and `procheiro-compositor`;
-`verify.sh check` runs those and the isolated `procheiro` package checks,
-without opening a window or touching the clipboard.
-`procheiro/build.sh` remains the isolated-workspace builder used by the flake
+`procheiro-core`, `procheiro-wayland`, `procheiro-compositor`, and
+`procheiro-dev`; `procheiro-dev check` also runs the isolated `procheiro`
+package checks, without opening a window or touching the clipboard.
+`procheiro-dev build` remains the isolated-workspace builder used by the flake
 and scripts: `--check` runs package checks only, `--verify` adds a build,
 `--gallery` renders the gallery, and `--compositor` builds the scripted
-compositor package. `verify.sh build` passes arguments to
-`build.sh`, writes `bin/procheiro` by default (`-o OUT` overrides the path), and
-links both the UI/wgpu-native stack and the Blood FFI Wayland data-control client.
+compositor package. `procheiro-dev build` writes `bin/procheiro` by default
+(`-o OUT` overrides the path) and links both the UI/wgpu-native stack and the
+Blood FFI Wayland data-control client.
 
-`verify.sh` subcommands: `check` (default), `build`, `gallery`, `headless`,
-`preview`, `live`, and `acceptance`. Only `live` and `acceptance` open a
-visible layer on Hyprland or take keyboard focus; `acceptance` also uses the
-real clipboard and clears it on exit. `procheiro/build.sh` and
-`procheiro/verify.sh` remove their temporary workspaces on exit. A fresh copy
-of this repository builds with the same flake and script commands.
+`procheiro-dev` subcommands are `check`, `build`, `gallery`, `headless`,
+`preview`, and `fake-daemon`. The live smoke harnesses (`procheiro/harness/*.sh`)
+and `scripts/acceptance.sh` remain separate scripts; only those and the live
+smoke scripts open a visible layer on Hyprland or take keyboard focus, and
+`acceptance` also uses the real clipboard and clears it on exit. `procheiro-dev`
+removes its temporary workspaces on exit or signal. A fresh copy of this
+repository builds with the same flake and tool commands.
 
 ## Install
 
@@ -510,22 +513,25 @@ payload on exit; do not run them if clearing the current clipboard is
 unacceptable. They use temporary state/runtime/config/home/cache directories
 and verify host configuration is unchanged.
 
-The picker fake-server smoke (`procheiro/harness/live_smoke.sh`, also run by
-`procheiro/verify.sh live`) requires `WAYLAND_DISPLAY`, `hyprctl`, `wtype`, and
-`python3`, and never reads or writes the real clipboard. Building `procheiro`
-additionally requires `blood`, `BLOOD_SRC`, and `BLOOD_CC` (provided by `nix
-develop`) unless a prebuilt `PROCHEIRO_BIN` is supplied.
+The picker fake-server smoke (`procheiro/harness/live_smoke.sh`) requires
+`WAYLAND_DISPLAY`, `hyprctl`, `wtype`, and `procheiro-dev` (or
+`PROCHEIRO_DEV_BIN`), and never reads or writes the real clipboard. Building
+`procheiro` additionally requires `blood`, `BLOOD_SRC`, and `BLOOD_CC`
+(provided by `nix develop`) unless a prebuilt `PROCHEIRO_BIN` is supplied.
+The shared Blood JSON assertion helpers in `procheiro-dev/json_checks.blood`
+(`parse_json`, field assertions, and JSON polling) are covered by tests for the
+next live-harness layer; the legacy shell scripts still use `python3` until
+PROCH-58 replaces them.
 
 ### End-to-end acceptance
 
 Inside the dev shell:
 
 ```sh
-./procheiro/verify.sh acceptance
-# or: ./scripts/acceptance.sh
+./scripts/acceptance.sh
 ```
 
-`scripts/acceptance.sh` builds via `procheiro/build.sh` unless `PROCHEIRO_BIN`
+`scripts/acceptance.sh` builds via `procheiro-dev build` unless `PROCHEIRO_BIN`
 is supplied; inside `nix develop`, `BLOOD_SRC` and `BLOOD_CC` are provided.
 Without `PROCHEIRO_BIN`, the equivalent exports can be set explicitly on a
 non-Nix host.
@@ -533,7 +539,7 @@ non-Nix host.
 The acceptance script:
 
 1. Builds the single `procheiro` binary in the established isolated workspace
-   via `procheiro/build.sh`. It exits non-zero (2) if `blood`, `BLOOD_CC`,
+   via `procheiro-dev build`. It exits non-zero (2) if `blood`, `BLOOD_CC`,
    `BLOOD_SRC` packages, Hyprland tools, or `WAYLAND_DISPLAY` prerequisites
    are missing. A prebuilt single binary can be supplied with `PROCHEIRO_BIN`;
    when set, `BLOOD_SRC`/`BLOOD_CC` are not needed.
@@ -596,25 +602,24 @@ below for visual inspection.
   reason, graceful server shutdown, and host config unchanged.
 - `procheiro/harness/live_smoke.sh` does not source `live_smoke_common.sh` and
   never touches the real clipboard. It requires `WAYLAND_DISPLAY`, `hyprctl`,
-  `wtype`, and `python3`, plus `blood`/`BLOOD_SRC`/`BLOOD_CC` unless
-  `PROCHEIRO_BIN` is supplied. It launches `procheiro` with no arguments against
-  a fake server over a temporary Unix socket: typed query, Changed-event
-  refresh, copy, image preview upload, and layer cleanup.
-- `procheiro/verify.sh live` runs `live_smoke.sh` against the same fake-server,
-  non-clipboard smoke; the default `procheiro/verify.sh` command runs safe
-  headless checks only. Builds need `blood`, `BLOOD_SRC`, and `BLOOD_CC`
-  (provided by `nix develop`) unless `PROCHEIRO_BIN` is supplied.
+  `wtype`, and `procheiro-dev` (or `PROCHEIRO_DEV_BIN`), plus
+  `blood`/`BLOOD_SRC`/`BLOOD_CC` unless `PROCHEIRO_BIN` is supplied. It launches
+  `procheiro` with no arguments against a fake server over a temporary Unix
+  socket: typed query, Changed-event refresh, copy, image preview upload, and
+  layer cleanup.
+- `procheiro-dev check` runs safe headless checks only. Builds need `blood`,
+  `BLOOD_SRC`, `BLOOD_CC`, and `procheiro-dev` (provided by `nix develop`)
+  unless `PROCHEIRO_BIN` is supplied.
 
 Temporary directories default to `${TMPDIR:-/tmp}`. The dev shell sets
 `TMPDIR=/tmp` so test-created Unix socket paths stay under the 108-byte
 `sun_path` limit. `PROCHEIRO_LIVE_TMP` controls run directories for
-`procheiro/harness/live_smoke.sh`,
-`procheiro/harness/headless_picker_preview.sh`, and the
-`live_smoke_common.sh`-based scripts, while `PROCHEIRO_BUILD_TMP` controls build
-workspaces in `procheiro/build.sh`, `procheiro/verify.sh`,
-`procheiro/harness/live_smoke.sh`,
-`procheiro/harness/live_picker_daemon_smoke.sh`,
-`procheiro/harness/headless_picker_preview.sh`, and `scripts/acceptance.sh`.
+`procheiro-dev preview`, `procheiro-dev headless`,
+`procheiro/harness/live_smoke.sh`, and the `live_smoke_common.sh`-based
+scripts, while `PROCHEIRO_BUILD_TMP` controls build workspaces in
+`procheiro-dev check`, `procheiro-dev build`, `procheiro-dev gallery`,
+`procheiro-dev headless`, `procheiro-dev preview`, the live smoke harnesses, and
+`scripts/acceptance.sh`.
 
 ### Windowless UI previews
 
@@ -625,16 +630,14 @@ visual review.
 
 ```sh
 # 25-capture manifest gallery -> bin/ui-gallery/*.png (default preview)
-./procheiro/verify.sh gallery -o bin/ui-gallery
-./procheiro/harness/render_ui_gallery.sh
+procheiro-dev gallery -o bin/ui-gallery
 
 # Real picker + fake daemon in isolated headless Sway -> bin/picker-preview.png
-./procheiro/verify.sh preview -o bin/picker-preview.png --type git
-./procheiro/harness/headless_picker_preview.sh -o bin/picker-preview.png --type git
+procheiro-dev preview -o bin/picker-preview.png --type git
 
 # Sized headless previews: output and capture crop follow the requested logical size
-./procheiro/verify.sh preview --size 320x280 -o bin/picker-preview-320.png
-./procheiro/verify.sh preview --width 1024 --height 768 --key F1 -o bin/picker-preview-1024.png
+procheiro-dev preview --size 320x280 -o bin/picker-preview-320.png
+procheiro-dev preview --width 1024 --height 768 --key F1 -o bin/picker-preview-1024.png
 ```
 
 `procheiro/picker/gallery_manifest.tsv` is the single source for gallery
@@ -652,15 +655,15 @@ requested logical size and scale with `.prefer(.Instant)`, renders through
 `present_offscreen` and `Window.screenshot` with no Wayland/X11 surface or
 visible window, and asserts layout facts, node bounds, focus, selection, scroll
 preservation across resize, zero borders, copy inventory rows, and screenshot
-pixel dimensions. It uses no pixel goldens. `render_ui_gallery.sh` delegates to
-`procheiro/build.sh --gallery`, which assembles the isolated workspace, clears
-old PNGs in the output directory, enables the gallery test with
-`PROCHEIRO_GALLERY_OUT`, runs `blood test procheiro -k gallery --show-output`
-with cached verdicts disabled, verifies the manifest captures, and lists them.
-Normal `blood test procheiro` runs return immediately when
-`PROCHEIRO_GALLERY_OUT` is unset.
+pixel dimensions. It uses no pixel goldens. `procheiro-dev gallery` assembles
+the isolated workspace, stages and clears old PNGs in the output directory,
+enables the gallery test with `PROCHEIRO_GALLERY_OUT`, runs
+`blood test procheiro -k gallery --show-output` with cached verdicts disabled,
+verifies the manifest captures, and installs/lists them. Normal
+`blood test procheiro` runs return immediately when `PROCHEIRO_GALLERY_OUT` is
+unset.
 
-`headless_picker_preview.sh` starts a private 0700 runtime/state/config/home/cache
+`procheiro-dev preview` starts a private 0700 runtime/state/config/home/cache
 tree, runs Sway with `WLR_BACKENDS=headless`, `WLR_RENDERER=pixman` (override
 with `WLR_RENDERER`), `WLR_HEADLESS_OUTPUTS=1`, pinned scale 1, and
 `WLR_LIBINPUT_NO_DEVICES=1`, serves the fake daemon fixtures over the private
@@ -673,7 +676,7 @@ capture crop to that logical size; without a size option the default 720×480
 picker is centered in the default 1024×768 output. It optionally types text
 (`--type TEXT`) and waits for the resulting search request, or sends one key
 (`--key KEY`) with `wtype`, then captures with `grim`. It requires `sway`,
-`grim`, `wtype`, `python3`, and either `PROCHEIRO_BIN` or the build toolchain
+`grim`, `wtype`, and either `PROCHEIRO_BIN` or `procheiro-dev`/the build toolchain
 from `nix develop`; available Omarchy theme token files (`colors.toml`,
 `shell.toml`) are copied read-only into the private state directory so previews
 keep the current palette. The output defaults to `bin/picker-preview.png` and
@@ -689,19 +692,19 @@ blood --version
 test -x "$BLOOD_CC" && test -d "$BLOOD_SRC/pkg/ui" && echo "toolchain ok"
 
 # Safe checks (core + package), gallery, preview, harnesses
-./procheiro/verify.sh
-./procheiro/verify.sh gallery -o bin/ui-gallery
-./procheiro/verify.sh preview -o bin/picker-preview.png --type git
-./procheiro/verify.sh preview --size 320x280 -o bin/picker-preview-320.png
-./procheiro/verify.sh headless
+procheiro-dev check
+procheiro-dev gallery -o bin/ui-gallery
+procheiro-dev preview -o bin/picker-preview.png --type git
+procheiro-dev preview --size 320x280 -o bin/picker-preview-320.png
+procheiro-dev headless
 
 # Or from outside the shell
 nix flake check
 nix build
 
 # Opt-in live checks (visible layer/focus; acceptance uses the real clipboard)
-./procheiro/verify.sh live
-./procheiro/verify.sh acceptance
+./procheiro/harness/live_smoke.sh
+./scripts/acceptance.sh
 
 # Unit syntax and live server diagnostics (optional unit; clients auto-start the server)
 systemd-analyze --user verify ~/.config/systemd/user/procheiro.service

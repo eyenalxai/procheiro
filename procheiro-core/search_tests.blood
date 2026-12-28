@@ -505,3 +505,21 @@ test "unknown prefixes remain literal content and typed filters combine with con
     assert bad.issue is .Some(procheiro_core.SearchIssue.Filter { .. })
     assert bad.entries.len() == 0u64
 }
+
+test "shared regex matcher honors typed case modes and reports typed errors" {
+    assert procheiro_core.match_regex("^GIT", "git status", procheiro_core.SearchCaseMode.Smart) == .Ok(false)
+    assert procheiro_core.match_regex("^GIT", "git status", procheiro_core.SearchCaseMode.Insensitive) == .Ok(true)
+    assert procheiro_core.match_regex("^GIT", "git status", procheiro_core.SearchCaseMode.Sensitive) == .Ok(false)
+    assert match procheiro_core.match_regex("[", "git status", procheiro_core.SearchCaseMode.Sensitive) {
+        .Err(error) if error.kind is .CompileFailed => true,
+        _ => false,
+    }
+    let huge: str = ""
+    for _ in 0..4096u64 {
+        huge.push("a")
+    }
+    assert match procheiro_core.match_regex(huge, "git status", procheiro_core.SearchCaseMode.Insensitive) {
+        .Err(error) if error.kind is .PatternTooLong => true,
+        _ => false,
+    }
+}

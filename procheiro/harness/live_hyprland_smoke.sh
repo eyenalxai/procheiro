@@ -23,6 +23,7 @@ cleanup() {
     rm -rf "$TMP"
 }
 trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
 live_build_harness_binary "live smoke" "$TMP/procheiro"
 
