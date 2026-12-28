@@ -277,13 +277,15 @@ Observed with NixOS 26.11 (Blood 0.0.24, Clang 21.1.8) in the dev shell:
   creates no layer on Hyprland.
 - `./procheiro/verify.sh preview -o /tmp/proch-picker-preview.png --type git`
   -> `headless picker preview: ...` and a `720x480` PNG showing the filtered
-  picker with the fake daemon preview; the startup trace reports `font_set`,
-  `motion=full`, `rendered_pairs=ok`, and requested logical/physical size. It
-  runs Sway with `WLR_BACKENDS=headless`, `WLR_RENDERER=pixman`,
-  `WLR_HEADLESS_OUTPUTS=1`, scale 1, and `WLR_LIBINPUT_NO_DEVICES=1`, waits for
-  the initial search request and the post-typing search request, and leaves no
-  `sway` or fake-daemon process running. `--size 320x280` produced a `320x280`
-  PNG; invalid or mismatched size options exited 2 with usage.
+  picker with the fake daemon preview on a contrasting slate backdrop (so the
+  transparent card margin and exterior shadow are visible); the startup trace
+  reports `font_set`, `motion=full`, `rendered_pairs=ok`, and requested
+  logical/physical size. It runs Sway with `WLR_BACKENDS=headless`,
+  `WLR_RENDERER=pixman`, `WLR_HEADLESS_OUTPUTS=1`, scale 1, and
+  `WLR_LIBINPUT_NO_DEVICES=1`, waits for the initial search request and the
+  post-typing search request, and leaves no `sway` or fake-daemon process
+  running. `--size 320x280` produced a `320x280` PNG; invalid or mismatched
+  size options exited 2 with usage.
 - `./procheiro/verify.sh headless` passed both the scripted compositor harness
   and the headless Wayland harness.
 - Hyprland layers/clients were unchanged during both preview paths; the live

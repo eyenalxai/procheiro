@@ -17,7 +17,7 @@ pub const TYPE_UI_SIZE: f32 = 13.0
 pub const TYPE_UI_LINE: f32 = 18.0
 pub const TYPE_META_SIZE: f32 = 12.0
 pub const TYPE_META_LINE: f32 = 16.0
-pub const TYPE_PREVIEW_SIZE: f32 = 12.0
+pub const TYPE_PREVIEW_SIZE: f32 = 13.0
 
 @derive(Copy, Eq, Show)
 pub enum PickerFontKind {

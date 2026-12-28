@@ -1,23 +1,24 @@
 # Procheiro Picker UI Guidelines
 
-Strict design law for the picker redesign. Every picker UI change is checked against this document. A rule that blocks the work is a design change to resolve in Linear (map: [PROCH-28](https://linear.app/utbetdix/issue/PROCH-28/map-procheiro-picker-redesign)), not a silent exception.
+Strict design law for the picker. Every picker UI change is checked against this document. A rule that blocks the work is a design change to resolve in Linear (map: [PROCH-28](https://linear.app/utbetdix/issue/PROCH-28/map-procheiro-picker-redesign)), not a silent exception.
 
 Scope: `procheiro/picker/` and its picker-only theme/view code. Stack: Blood v0.0.24, `pkg/ui` and `pkg/motion` on Linux/Wayland/Hyprland. No web UI, CSS, or foreign UI toolkit.
 
-Research basis: [OpenCode desktop](research/redesign-opencode-desktop.md), [Blood `pkg/ui`](research/redesign-blood-ui.md), [emil visual craft](research/redesign-emil-visual.md), [emil motion and accessibility](research/redesign-emil-motion.md), and the [current picker audit](research/redesign-current-picker.md). Those files are exploratory; this document is the binding standard.
+Research basis: [OpenCode desktop](research/redesign-opencode-desktop.md), [Blood `pkg/ui`](research/redesign-blood-ui.md), [emil visual craft](research/redesign-emil-visual.md), [emil motion and accessibility](research/redesign-emil-motion.md), and the [current picker audit](research/redesign-current-picker.md), plus the 2026-12-28 deep pass over the `emil-*` skills, OpenCode desktop, Hex, and Blood `pkg/ui`/Linux source. Those research notes are exploratory; this document is the binding standard.
 
 ## 1. The laws
 
 1. **Every line of text must fight for its survival.** If deleting it breaks nothing, delete it.
 2. **Every border must fight for its survival.** Borders are zero by default; a border exists only when a filled surface, spacing, shadow/glow, shape, or motion cannot do the job.
 3. **Clean means subtraction.** Hierarchy comes from spacing, alignment, type, and a tight surface ladder, not decoration.
-4. **Fully animated to the brim, with zero input latency.** Every eligible state change has designed motion. Nothing delays a keystroke, a selection, or an exit.
+4. **Motion must earn its frequency, with zero input latency.** Animate non-input state changes that help continuity; keyboard-driven navigation, selection, focus cues, query results, text previews, and hotkey-triggered actions land in the same frame. Nothing delays a keystroke, selection, or exit.
 5. **Blood `pkg/ui`, Geist type.** Geist Sans for UI; Geist Mono when monospaced text or fixed-width numerals are needed.
 6. **Accessibility is the floor.** Keyboard-first, visible focus, AA contrast, non-color state cues, reduced-motion paths.
+7. **One state grammar.** Use the check/dot/surface system in §4.5. Never draw vertical bar rails, never stack three state marks on one control, and never make a state depend on color alone.
 
 ## 2. Text survival test
 
-Visible interface text means chrome, labels, placeholders, counts, hints, statuses, errors, and empty states. User content (search query, clipboard text, URLs, file content) and non-visible accessibility labels are exempt from deletion but not from typography rules.
+Visible interface text means chrome, labels, placeholders, counts, hints, statuses, errors, and empty states. User content (search query, clipboard text, URLs, file content) and non-visible accessibility labels are exempt from deletion but not from typography rules. The selected/active check mark is a decorative shape glyph (`CHECK_MARK_GLYPH`), not interface copy; it is hidden from assistive text and excluded from the copy inventory.
 
 A visible string survives only if all five are true:
 
@@ -25,21 +26,21 @@ A visible string survives only if all five are true:
 2. **It is not a duplicate.** State appears once and only once per surface. No triple pin cue (`★`, `pinned`, `PINNED`), no “offline preview” plus an offline explanation, no repeated empty message in list and preview, no missing-field placeholders.
 3. **It does not explain the obvious.** No permanent shortcut legend, no “Offline card: no metadata or favicon fetched.”, no tooltip prose in the layout. Shortcut help is on demand (`?` / `F1`) or a single contextual hint.
 4. **It uses the user's words.** Sentence case; concrete nouns and verbs; one word when one word works. No internal jargon, no “Submit” / “Invalid input” / “Something went wrong”, no “please”, no exclamation marks.
-5. **It fits.** It cannot clip or reflow at rest. Truncation uses `…` and the full text is reachable in preview.
+5. **It fits.** It cannot clip or reflow at rest. Truncation uses the single `…` character (never `...`) and the full value remains reachable in preview or accessibility text.
 
 Deletion test: for every element on the screen, ask **“what breaks if this is gone?”** If the answer is “nothing” or “it looks empty”, delete it; do not restyle it.
 
 Copy budgets:
 
-- **Search field:** one short placeholder when empty (for example `Search`), no permanent result-count fraction. Show a count only when a query/filter is active and the count changes what the user sees; use fixed-width numerals.
-- **Filter controls:** compact labels or glyph + label; active state is shown by shape/fill/motion, not repeated in a mode sentence.
-- **Rows:** at most two lines — one title, one metadata line only when it distinguishes entries. Never print MIME, app, byte size, use count, and pin state on every row; surface the details of the selected entry in preview.
-- **Preview:** clipboard content is the point; chrome is at most one compact header/meta line. No explanatory notes about what was not fetched, no duplicated title and URL.
-- **Footer:** no shortcut wall. Status is at most two words (`Copied`, `Deletion failed`) and appears only when an action changes state; empty when idle. A single learnable shortcut hint may appear contextually or in an on-demand help view, never as a permanent legend.
+- **Search field:** one short placeholder when empty (`Search`), no permanent result-count fraction. Show a count only when a query/filter is active and the count changes what the user sees; use fixed-width numerals.
+- **Filter controls:** compact labels or glyph + label; active state is shown by fill + check shape, not repeated in a mode sentence.
+- **Rows:** single-line — one title. Never print MIME, app, byte size, use count, and pin state on every row; surface the details of the selected entry in preview.
+- **Preview:** clipboard content is the point; chrome is at most one compact metadata line. No explanatory notes about what was not fetched, no duplicated title and URL. Loading copy is `Loading image…`.
+- **Footer:** no shortcut wall. Status is at most two words (`Copied`, `Copy failed`, `Deletion failed`) and appears only when an action changes state; empty when idle. Failure states use the danger role; confirmation states stay neutral.
 - **Empty and error states:** one or two short lines only when each line has a job — the specific state and the action that resolves it (`No matches` + `Clear search`, `Nothing copied yet` + `Copy something to start`). Errors name the cause and recovery in at most eight words. Never duplicate the message across two panes. Omit missing optional metadata; never print `unknown`.
-- **Modes:** and regex/case state use a compact glyph or a single short label only when non-default; regex errors show one inline line, not a sentence in two places.
+- **Modes:** regex/case state uses a compact label only when non-default; regex errors show one inline line, not a sentence in two places. Every mode label is measured and fitted to its slot; it never overflows or clips mid-glyph. Distinguishing suffixes (for example Sensitive vs Insensitive) must remain distinguishable.
 
-Maintain a copy inventory for every gallery state: `node key`, `string`, `job`, `why a non-text cue cannot do it`. A string with no row does not ship.
+Maintain a copy inventory for every gallery state: `node key`, `string`, `job`, `why a non-text cue cannot do it`. A string with no row does not ship. Decorative shape glyphs (`CHECK_MARK_GLYPH`) are exempt because they are icons, not text.
 
 ## 3. Border survival test
 
@@ -47,7 +48,7 @@ A **border** is any `border_w > 0` stroke, divider/rule, outline, hairline, ring
 
 Default: **zero borders**. The following are banned outright:
 
-- Root/window frame, preview card, list, footer, search field, chips, buttons, rows, badges, empty/error containers.
+- Root/window frame, card, preview card, list, footer, search field, chips, buttons, rows, badges, empty/error containers.
 - Row or section dividers; separators above/below a footer; rules under a search row.
 - Hairlines added only to make a flat surface “pop”.
 - Decorative rings, brand-colored outlines, gradient borders, glass rims.
@@ -62,133 +63,178 @@ This deliberately goes further than both OpenCode desktop (which keeps a few str
 
 Approved substitutes, in order:
 
-- **Depth:** a surface ladder (window → raised → overlay) plus soft shadow/glow where Blood Linux supports it; radius and spacing do the rest. On Blood Linux, drop shadows are black-only exterior shadows clipped to the window bounds, so a full-window opaque root cannot show one. Either rely on the surface ladder alone, or inset one rounded card inside a transparent layer surface (with transparent outer margin) and verify compositor alpha support; never give every row or chip a shadow. Blood gradients are two-stop linear only; any gradient must have a job and cannot be animated.
-- **Selection:** filled surface step plus a solid indicator shape (leading dot/pill/bar, check glyph) and motion. A solid ≥4 pt accent mark is a shape, not a 1 px border, and must still pass 3:1 if it is the only cue.
-- **Focus:** raised/tinted surface, neutral high-contrast ink/icon, scale/glow or animated indicator. Never rely on the toolkit's default outline. If WCAG-visible focus cannot be met with non-border cues, one 2 pt neutral high-contrast focus ring is the only permitted border and must be registered; it is never a 1 px hairline and never brand-colored by default.
-- **Grouping:** whitespace, alignment, and a panel fill; no lines between rows or sections.
-- **Image edge:** pad the image on a `surface` plate or use a soft shadow/glow; no image outline hairline. If an image still merges into its plate, the only permitted image-edge exception is an inset pure-black 10% (light) / pure-white 10% (dark) 1 px edge, registered with the contrast and alternative check.
+- **Depth (the one registered elevation):** a transparent layer margin (`WINDOW_MARGIN = 14 pt`) around one opaque rounded base card (`RADIUS_WINDOW = 16 pt`) with one soft black exterior shadow (`CARD_SHADOW_BLUR = 4`, `CARD_SHADOW_DY = 1.5`, alpha `0.45` dark / `0.22` light). The shadow belongs to the card only; never give every row, chip, or plate a shadow. The layer surface must actually expose compositor alpha; when it cannot, stay opaque and rely on the surface ladder.
+- **Chrome plates:** the base card is `base`; search field, filter chips, list pane, and preview pane sit on `surface` plates; list plate inset is `4 pt`; the focused search field, focused rows, and selected rows use their own roles from the surface ladder. No borders, blur, glass, gradients, or ornament.
+- **Selection:** a distinct solid `selected` step (never equal to `raised`/focus) plus one accent check glyph in a reserved leading slot. Check marks are decorative glyphs (`✓` text glyph) or simple paint primitives — never vertical bars/pills/rails. A solid indicator shape is not a 1 px border and must still pass 3:1 if it is the only cue.
+- **Focus:** raised surface + neutral `focus` ink + one neutral focus dot (6 pt) in a reserved slot. Focus is always visible on the next frame, never fades in from zero, and is never the same fill as `selected`. Never rely on the toolkit's default outline; if a WCAG-visible focus ring is ever unavoidable it is the only permitted registered border and never a 1 px hairline or brand-colored ring.
+- **Hover/press:** hover step + optional 4 pt neutral leading dot only when the control is neither selected nor focused; press uses the `pressed` step and `0.97` scale on chips/trigger/buttons; rows change fill only. Selected/focused rows still show pressed feedback. Active filter hover uses the pressed step and keeps its check; no hover dot stacks on an active filter.
+- **Grouping:** whitespace, alignment, and a panel fill; no lines between rows or sections. Row surfaces are separated by `4 pt` gaps (`36 pt` visual surface inside a `40 pt` target slot), never touching slabs.
+- **Image edge:** pad the image on a `surface` plate; no image outline hairline. If an image still merges into its plate, the only permitted image-edge exception is an inset pure-black 10% (light) / pure-white 10% (dark) 1 px edge, registered with the contrast and alternative check.
 
-Current baseline for reference: a populated preview screen shows 10–11 simultaneous 1 px borders. Target for the redesign's default populated state: **0 borders**. Gallery review counts borders per state; any non-zero count must match the register.
+Current populated states have **0 borders**. The card exterior shadow is the sole registered elevation; any other border or shadow fails review.
 
 ## 4. Surfaces, color, and theme
 
 - **One source of truth.** Semantic roles live in the picker palette/theme module; no raw hex, RGB, or ad hoc mixed colors in `draw`. Roles: `base`, `surface`, `raised`, `selected`, `hover`, `pressed`, `accent`, `on_accent`, `focus`, `text`, `muted`, `danger`, `success`. Delete border roles unless a registered focus ring needs one; update contrast validation to check only pairs that actually render. `focus` is a dedicated neutral high-contrast role; accent is allowed only if a distinct focus token is validated at 3:1, never as a default brand-colored ring. Author and derive tones in OKLCH (fixed hue ramps, role-based dark accents) and convert to straight-alpha sRGB at the token boundary.
-- **Surface ladder.** Use three levels at most on one screen: `base` (window), `surface` (field/chip/preview plate), `raised`/`selected` (lit row/focus surface). Dark mode is not inverted light mode: raised dark surfaces get lighter/more present, with verified luminance steps; never rely on shadow alone on dark. Tints in dark mode are solid low-lightness role values on the hue, not low-opacity accent over the background (which composites gray and shifts with the backdrop). Adjacent levels must be visibly distinct in both polarities (verify in OKLCH/L* or equivalent, not by eye alone).
-- **One depth cue per surface.** Never combine border + shadow + ring + gradient on one surface. Choose the surface ladder plus one soft shadow/glow where Blood supports it; no decorative chains. A shadow is black-only exterior on Linux and is unavailable on synthetic glass surfaces.
-- **Accent is a pointer, not paint.** Accent appears only on focus/selection/primary affordance/active filter; never as decoration, never on every icon, never gradient text. One accent hue; no indigo-purple wash, glowing neon, blobs, glassmorphism, or multiple gradients. If a gradient is used at all it must do one functional job; Blood `Style.gradient` is a two-stop linear gradient, so do not design eased multi-stop washes or animated gradients. If the primary accent is green, use a distinct success role.
-- **Contrast floors.** Text and essential metadata ≥ 4.5:1 against the composited surface; large text may use 3:1; focus/non-text state cues ≥ 3:1. APCA targets where measured: |Lc| ≥ 75 (90 preferred) for 14–16 px UI/body text, ≥ 30 for placeholders and non-text essentials. Validate over the composited tint, not the raw token; repair contrast by moving lightness, keeping hue. Omarchy tokens that fail fall back to the built-in validated palette. Disabled uses a dedicated muted token, not opacity 0.4.
+- **Surface ladder.** `base` (card), `surface` (plates/controls), `hover` (hover step), `raised` (focused row/control surface), `selected` (distinct selection step, derived on the accent hue as a solid low-chroma tint), `pressed` (stronger press step). `selected` is never equal to `raised`; dark mode is not inverted light mode — raised/selected dark surfaces get lighter/more present, with verified luminance steps; never rely on shadow alone on dark. Tints in dark mode are solid role values, not low-opacity accent over the background.
+- **One depth cue per surface.** Never combine border + shadow + ring + gradient on one surface. The card carries the sole exterior shadow; plates and controls use fills only.
+- **Accent is a pointer, not paint.** Accent appears only on the selection/active check glyph; never as decoration, never on every icon, never gradient text. One accent hue; no indigo-purple wash, glowing neon, blobs, glassmorphism, or multiple gradients. If the primary accent is green, use a distinct success role.
+- **Contrast floors.** Text, muted text, accent, danger, and success ≥ 4.5:1 against `base`, `surface`, `raised`, `selected`, `hover`, and `pressed`; focus ink/glyphs ≥ 4.5:1 on `base`, `raised`, and `selected`; non-text focus/state markers ≥ 3:1. APCA targets where measured: |Lc| ≥ 75 (90 preferred) for 14–16 px UI/body text, ≥ 30 for placeholders and non-text essentials. Validate over the composited tint, not the raw token; repair contrast by moving lightness, keeping hue. Omarchy tokens that fail fall back to the built-in validated palette.
 - **No backdrop blur/frost/native glass.** Blood Linux cannot sample the backdrop; `frost` is macOS-only and synthetic `Style.glass`/`glass_rim` draws a lit surface without blur, so it is banned here as decoration. Translucent fills are allowed only when composited contrast still passes in every state and the wayland surface actually reports a transparent alpha mode; otherwise stay opaque.
 - **Every state is designed.** Rest, hover, pressed, focus, selected, disabled, loading, empty, error. No state is color-only: pair surface step with a shape, glyph, icon, movement, or text. Hover/pressed states must not change geometry or text weight.
 - **Nested radii.** `inner radius = outer radius − padding` whenever rounded surfaces nest. Use a small scale (4, 8, 12, 16, 20) and at most three radii on screen; avoid pill-everything.
 
+### 4.5 State cue grammar (no bar rails)
+
+| State | Surface | Shape cue | Placement / stacking |
+| --- | --- | --- | --- |
+| Selected row | `selected` fill | Accent check glyph (8 pt) | Leading reserved slot, one only; never a vertical bar |
+| Focused row | `raised` fill + `focus` ink | Neutral dot (6 pt) | Trailing reserved slot; snaps visible, never fades in |
+| Selected + focused row | `selected` fill + `focus` ink | Check + focus dot | Two distinct roles; hover dot suppressed |
+| Hover row | `hover` fill | Neutral dot (4 pt) | Leading slot, only when neither selected nor focused |
+| Pressed row | `pressed` fill | Keeps check and/or focus dot | Fill feedback only; no row scale, no hover dot |
+| Active filter chip | `selected` fill | Accent check glyph (8 pt) | Trailing; hover uses `pressed` fill and keeps check; focus keeps check + neutral dot |
+| Focused chip/trigger | `raised` fill + `focus` ink | Neutral dot (6 pt) | Leading reserved slot; active check stays if active |
+| Hover chip/trigger | `hover` fill | Neutral dot (4 pt) | Leading slot; never on active/focused controls |
+| Pressed chip/trigger/button | `pressed` fill + `0.97` scale | Keeps check/dot | Release outside cancels |
+| Action buttons (Clear search / Close) | `raised` idle, `pressed` hover/press, **`focus` fill with `base` ink** when focused | No extra mark needed | Padding `16/12`; visible focus on Enter/Tab, own Enter activation |
+
+Rules: **never draw vertical capsule/bar markers** for selection, focus, hover, or active state. At most one leading shape and one distinct focus dot may appear on a row/chip; never three marks on one control. Selected and focused fills must remain distinct.
+
 ## 5. Typography and Geist
 
 - **Families.** Geist Sans for every UI label, input, metadata line, status, and error. Geist Mono only for monospaced content (clipboard text/code preview, URLs/paths) and fixed-width changing numerals. Never a third family; never Geist Mono for chrome labels.
-- **Weights.** 400 (Geist Regular), 500 (Geist Medium), 600 (Geist SemiBold) only. Register Geist via `Window.font` on user face slots before first draw; the weight argument is Blood's face weight index `0` regular, `1` medium, `2` semibold, so bind three Sans slots and one Mono slot (for example user slots 16/17/18 = Geist 0/1/2, 19 = Geist Mono 0; wrap them in named constants and never rely on built-in faces 0–6 for Geist). The spec is an exact Fontconfig family/PostScript name (`Geist`, `Geist Mono`) or a font file path if bundled; Fontconfig does not substitute a different family, so verify registration returns true. If the family is unavailable, fall back to Blood's built-in sans/mono and record the fallback; never fail to open. The current host has Geist and Geist Mono installed via Fontconfig; portability/bundling is settled in the visual-system decision. Do not call `Window.font_features` on Linux (unsupported), and do not rely on `letter_spacing`/`tabular_digits` (Android-only); use Geist Mono when fixed-width numerals are needed. Never change weight on hover/selection; use color/fill/indicator. Fonts must be ready on first paint: no fallback-to-Geist text swap in the live picker.
+- **Weights.** 400 (Geist Regular), 500 (Geist Medium), 600 (Geist SemiBold) only. Register Geist via `Window.font` on user face slots before first draw; the weight argument is Blood's face weight index `0` regular, `1` medium, `2` semibold, so bind three Sans slots and one Mono slot (for example user slots 16/17/18 = Geist 0/1/2, 19 = Geist Mono 0; wrap them in named constants and never rely on built-in faces 0–6 for Geist). The spec is an exact Fontconfig family/PostScript name (`Geist`, `Geist Mono`) or a font file path if bundled; Fontconfig does not substitute a different family, so verify registration returns true. If the family is unavailable, fall back to Blood's built-in sans/mono and record the fallback; never fail to open. Do not call `Window.font_features` on Linux (unsupported), and do not rely on `letter_spacing`/`tabular_digits` (Android-only); use Geist Mono when fixed-width numerals are needed. Never change weight on hover/selection; use color/fill/indicator. Fonts must be ready on first paint: no fallback-to-Geist text swap in the live picker.
 - **Scale.** Three sizes on screen, role-named:
-  - `input` 14 pt / 20 line-height / 400 — search field.
-  - `ui` 13 pt / 18 line-height / 500 — row titles, primary labels; 13 / 18 / 400 for unprefixed content.
-  - `meta` 12 pt / 16 line-height / 400 — metadata, status, hints, errors; 12 / 18 / 400 Geist Mono for preview text.
-  - No UI text below 12 pt. No ALL CAPS text; sentence case in source strings. Leading values are design targets; on Linux `Font.line_height` reserves layout height but wrapped drawing advances at the face's natural line height, so leave `line_height` unset for wrapped preview text and create rhythm with spacing/layout instead.
-- **Setting.** Keep tracking at default for body sizes; letter spacing is not applied by Linux shaping, so do not design around it. Tabular numbers for any changing count (Geist Mono when needed). Single line truncation uses `…`; never `...`; the Linux host draws a single-line ellipsis when text overflows, but manual `shorten_line` remains acceptable where deterministic output is needed for rows/gallery. End-truncate titles and secondary metadata; middle-truncate identifiers, filenames, and paths where the end distinguishes them; never truncate changing numbers or dates. Truncation always leaves a path to the full value (the preview pane or an expand affordance). Preview measure caps near 65 characters (45–75 range) and wraps without clipping; wrap unbreakable URLs/hashes rather than letting them punch out.
+  - `input` 14 pt / 400 — search field.
+  - `ui` 13 pt / 500 — row titles, primary labels; 13 / 400 for unprefixed content.
+  - `meta` 12 pt / 400 — metadata, status, hints, errors.
+  - Preview mono content is 13 pt Geist Mono (the payload owns more weight than metadata); count numerals are 12 pt Geist Mono right-aligned.
+  - No UI text below 12 pt. No ALL CAPS text; sentence case in source strings. On Linux, `Font.line_height` is inert for single-line layout/paint and ignored by wrapped paint; use fixed box heights, spacing, and `TextTrim.Cap` for rhythm, and leave `line_height` unset for wrapped preview text.
+- **Setting.** Keep tracking at default for body sizes; letter spacing is not applied by Linux shaping, so do not design around it. Tabular numbers for any changing count (Geist Mono when needed). Single line truncation uses `…`; never `...`; the Linux host draws a single-line ellipsis when text overflows, but measured `fit_text_end`/`fit_text_middle` remains the deterministic path for rows, mode labels, and metadata. End-truncate titles and secondary metadata where the start distinguishes values; middle-truncate identifiers, filenames, and paths where the end distinguishes them; never truncate changing numbers or dates. Fit every constrained slot (mode labels, preview metadata, row titles). Truncation always leaves a path to the full value (preview pane, accessible text, or expand affordance). Preview measure caps near 65 characters (45–75 range) and wraps without clipping; wrap unbreakable URLs/hashes rather than letting them punch out.
 - **Punctuation and emphasis.** Use real typographic characters (`…`, en dash only for real ranges, no em-dash connectors in UI copy). Bold for UI emphasis, not italics; never underline non-links; no gradient text; hover changes color, never weight. Prefer periods and commas for authored UI microcopy; keep source strings straight-quoted.
 
 ## 6. Layout, spacing, density
 
-- **Frame.** Treat the layer surface as fixed for its lifetime (layer-shell size is set at open; no live panel resizing unless the scope decision explicitly adds it). Design inside the agreed geometry (current default 720×480, unless the scope decision changes it).
-- **Scale.** Spacing steps: 4, 8, 12, 16, 20, 24, 32. Use parent `gap`, not per-child margins. One outer inset rhythm; align list content, preview content, and search on the same leading line. No nested cards where one surface and spacing suffice.
-- **Targets.** Pointer targets have at least 40×40 pt hit areas, even when the visual mark is smaller; coarse-pointer/touch contexts raise this to 44×44 pt. Adjacent hit areas never overlap. Rows are full-width targets at least 40 pt tall. Always support keyboard equivalents; hover is enhancement only.
-- **Stable dimensions.** Reserve space for counts, icons, badges, images, loading, and errors so content never jumps; never add padding, weight, or a border on hover/selection (use pre-reserved indicator geometry). Start a quiet loading indicator after about 150 ms and keep it visible at least 300 ms once shown; no skeleton shimmer for operations under 300 ms. Image boxes use fixed aspect-fit dimensions before upload.
-- **Density.** Favor fewer visible controls with clear grouping over a toolbar of chips. Content (clipboard text/image) owns the visual weight; chrome recedes. When a region looks empty, fix hierarchy or spacing — never add filler text, icons, dividers, or cards. No fade mask over scrollable list/preview content; use a thin scrollbar or real clipping. First paint shows the real state (theme, focus, content), never a default-then-correct flash. When a focused row is removed, move focus to the next/previous row or back to search.
+- **Frame.** The layer surface supports programmatic/compositor size changes and responsive geometry (no live user resize); treat the viewport as data. Geometry = one transparent `14 pt` outer margin, one rounded base card (`16 pt` radius) inset inside it, then responsive inner insets (`12/16/20 pt`). `layout.content_width/height` subtract the margin and inner insets. The default seed is 720×480; output-frame clamping is documented in README.
+- **Scale.** Spacing steps: 4, 8, 12, 16, 20, 24, 32. Use parent `gap`, not per-child margins. Leading lines align at the shared `16 pt` content inset: search text (`SEARCH_PADDING_X = 16`), list titles (`LIST_PLATE_PADDING 4 + ROW_PADDING_LEFT 12`), preview content (`PREVIEW_PADDING = 16`), and footer status (`FOOTER_PADDING_X = 16`). One outer inset rhythm; no nested cards where one surface and spacing suffice.
+- **Rows and lists.** The virtual row stride is the `40 pt` target slot. The visual row surface is `36 pt` tall inside it (`ROW_INSET_Y = 2`), leaving a `4 pt` vertical gap between adjacent surfaces so fills never touch. The list sits on a `surface` plate with `4 pt` padding; the plate height and game layout subtract that padding consistently (`list_height_for`).
+- **Targets.** Pointer targets have at least 40×40 pt hit areas, even when the visual mark is smaller; coarse-pointer/touch contexts raise this to 44×44 pt. Adjacent hit areas never overlap. Rows are full-width targets 40 pt tall. Always support keyboard equivalents; hover is enhancement only.
+- **Stable dimensions.** Reserve space for counts, mode slots, icons, pins, badges, images, loading, and errors so content never jumps; never add padding, weight, or a border on hover/selection (use pre-reserved indicator geometry). Start a quiet loading indicator after about 150 ms and keep it visible at least 300 ms once shown, holding that minimum across entry changes instead of blinking off; no skeleton shimmer for operations under 300 ms. Image boxes use fixed aspect-fit dimensions before upload. Footer hides in trigger fallback and below `340 pt` height; root scrolls when search + one row cannot fit.
+- **Density.** Favor fewer visible controls with clear grouping over a toolbar of chips. Content (clipboard text/image) owns the visual weight; chrome recedes. When a region looks empty, fix hierarchy or spacing — never add filler text, icons, dividers, or cards. No fade mask over scrollable list/preview content; use a thin scrollbar or real clipping. First paint shows the real state (theme, focus, content), never a default-then-correct flash.
+- **Focus persistence across list changes.** Keyboard focus on a row is keyed by the stable entry id, not the visible row index. When filters/search/delete/pin remove the focused entry, focus normalizes to search (or the next/previous row if scope adds it); the live loop reconciles engine focus to search when the focused node disappears. Focused Clear search also normalizes to search when the button leaves the tree.
 
-## 7. Motion: fully animated, zero latency
+## 7. Motion: earned motion, zero latency
 
-**Law:** every state change that is not on the keystroke-to-result path gets designed motion. Motion is rich, physical, interruptible, and immediately reversible. It must never block input, hide content until an animation completes, or make a repeated action feel slow.
+**Law:** state changes on the animated channel get designed, interruptible motion. Nothing blocks input, hides content until an animation completes, or makes a repeated action feel slow. Motion is rich only where frequency permits it.
 
-**Project override, bounded:** the `emil-*` skills and OpenCode desktop both treat hotkey-launched picker opens and keyboard navigation as instant. This project elects the opposite on the animated channel — fully animated — because the redesign direction explicitly asks for it. The Instant channel, zero-latency rule, and reduced-motion path below are the safety contract that makes that override acceptable. The strictest emil reading would make panel open opacity-only ≤120–150 ms; this document allows the small scale/drift in the table below only on the panel container, ≤180 ms, never gating input, with the whole container replacing itself in one gesture and its children already present. Do not use this override to animate query/result/selection input latency.
+**Project override, bounded:** the `emil-*` skills and OpenCode desktop treat hotkey-launched picker opens and keyboard navigation as instant. This project keeps one bounded exception: the panel container may run a `0.17 s` scale `0.98→1` / wash entrance on the Full channel, never gating input, with text and hit targets readable on frame 1. Everything in the keyboard-driven loop — query results, selection fill/check, focus cues, text/URL preview swaps, hover on rows, key repeat — is instant. Do not extend this override to selection or focus animation.
 
-Blood primitives this relies on: `ui.Style` transitions (`animate: true` or `transition: .Curve(motion.Spring)`) animate only scale, opacity, radius, border width, bg fill RGBA, and FLIP X/Y; `fade_enter`/`fade_exit`, `enter_dy`, `v.spring`, `v.spring_size`, `cmds.animate` (pinned X/Y/alpha/scale/size/radius/fill tracks), `v.canvas` drift, and `MotionPref.Full/Reduced/Instant` cover the rest. Shadows, gradients, glass, text ink, and border color do not style-transition: animate a pre-drawn layer's opacity or an explicit track if you need that effect. `Style.rotation` and `group_opacity` do not render on Linux; there is no `Style.translate` (use FLIP X/Y or motion X/Y). No backdrop blur/frost/native glass exists; do not design around them.
+Blood primitives this relies on: `ui.Style` transitions (`animate: true` or `transition: .Curve(motion.Spring)`) animate only scale, opacity, radius, border width, bg fill RGBA, and FLIP X/Y; `fade_enter`/`fade_exit`, `enter_dy`, `v.spring`, `v.spring_size`, `cmds.animate` (pinned X/Y/alpha/scale/size/radius/fill tracks), and `MotionPref.Full/Reduced/Instant` cover the rest. State overrides `hover_bg`/`pressed_bg` are Paint-only and never transition; style transitions start only on `Msg` rebuilds, not Paint/Relayout/Viewport/Motion; `fade_enter` only affects new nodes under an existing parent. Shadows, gradients, glass, text ink, and border color do not style-transition. `Style.rotation` and `group_opacity` do not render on Linux; there is no `Style.translate` (use FLIP X/Y or motion X/Y). No backdrop blur/frost/native glass exists; do not design around them.
 
-**First-frame and exit caveat:** a layer surface opened fresh has no previous frame to transition from, `fade_enter` applies to nodes mounted under an existing parent, and hiding unmaps the layer. An entrance therefore needs an explicit initial frame and a subsequent retarget (or an app-owned `ui.motion.Track`/`Clock`), verified headlessly; never start with readable content at opacity 0 — keep text and hit targets visible and interactive on frame 1 (animate scale/offset/surface wash instead). A visible exit may play only inside the surface if it does not delay copy/paste, focus return, or unmapping; holding a picker open to perform an exit is forbidden, so close snaps when the layer lifecycle requires it.
+**First-frame and exit caveat:** a layer surface opened fresh has no previous frame to transition from, and hiding unmaps the layer. An entrance therefore needs an explicit initial frame and subsequent retarget (or an app-owned track/clock), verified headlessly; never start readable content at opacity 0. A visible exit may play only inside the surface if it does not delay copy/paste, focus return, or unmapping; close snaps.
 
 ### 7.1 Two channels
 
-- **Instant channel (zero animation):** typed query text and result content, caret, selected-row surface/text and hover highlight, key-repeat list navigation, theme switches, initial content (present and interactive on frame 1), and scroll position tracking. Selection and query results must land in the same frame as the input. Resting elements do not animate on mount; only the panel container runs an entrance. On held/repeated arrow keys, snap the accompanying selection animation too so nothing trails the highlight.
-- **Animated channel (everything else):** panel entrance/exit, active-filter indicator/morph, selection accent/glow accompaniment, preview swap, image reveal, pin/delete row exit and reflow, status/confirmation, focus halo, chip/button press, empty/error state swap, loading indicator, scrollbar/affordance fades. The selected row's fill may be instant while its accent mark or preview crossfade animates; the animation is never the only selection cue.
-
-If an element is on the Instant channel, nothing around it may visually trail the input.
+- **Instant channel (zero animation):** typed query text and result content, caret, selected-row surface/check, focus dots/ink, row hover fill/dot, text/URL preview swaps (no outgoing text ghost), key-repeat navigation, theme switches, initial content (present and interactive on frame 1), and scroll tracking. Selection and query results land in the same frame as input. Check glyphs and focus dots never fade in.
+- **Animated channel:** panel entrance (bounded override), filter chip fill transition, image→image preview ghost, image reveal, pin/delete row exit/reflow, status/confirmation, chip/trigger/button press scale, chip/trigger/button hover fill (150 ms), regex-error fade, loading delay/minimum timing. The animation is never the only state cue.
+- If an element is on the Instant channel, nothing around it may visually trail the input.
 
 ### 7.2 Timing and springs
 
-Use Blood `pkg/motion`/`ui.motion` tokens as the vocabulary; do not invent parallel curves. Product UI enters and settles within ~300 ms, exits shorter (about 80% of enter), and uses critically damped springs unless a tiny confirmation bounce is intentional.
+Use Blood `pkg/motion`/`ui.motion` tokens as the vocabulary; do not invent parallel curves. Product UI enters and settles within ~300 ms, exits shorter, and uses critically damped springs unless a tiny confirmation bounce is intentional. Use `motion.Spring { duration, bounce }`, not `Spring::new`.
 
 | Event | Motion | Token / target | Reduced / Instant |
 | --- | --- | --- | --- |
-| Panel open | scale 0.98→1, 6–8 pt drift, surface wash; text/content fully readable on frame 1 | `SWIFT` or `Spring::new(0.16–0.18, 0.0)`, ≤180 ms | snap geometry; non-content wash fade ≤120 ms / snap |
-| Panel close | reverse same direction only if it cannot delay copy/focus/unmap; otherwise snap | `Spring::new(0.12–0.15, 0.0)`, ≤120 ms | snap |
-| Chip active indicator | move/morph fill between filter chips | `SNAP` enter 0.25 / exit 0.20, bounce 0 | color/opacity 150 ms / snap |
-| Selection marker/glow | spring from current position/tone; row fill itself instant | `LEAD` 0.15–0.22, no bounce; only as accompaniment | opacity 120 ms / snap |
-| Preview swap | new content is readable on the same frame; outgoing preview fades/drifts away as a short ghost, or an accent wash settles | ghost exit `SWIFT`, 120–180 ms; no fade-in of incoming readable text | snap / opacity-only ghost ≤100 ms |
-| Pin/delete row | departing row fades/slides out; neighbors close gap | exit ≤180 ms `SWIFT`; `REFLOW` 0.30–0.40 settle | fade/snap |
-| Image reveal | fade in + scale 0.98→1; no layout change | `SWIFT` 200 ms | fade / snap |
-| Status/confirmation | fade + 6 pt rise; confirmation glyph scales 0.7→1 | `SWIFT` 150–200 ms | fade 120 ms / snap |
-| Button/chip press | scale 0.97 on press, settle back | 120–150 ms ease-out or critically damped spring, no bounce | snap |
-| Hover (chips/buttons, not rows) | fill transition only; ink snaps | 120–150 ms ease-out | snap |
-| Focus halo/plate | opacity/scale/fill from current value; any glow is a pre-drawn layer's opacity | 120–150 ms ease-out/`LEAD` | snap |
-| Error/regex invalid | inline fade/slide; optional ≤2 px shake, never blocking | 160–200 ms | fade only / snap |
+| Panel open | scale 0.98→1, 6 pt drift, surface wash; readable frame 1 | `PANEL_SPRING` 0.17 s, ≤180 ms | snap scale/rise; optional fade / snap |
+| Panel close | snap — never delay copy/focus/unmap | none | snap |
+| Filter chip fill | entering active SNAP 0.25 s; leaving uses hover transition 0.15 s; check snaps | `SNAP.enter` / `LEAD.enter` | fade / snap |
+| Selection check | instant; no fade, no sliding bar | none | instant |
+| Focus dot/ink | instant visible next frame; no fade-in | none | instant |
+| Text/URL preview swap | new content readable same frame; **no outgoing text ghost** | none | instant |
+| Image→image swap | outgoing image ghost under incoming reveal, SWIFT exit 0.15 s | `PREVIEW_GHOST_SPRING` | fade / snap |
+| Image reveal | fade + scale 0.98→1, no layout change | `SWIFT` 0.20 s | fade / snap |
+| Pin/delete row | departing row exit ghost 0.15 s; neighbors REFLOW ≤0.40 s | `SWIFT.exit`, `REFLOW` | fade/snap / snap |
+| Status/confirmation | fade + 6 pt rise; failure uses danger role | `SWIFT.enter` 150–200 ms | fade 120–180 ms, no rise / snap |
+| Button/chip press | scale 0.97 on press, settle back | 0.14 s, no bounce | snap scale |
+| Hover (chips/trigger/buttons) | fill transition only; ink snaps; active chip uses pressed step | `LEAD.enter` 150 ms | fade / snap |
+| Action focus | snap to focus fill + base ink | none | instant |
+| Error/regex invalid | inline fade | `SWIFT.enter` 160–200 ms | fade / snap |
+| Loading | wait 150 ms; show; hold ≥300 ms across entry changes; no motion | timers | immediate / immediate |
 | Theme switch | instant | none | none |
 
-Use only property lanes Blood can interpolate; if a property is not animated by `pkg/ui`, express it with opacity/scale/background transitions or `v.spring` rather than animating layout off the GPU. Never animate `scale(0)`; entrances start at 0.96–0.98. No `ease-in` on UI; use ease-out/springs. Hover-lift on the pointer target itself is forbidden (flicker loop).
+Never animate `scale(0)`; entrances start at 0.96–0.98. No `ease-in` on UI; use ease-out/springs. Hover-lift on the pointer target itself is forbidden (flicker loop). Avoid double-blending root/overlay layers: incoming readable preview content must not sit under a full-opacity outgoing ghost.
 
 ### 7.3 Choreography and interruption
 
 - One entrance per container: the panel opens; its children are already there. Never animate the panel and stagger its children.
-- Stagger only on non-keyboard, occasional events (for example error/empty-state support elements, never rows on open, query, filter, or navigation). Steps 30–60 ms, whole sequence ≤300 ms, varied by importance; exits are simultaneous and shorter.
-- Every sequence retargets from the current presentation value on interruption. Never wait for an entrance/exit before accepting input, applying state, or closing. Focus and hit targets exist on frame 1.
-- Direction matches cause: forward/down moves down, up moves up; exits leave the way entries arrived.
-- One lead per event; everything else is support (less travel, lighter curve), decoration (fade only), or static. Motion that cannot answer “why does this animate?” in one sentence is deleted.
-- No infinite decorative loops (pulsing glow, floating particles, gradient orbs). Functional loading loops are allowed and must stop/settle under reduced motion. No typewriter text or count-up on first paint; real numeric changes may roll only with reserved tabular width.
+- Stagger only on non-keyboard, occasional events; never rows on open, query, filter, or navigation. Steps 30–60 ms, whole sequence ≤300 ms, varied by importance; exits simultaneous and shorter.
+- Every sequence retargets from the current presentation value on interruption. Loading/`Shown` timing must hold across selected-entry changes; preview/image runs retarget from current pose. Never wait for an entrance/exit before accepting input, applying state, or closing. Focus and hit targets exist on frame 1.
+- Direction matches cause; one lead per event; decoration fades only. No infinite decorative loops; no typewriter text or count-up on first paint.
 
 ### 7.4 Reduced motion and performance
 
-- Honor `MotionPref`: `Full` runs the table; `Reduced` removes position/scale/shake/stagger and keeps 120–180 ms opacity/color fades; `Instant` snaps everything. State cues never disappear under reduced motion. Linux exposes no OS reduced-motion signal in Blood `pkg/ui` (the capability is unwired), so the picker must expose an explicit reduced-motion setting/env or compositor detection and call `Scene.prefer(.Reduced)`; that path is part of the scope decision, not automatic.
-- Live scene uses full motion, not `.prefer(.Instant)`. Deterministic gallery/tests capture rest states with `.prefer(.Instant)` (or explicit snapshot times) while still exercising the motion-enabled path in a non-golden test.
-- Target 60 fps (≤16.7 ms/frame) at 720×480. Animate fill RGBA, opacity, scale, FLIP X/Y, radius/border width, or explicit pinned tracks; avoid layout-triggering width/height/margin/padding unless using a bounded `spring_size` and verified no jank. Prefer Paint-only transitions/canvas drift over per-frame `draw`; keep per-frame draw allocation-free and reserve `v.spring`/app tracks for a few coupled values. Linux emits ticks up to 120 Hz while active (compositor-throttled); idle must genuinely idle — no drifting canvas, no unfinished spring, no long-lived pending timer keeping the active flag on. Avoid double-blending by not fading overlapping children with per-node opacity; `group_opacity` is a no-op on Linux. Software/low-capability fallback snaps geometry like OpenCode.
-- Hover/pointer motion is gated to fine pointers where applicable; this is a desktop overlay but do not let hover imply state that keyboard cannot reach.
+- Honor `MotionPref`: `Full` runs the table; `Reduced` removes position/scale/shake/stagger and keeps 120–180 ms opacity/color fades; `Instant` snaps everything. State cues never disappear under reduced motion. Linux exposes no OS reduced-motion signal in Blood `pkg/ui`, so the picker exposes `PROCHEIRO_PICKER_MOTION=full|reduced|instant` (default `full`); that explicit path is part of the contract.
+- Live scene uses full motion, not `.prefer(.Instant)`. Gallery captures rest states with `.prefer(.Instant)` while non-golden tests exercise motion.
+- Target 60 fps (≤16.7 ms/frame) at 720×480. Animate fill RGBA, opacity, scale, FLIP X/Y, radius/border width, or explicit pinned tracks; avoid layout-triggering properties unless bounded and verified. Keep per-frame draw allocation-free; idle must genuinely idle. Software/low-capability fallback snaps geometry when configured; `pkg/ui` has no automatic fallback.
+- `scroll_fade_top` and stretch/fade card compositing are Android-only/no-op on Linux; use clipping. `group_opacity` is a no-op on Linux. Hover/pointer motion is gated to fine pointers where applicable; do not let hover imply state keyboard cannot reach.
 
 ## 8. Interaction and accessibility
 
-- **Keyboard first.** Search receives focus on open. All actions are reachable from the keyboard; the search field stays typing-ready. Preserve existing bindings and semantics unless the scope decision changes them. Linux maps Ctrl to `pkg/ui`'s `cmd` modifier (see current code); test the real mapping. Esc clears filters/query or closes per the agreed contract.
-- **Pointer.** Press feedback starts on pointer-down; activation happens on release over the target; pressing and dragging off cancels and dragging back re-arms; a scroll cancels the press. Press scale 0.97 belongs to chips/buttons and pointer use, not result rows or high-frequency keyboard surfaces. Hover only enhances; no action is hover-only. Do not let pointer hover steal the keyboard highlight.
-- **Focus and selection.** Focus is visible at 3:1 and distinct from selection. Focus uses a dedicated focus role — neutral high-contrast by default, accent only when the focus role is distinct and validated — shown as tinted surface plus halo/indicator, never a border except the registered WCAG fallback. Selection uses a filled step + solid mark/check. Selected rows never use the focus color as their only cue. Focus returns to the search field after filters/clear/actions.
-- **Error and loading.** Errors are inline at the cause, name the fix, use three signals (color + icon + text), and clear as soon as the input is valid; never stack the same error in two places. Status/empty/error copy follows §2. Loading reserves space, waits ~150 ms before a quiet indicator, keeps it ≥300 ms once shown, and never steals focus.
-- **Accessible semantics.** Use `pkg/ui` roles/labels and status semantics where supported even though Linux AT-SPI is off; icon-only controls get an action label; decorative shapes are inert/hidden; list/selection state is represented in the tree, not only visually.
-- **Destructive actions.** Do not silently change delete/pin/close semantics outside the scope decision; a destructive action must be clearly recoverable or confirmed per the product contract. Keyboard shortcuts never double-fire on repeat unless meant to step.
-- **Platform gaps are acknowledged.** Linux `pkg/ui` has no Wayland IME, no AT-SPI, degraded Unicode-map icons, no horizontal scroll, and no OS reduced-motion signal. Keep all state available as visible text/shape, use accessible roles/labels where the toolkit supports them even if AT-SPI is off, provide a paste-query path, prefer explicit Unicode glyphs or own minimal shapes over system icon names (unknown names become `•`), and never rely on SF Symbols or emoji as icons.
+- **Keyboard first.** Search receives focus on open and stays typing-ready. All actions are reachable from the keyboard. Linux maps Ctrl to `pkg/ui`'s `cmd` modifier; test the real mapping. Esc closes the topmost sheet/clears search/closes in the agreed order.
+- **Enter/Space ownership.** Enter copies only when search is focused. On a focused chip/row/filter trigger/action button, Enter/Space activates that control, never the global copy/close shortcut. Key repeat drives only step actions (arrow/Page/Home/End); toggles/submits/global shortcuts ignore repeat.
+- **Sheets isolate keys.** When help, filter, or preview sheet is open, background list navigation/copy/delete/pin shortcuts are not active. Esc closes the topmost sheet; F1 toggles help; Ctrl+/ still closes an open collapsed preview sheet. Focus remains reachable and visible.
+- **Pointer and focus retention.** Press feedback starts on pointer-down; activation happens on release over the target; pressing and dragging off cancels and dragging back re-arms. Any non-field pointer press keeps search focused: Press/PressCancel restore search focus immediately (not only on release), focus echoes do not cancel held-press visuals, and drag-out/cancel/window blur leave search focused and typing-ready. Pointer focus never leaves search on rows/chips/trigger/actions. Hover only enhances; no action is hover-only; hover never steals keyboard selection. `pkg/ui` does not cancel press on wheel/scroll; app handlers must cancel on cancel/up and preserve focus.
+- **Focus and selection.** Focus is visible at 3:1 and distinct from selection. Selected rows use the `selected` surface step + accent check; focused rows use `raised` fill + `focus` ink + neutral dot; selected+focused keeps both roles without a third hover dot. Focus dots/ink appear next frame with no fade-in. Keyboard focus is keyed to stable entry identity and returns to search after filters/clear/actions or when the focused row disappears. Action buttons show a visible inverted focus fill.
+- **Error and loading.** Errors are inline at the cause, name the fix, use three signals where available (color + glyph/text), and clear as soon as input is valid; failure footer status uses danger role. Loading reserves space, waits ~150 ms before `Loading image…`, keeps it ≥300 ms once shown (including across entry changes), and never steals focus.
+- **Accessible semantics.** Use `pkg/ui` roles/labels/flags where supported: rows and chips expose `SELECTABLE`/`SELECTED` in the tree; help/preview/filter sheets mark `describe_dialog`; help title is a heading; status uses polite live-region mark where supported; decorative check marks/shapes are inert/hidden. Linux core a11y tree supports these flags for tests, but AT-SPI and desktop live-region announcements are off/unimplemented in this stack — keep every state visible in text/shape too. Icon-only controls get action labels; prefer explicit Unicode glyphs/own shapes over degraded system icon names; no emoji icons (color emoji bitmaps do not render on Linux).
+- **Destructive actions.** Do not silently change delete/pin/close semantics outside the scope decision; destructive actions must be clearly recoverable or confirmed per product contract. Keyboard shortcuts never double-fire on repeat unless meant to step.
+- **Platform gaps are acknowledged.** Linux `pkg/ui` has no Wayland IME, no AT-SPI live regions, degraded Unicode-map icons, no horizontal scroll, no OS reduced-motion signal, no automatic software motion fallback, and no grapheme-safe shaping/wrap. Keep state available as visible text/shape; leave room for CJK/emoji/diacritics; inspect worst-case data.
 
 ## 9. Implementation and verification
 
 - **Blood only.** Picker UI is `pkg/ui` Blood code. Do not add HTML/CSS/JS, web views, or another toolkit. No new package dependency without a map decision. Keep the single-binary architecture.
 - **Tokens only.** Define colors, type styles, spacing, radii, and motion tokens once in picker modules; `draw.blood` uses style helpers/tokens, never literal hex or one-off font sizes. `StyleId` is frame-scoped; hoist reusable `ui.Style` values out of loops per `pkg/ui` rules.
-- **No default borders/outlines.** Explicitly override toolkit default button/field outlines/focus rings with the borderless focus treatment. `ui.kit` controls mostly draw 1 pt borders/surfaces, so build picker controls from `pkg/ui` primitives (`row_ix`/`button_box`/`on_click`/`Style`) rather than using bordered kit defaults. Audit `border_w`, `border_*`, `outline`, `hairline`, and ring shadows; only registered exceptions may remain. Do not use `Style.rotation` or `group_opacity` on Linux (no render path); do not rely on animating shadows/gradients/colors.
+- **No default borders/outlines.** Explicitly override toolkit default button/field outlines/focus rings with the borderless focus treatment. `ui.kit` controls mostly draw 1 pt borders/surfaces, so build picker controls from `pkg/ui` primitives (`row_ix`/`button_box`/`on_click`/`Style`) rather than bordered kit defaults. Audit `border_w`, `border_*`, `outline`, `hairline`, and ring shadows; only registered exceptions may remain. Do not use `Style.rotation` or `group_opacity` on Linux (no render path); do not rely on animating shadows/gradients/colors. `focus_for` is opt-in; plain `on_click`/fields have no automatic ring.
+- **No `canvas_static_styled` in the live picker.** Offscreen gallery tests can render static canvas overlays, but the live Linux GPU path produced a transparent/blank layer frame when the selected check was a canvas overlay. Draw checks as decorative text glyphs or paint primitives; smoke-test the real windowless compositor preview with a contrasting background, not just offscreen screenshots.
 - **Windowless previews only.** Never open the live picker on Hyprland for visual inspection. Use `./procheiro/harness/render_ui_gallery.sh` and `./procheiro/harness/headless_picker_preview.sh`; both must remain deterministic and leave live state untouched.
-- **States to capture.** Gallery covers at least: empty, populated text, typed query, each filter, regex error, preview failed/loading/ready, preview hidden/all panes, daemon unavailable, image states, long list, light/dark themes, copy/pin/delete status, focused search, selected row, pressed chip. Motion validation uses headless tape/frame capture or scripted state transitions, not live windows only.
-- **Tests to update with the redesign.** Existing tests pin no-motion (`picker_tests.blood` rejects `.Curve` and asserts non-animated styles), README statements say no motion, and theme tests require border contrast. Update those contracts with the redesign; keep preview/truncation, virtualization, keyboard, and windowless-preview invariants. Add checks for text inventory, border count/register, reduced-motion snap path, and contrast of composited surface pairs.
-- **Finish gate.** `blood check`, `blood test`, `blood lint` via the picker build workspace, plus windowless gallery/preview and an eye pass over captured states (if rendering prerequisites exist; record when they do not). Do not merge a visual change without border/text/contrast/motion evidence.
+- **States to capture.** Gallery covers baseline/responsive states (empty, populated text, typed query, filters, regex error, preview failed/loading/ready, preview hidden/all panes, daemon unavailable, image states, long list, light/dark, status, Shortcuts, compact grid/sheet/trigger, scale 2×). Contract tests additionally pin rest/hover/pressed/focus/selected combinations, no-bar invariant, focus retention through release/cancel, keyboard Enter ownership, sheet key isolation, action-button focus, reduced/instant behavior, theme contrast including selected, and mode/meta fit.
+- **Known gaps to keep visible.** Worst-case long unicode/grapheme names, full image-filename preview path, destructive delete confirmation/undo, and software-capability auto-snap remain product/scope decisions; do not silently regress existing tests or claim them solved. `style.transition` cannot animate state color overrides; use app state/styles for animated fills.
+- **Finish gate.** `blood check`, `blood test`, `blood lint` via the picker build workspace (`./procheiro/verify.sh check`), plus windowless gallery and headless preview with an eye pass over captured states. Do not merge a visual change without border/text/contrast/motion evidence.
 
-## 10. Review checklist
+## 10. Missed `emil-*` rules recorded by the deep pass
 
-- [ ] Every visible string passes the text survival test and appears in the copy inventory; no shortcut wall, “offline preview”, duplicate empty message, or triple pin cue.
-- [ ] Default populated state has zero borders; any border is registered with job, contrast, and failed alternatives.
-- [ ] No glass/blur/indigo slop; surfaces use the three-level ladder; accent is sparse; radii nest correctly.
-- [ ] Geist Sans UI and Geist Mono content/numerals only; weights 400/500/600; sizes 12/13/14 from the scale; no weight change on hover/selection.
-- [ ] Text contrast ≥4.5:1, focus/state non-text contrast ≥3:1, every state non-color-only, all states designed.
-- [ ] Input-to-result is same-frame; animated channel covers every eligible transition; no motion blocks input or delays copy/paste/focus return/unmap; springs retarget; entrances start at 0.96–0.98 with readable content on frame 1; no `ease-in`; no `scale(0)`; exits shorter and same direction.
-- [ ] One entrance per container, no stagger on keyboard/high-frequency events, no decorative loops, no layout jump/flicker.
-- [ ] `Reduced` keeps fades and drops movement; `Instant` snaps; software fallback is sane; idle stays idle; 60 fps target respected.
-- [ ] No `Style.rotation`/`group_opacity` assumptions, no animated shadows/gradients/text colors, no IME/AT-SPI promises; explicit reduced-motion path exists.
-- [ ] Pointer targets ≥40×40 pt hit areas; keyboard model and focus management verified.
-- [ ] Only windowless previews used for visual inspection; gallery covers all states; finish gate passes.
+These were missing from the earlier rules or code and are now binding:
+
+- **State bars:** remove all vertical capsule/rail markers; do not stack selection/focus/hover/active bars. Use one coherent check/dot/surface grammar (§4.5).
+- **Row density/spacing:** contiguous full-row fills read as crude slabs; reserve `4 pt` gaps with `36 pt` row surfaces inside `40 pt` targets and a `4 pt` list plate inset.
+- **Chrome:** borderless flatness without a card/plate ladder reads as no chrome; use the inset `14 pt` margin, rounded base card, one registered exterior shadow, and filled search/list/preview plates. Never add borders/glass/blur/gradients.
+- **Selected vs focused:** selected and focused must not share one fill; selected is its own role, focus is neutral; pressed/hover on selected controls must still be visible; active chip hover keeps its check and never stacks a hover dot.
+- **Pointer focus flicker:** never blur search on row/chip pointer-down and refocus on release. Restore search on press/cancel, keep the held-press visual through focus echoes, and preserve typing after drag-out/cancel. This was the direct cause of the search bar flicker.
+- **Focus animation:** keyboard focus must not animate in from zero; focus dot/ink snaps visible. Row focus uses stable entry identity and normalizes to search when the entry disappears.
+- **Keyboard ownership/repeat/sheets:** global Enter must not hijack focused controls; toggles/submits must ignore key repeat; open sheets must isolate background list shortcuts.
+- **Preview content:** text/URL previews snap readable on the same frame; never paint a full-opacity outgoing text ghost over incoming content. Only image→image swaps keep an outgoing image ghost under the incoming reveal.
+- **Loading:** use the single ellipsis `…`, center the state in the reserved media box, and preserve the minimum-shown duration across selection changes.
+- **Interactive states/buttons:** every actionable control needs a visible focus treatment and real padding; failed statuses use danger role; loading copy and state semantics are text, not color-only.
+- **Text fitting:** fit every constrained label/meta slot; avoid active mode labels clipping or losing the Sensitive/Insensitive distinction.
+- **Blood-Linux realities:** `line_height` is inert on single-line layout/paint; style transitions need `Msg` rebuilds; state hover/press colors are Paint-only; no automatic focus ring; scroll does not cancel press; no OS reduced-motion/live-region; `canvas_static_styled` can render offscreen yet blank the live GPU frame; color emoji bitmaps do not render.
+
+Intentional exceptions kept: zero borders even where `emil-surfaces` allows them; the bounded panel entrance override; env-driven reduced motion because Blood Linux has no OS signal; no undo/confirmation change for delete without a product decision.
+
+## 11. Review checklist
+
+- [ ] Every visible string passes the text survival test and appears in the copy inventory; decorative check glyphs are excluded and hidden; no shortcut wall, “offline preview”, duplicate empty message, or triple pin cue.
+- [ ] Default populated state has zero borders; the card exterior shadow is the only registered elevation; no per-row/chip shadow, glass, blur, gradient, or indigo slop.
+- [ ] No vertical bars anywhere; at most one leading shape plus one distinct focus dot per control; selected/focused/hover/pressed/active combinations follow §4.5 and remain distinguishable.
+- [ ] List rows have visible `4 pt` gaps inside the `4 pt` inset plate; search/list/preview/footer leading lines align; targets are ≥40×40 pt.
+- [ ] Geist Sans UI and Geist Mono content/numerals only; sizes 14/13/12 (preview mono 13) from the scale; weights constant on hover/selection; no `...`.
+- [ ] Contrast ≥4.5:1 text/accent/danger/success on base/surface/raised/selected/hover/pressed; focus ink ≥4.5:1; state marks ≥3:1; selected is distinct from raised; all surfaces opaque.
+- [ ] Input-to-result, selection fill/check, focus dots/ink, row hover, and text/URL preview swaps are same-frame; check/focus cues never fade in; loading timing holds across entry changes; panel entrance stays bounded and non-blocking.
+- [ ] Pointer press keeps search focus from Down through Up/cancel/drag-out, held-press visual survives focus echoes, and typing works immediately afterward; no hover-only actions.
+- [ ] Keyboard Enter ownership, key-repeat guards, sheet key isolation, focused-row retirement, and action-button focus/Enter work.
+- [ ] Reduced keeps fades and drops movement; Instant snaps; idle stays idle; no `Style.rotation`/`group_opacity`/canvas-static live traps; no animated shadows/gradients/text colors; explicit reduced-motion path exists.
+- [ ] Accessibility flags/labels/dialog/heading/status marks are present in the tree; platform gaps are stated honestly rather than promised.
+- [ ] Only windowless previews used for visual inspection; gallery and headless preview rendered/eyeballed with a contrasting backdrop; finish gate passes.
 
 ## References
 
@@ -197,4 +243,4 @@ Use only property lanes Blood can interpolate; if a property is not animated by 
 - emil visual craft research: `docs/research/redesign-emil-visual.md`
 - emil motion/accessibility research: `docs/research/redesign-emil-motion.md`
 - Current picker audit: `docs/research/redesign-current-picker.md`
-- Linear map and decision tickets: PROCH-28 (children PROCH-29–PROCH-37)
+- Linear map and decision tickets: PROCH-28 (children PROCH-29–PROCH-37), PROCH-53

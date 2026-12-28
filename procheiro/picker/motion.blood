@@ -20,11 +20,6 @@ pub const REDUCED_FADE_HORIZON_NS: u64 = 180_000_000u64
 /// a 0.09 s critically damped spring lands inside the 120-180 ms reduced cap.
 pub const REDUCED_STYLE_FADE_SPRING: motion.Spring = motion.Spring { duration: 0.09, bounce: 0.0 }
 
-/// Selection marker accompaniment: LEAD/TRAIL edges at 0.15 / 0.22 s, bounce 0.
-pub const SELECTION_LEAD_SPRING: motion.Spring = motion.LEAD.enter
-pub const SELECTION_TRAIL_SPRING: motion.Spring = motion.TRAIL.enter
-pub const SELECTION_MAX_NS: u64 = 360_000_000u64
-
 /// Preview outgoing ghost: SWIFT exit 0.15 s.
 pub const PREVIEW_GHOST_SPRING: motion.Spring = motion.SWIFT.exit
 pub const PREVIEW_GHOST_HORIZON_NS: u64 = 150_000_000u64
@@ -52,8 +47,8 @@ pub const STATUS_SPRING: motion.Spring = motion.SWIFT.enter
 pub const STATUS_RISE: f32 = 6.0
 pub const PRESS_SPRING: motion.Spring = motion.Spring { duration: 0.14, bounce: 0.0 }
 pub const PRESS_SCALE: f32 = 0.97
-pub const FOCUS_SPRING: motion.Spring = motion.LEAD.enter
-pub const FOCUS_HORIZON_NS: u64 = 150_000_000u64
+/// Chip/button hover fill stays inside the 120-150 ms guidance.
+pub const HOVER_SPRING: motion.Spring = motion.LEAD.enter
 pub const REGEX_ERROR_SPRING: motion.Spring = motion.SWIFT.enter
 pub const REGEX_ERROR_HORIZON_NS: u64 = 200_000_000u64
 pub const LOADING_DELAY_NS: u64 = 150_000_000u64
@@ -148,6 +143,10 @@ pub fn focus_signature(f: FocusTarget) -> u64 {
         .Row(id) => 2u64 + std.hash.mix64(id),
         .Chip(kind) => 0x1000u64 + filter_signature(kind),
         .FilterTrigger => 0x2000u64,
+        .Action(action) => match action {
+            .ClearSearch => 0x3001u64,
+            .ToggleHelp => 0x3002u64,
+        },
     }
 }
 
@@ -206,14 +205,6 @@ pub struct PanelPose {
 }
 
 @derive(Copy)
-pub struct SelectionPose {
-    pub visible: bool
-    pub top: f32
-    pub bottom: f32
-    pub active: bool
-}
-
-@derive(Copy)
 pub struct RemovalPose {
     pub ghost: bool
     pub ghost_opacity: f32
@@ -240,38 +231,6 @@ enum PanelRun {
     Idle,
     Running { start_ns: u64 },
     Done,
-}
-
-@derive(Copy)
-enum SelectionRequest {
-    None,
-    Snap,
-    Repeat,
-}
-
-@derive(Copy)
-struct SelectionTargets {
-    init: bool
-    request: SelectionRequest
-    target_top: f32
-    target_bottom: f32
-    last_offset: i64
-    last_width: f32
-    last_height: f32
-}
-
-@derive(Copy)
-struct SelectionHistory {
-    last_query: u64
-    last_filter: u64
-    start_ns: u64
-}
-
-@derive(Copy)
-struct FocusMeta {
-    init: bool
-    sig: Option<u64>
-    start_ns: u64
 }
 
 @derive(Copy)
@@ -322,33 +281,28 @@ struct MiscMeta {
 
 /// Picker motion state owned by `PickerState`.
 ///
-/// Draw-time mutations (`panel_pose`, `selection_pose`, `focus_pose`,
-/// `error_pose`, `loading_pose`, `removal_pose`, `preview_ghost_pose`,
-/// `image_reveal_pose`, `note_palette`, `note_layout`, `begin_frame`) run
-/// inside `draw_picker`, which `ui.Scene.step_with`/`step_host_with` call with
-/// a shared borrow of `PickerState`; Blood has no interior mutability on a
-/// read-borrowed struct, and moving these frame advances to update code would
-/// either skip frames or couple animation to input. The private `std.cell`
-/// fields below are therefore the single, module-confined interior-mutability
-/// boundary for frame runtime tracks/timers. Update/lifecycle fields above
-/// (`panel_phase`, `removed_row`, `preview_ghost`, sequence counters) stay
-/// plain values mutated only by explicit `mut` receivers. Keep this boundary
-/// private to `motion.blood`.
+/// Draw-time mutations (`panel_pose`, `focus_pose`, `error_pose`, `loading_pose`,
+/// `removal_pose`, `preview_ghost_pose`, `image_reveal_pose`, `note_palette`,
+/// `note_layout`, `begin_frame`) run inside `draw_picker`, which
+/// `ui.Scene.step_with`/`step_host_with` call with a shared borrow of
+/// `PickerState`; Blood has no interior mutability on a read-borrowed struct,
+/// and moving these frame advances to update code would either skip frames or
+/// couple animation to input. The private `std.cell` fields below are therefore
+/// the single, module-confined interior-mutability boundary for frame runtime
+/// tracks/timers. Update/lifecycle fields above (`panel_phase`, `removed_row`,
+/// `preview_ghost`, sequence counters, repeat suppression) stay plain values
+/// mutated only by explicit `mut` receivers. Keep this boundary private to
+/// `motion.blood`.
 pub struct PickerMotion {
     pub panel_phase: PanelPhase
     pub removed_row: Option<RemovedRow>
     pub preview_ghost: Option<PreviewGhost>
     priv removal_seq: u64
     priv ghost_seq: u64
+    priv suppress_ghost_next: bool
     priv panel_run: std.cell.Cell<PanelRun>
     priv panel_geom: std.cell.Cell<ui.motion.Track>
     priv panel_fade: std.cell.Cell<ui.motion.Track>
-    priv selection_targets: std.cell.Cell<SelectionTargets>
-    priv selection_history: std.cell.Cell<SelectionHistory>
-    priv selection_top: std.cell.Cell<ui.motion.Track>
-    priv selection_bottom: std.cell.Cell<ui.motion.Track>
-    priv focus_meta: std.cell.Cell<FocusMeta>
-    priv focus_alpha: std.cell.Cell<ui.motion.Track>
     priv error_meta: std.cell.Cell<ErrorMeta>
     priv error_alpha: std.cell.Cell<ui.motion.Track>
     priv loading_run: std.cell.Cell<LoadingRun>
@@ -370,23 +324,10 @@ pub fn PickerMotion.new() -> PickerMotion {
         preview_ghost: .None
         removal_seq: 0u64
         ghost_seq: 0u64
+        suppress_ghost_next: false
         panel_run: std.cell.Cell.new(PanelRun.Done)
         panel_geom: std.cell.Cell.new(ui.motion.Track.rest(1.0))
         panel_fade: std.cell.Cell.new(ui.motion.Track.rest(1.0))
-        selection_targets: std.cell.Cell.new(SelectionTargets {
-            init: false
-            request: .None
-            target_top: 0.0
-            target_bottom: 24.0
-            last_offset: 0i64
-            last_width: 0.0
-            last_height: 0.0
-        })
-        selection_history: std.cell.Cell.new(SelectionHistory { last_query: 0u64, last_filter: 0u64, start_ns: 0u64 })
-        selection_top: std.cell.Cell.new(ui.motion.Track.rest(0.0))
-        selection_bottom: std.cell.Cell.new(ui.motion.Track.rest(24.0))
-        focus_meta: std.cell.Cell.new(FocusMeta { init: false, sig: .None, start_ns: 0u64 })
-        focus_alpha: std.cell.Cell.new(ui.motion.Track.rest(1.0))
         error_meta: std.cell.Cell.new(ErrorMeta { init: false, present: false, start_ns: 0u64 })
         error_alpha: std.cell.Cell.new(ui.motion.Track.rest(0.0))
         loading_run: std.cell.Cell.new(LoadingRun.Idle)
@@ -444,20 +385,9 @@ pub fn PickerMotion.snap_entrance(mut m: PickerMotion) {
     m.misc.set(misc)
 }
 
-/// Requests a key-repeat selection snap without an outgoing preview ghost.
+/// Requests key-repeat preview-ghost suppression without trailing selection motion.
 pub fn PickerMotion.request_repeat_snap(mut m: PickerMotion) {
-    let targets = m.selection_targets.get()
-    targets.request = .Repeat
-    m.selection_targets.set(targets)
-}
-
-/// Requests that the next selection marker update snaps instead of trailing.
-pub fn PickerMotion.request_selection_snap(mut m: PickerMotion) {
-    let targets = m.selection_targets.get()
-    if !(targets.request is .Repeat) {
-        targets.request = .Snap
-        m.selection_targets.set(targets)
-    }
+    m.suppress_ghost_next = true
 }
 
 /// Records a removed row for the exit ghost and reflow window.
@@ -590,132 +520,10 @@ pub fn PickerMotion.panel_pose(m: PickerMotion, pal: Palette, now: u64, pref: ui
     }
 }
 
-/// Updates the selection marker's LEAD/TRAIL edges. Position snaps for scroll,
-/// query/filter updates, resize, reduced/instant preference, and key repeat;
-/// ordinary selection changes retarget from the current pose and velocity.
-pub fn PickerMotion.selection_pose(
-    m: PickerMotion,
-    now: u64,
-    pref: ui.MotionPref,
-    target_top: f32,
-    target_bottom: f32,
-    visible: bool,
-    offset_units: i64,
-    query_edits: u64,
-    filter: FilterKind,
-    layout_w: f32,
-    layout_h: f32,
-) -> SelectionPose {
-    let targets = m.selection_targets.get()
-    let history = m.selection_history.get()
-    let top = m.selection_top.get()
-    let bottom = m.selection_bottom.get()
-    let filter_sig = filter_signature(filter)
-    let changed = (target_top - targets.target_top).abs() > 0.0001
-        || (target_bottom - targets.target_bottom).abs() > 0.0001
-    let snap_all = !targets.init
-        || !(targets.request is .None)
-        || pref is .Instant
-        || pref is .Reduced
-        || offset_units != targets.last_offset
-        || query_edits != history.last_query
-        || filter_sig != history.last_filter
-        || layout_w != targets.last_width
-        || layout_h != targets.last_height
-
-    if changed {
-        if snap_all {
-            top.snap(target_top)
-            bottom.snap(target_bottom)
-        } else {
-            let moving_down = target_top > targets.target_top
-            let top_spring = if moving_down { SELECTION_TRAIL_SPRING } else { SELECTION_LEAD_SPRING }
-            let bottom_spring = if moving_down { SELECTION_LEAD_SPRING } else { SELECTION_TRAIL_SPRING }
-            let top_curve = resolved_curve(top_spring, pref, .Geometry)
-            let bottom_curve = resolved_curve(bottom_spring, pref, .Geometry)
-            retarget_from_current(mut top, target_top, top_curve, now)
-            retarget_from_current(mut bottom, target_bottom, bottom_curve, now)
-            history.start_ns = now
-        }
-    } else if snap_all && targets.init {
-        top.snap(target_top)
-        bottom.snap(target_bottom)
-    }
-
-    targets.init = true
-    targets.request = .None
-    targets.target_top = target_top
-    targets.target_bottom = target_bottom
-    targets.last_offset = offset_units
-    targets.last_width = layout_w
-    targets.last_height = layout_h
-    history.last_query = query_edits
-    history.last_filter = filter_sig
-
-    let elapsed = if now >= history.start_ns { now - history.start_ns } else { 0u64 }
-    if elapsed >= SELECTION_MAX_NS {
-        if top.is_active(now) { top.snap(target_top) }
-        if bottom.is_active(now) { bottom.snap(target_bottom) }
-    }
-    let top_x = top.sample(now).x
-    let bottom_x = bottom.sample(now).x
-    let active = top.is_active(now) || bottom.is_active(now)
-    m.selection_targets.set(targets)
-    m.selection_history.set(history)
-    m.selection_top.set(top)
-    m.selection_bottom.set(bottom)
-    note_active(m, active)
-    SelectionPose { visible, top: top_x, bottom: bottom_x, active }
-}
-
-/// Focus marker fade. Re-aims from the current presentation pose and velocity
-/// on interruption; Reduced keeps the opacity fade and Instant snaps.
-pub fn PickerMotion.focus_pose(m: PickerMotion, now: u64, pref: ui.MotionPref, target: FocusTarget) -> f32 {
-    let meta = m.focus_meta.get()
-    let alpha = m.focus_alpha.get()
-    let sig: Option<u64> = if target is .Unfocused { Option<u64>.None } else { Option<u64>.Some(focus_signature(target)) }
-    if !meta.init {
-        meta.init = true
-        meta.sig = sig
-        match sig {
-            .Some(_) => alpha.snap(1.0),
-            .None => alpha.snap(0.0),
-        }
-    } else if sig != meta.sig {
-        meta.sig = sig
-        let curve = fade_curve(pref, true, FOCUS_SPRING, .Fade)
-        let goal = if sig is .Some(_) { 1.0 } else { 0.0 }
-        match sig {
-            .Some(_) => {
-                if alpha.is_active(now) {
-                    retarget_from_current(mut alpha, goal, curve, now)
-                } else if alpha.sample(now).x >= 0.999 {
-                    // Settled visible marker moved to a new target: replay its
-                    // fade-in pose, but never snap an in-flight interruption.
-                    alpha.start_from(motion.Pose { x: 0.0, v: 0.0 }, goal, curve, now, TRACK_EPS)
-                } else {
-                    retarget_from_current(mut alpha, goal, curve, now)
-                }
-            },
-            .None => retarget_from_current(mut alpha, 0.0, curve, now),
-        }
-        meta.start_ns = now
-    }
-    let horizon = if pref is .Reduced { REDUCED_FADE_HORIZON_NS } else { FOCUS_HORIZON_NS }
-    let elapsed = if now >= meta.start_ns { now - meta.start_ns } else { 0u64 }
-    if alpha.is_active(now) && elapsed >= horizon {
-        alpha.snap(alpha.target())
-    }
-    let value = if sig is .None && !alpha.is_active(now) {
-        0.0
-    } else {
-        std.f32.clamp(alpha.sample(now).x, 0.0, 1.0)
-    }
-    let active = alpha.is_active(now)
-    m.focus_meta.set(meta)
-    m.focus_alpha.set(alpha)
-    note_active(m, active)
-    value
+/// Focus cue visibility. Keyboard focus snaps visible on the next frame; only a
+/// truly unfocused target hides it. No focused target ever fades in from zero.
+pub fn PickerMotion.focus_pose(_m: PickerMotion, _now: u64, _pref: ui.MotionPref, target: FocusTarget) -> f32 {
+    if target is .Unfocused { 0.0 } else { 1.0 }
 }
 
 /// Regex error inline fade with interruption-preserving re-entry.
@@ -767,7 +575,10 @@ pub fn PickerMotion.loading_pose(
     match wants_loading {
         true => {
             let keep_entry = match run {
-                .Waiting { entry, .. } | .Shown { entry, .. } => entry == entry_id,
+                // Once shown, the quiet loading state holds across entry changes
+                // for its minimum duration instead of blinking off and waiting again.
+                .Shown { .. } => true,
+                .Waiting { entry, .. } => entry == entry_id,
                 .Idle | .Held { .. } => false,
             }
             if !keep_entry {
@@ -1223,14 +1034,9 @@ pub fn PickerMotion.begin_frame(m: PickerMotion) {
     m.misc.set(misc)
 }
 
-/// Consumes the key-repeat preview-ghost suppression request, keeping the marker
-/// snap request for the next draw.
+/// Consumes the key-repeat preview-ghost suppression request.
 pub fn PickerMotion.consume_ghost_suppression(mut m: PickerMotion) -> bool {
-    let targets = m.selection_targets.get()
-    if targets.request is .Repeat {
-        targets.request = .Snap
-        m.selection_targets.set(targets)
-        return true
-    }
-    false
+    let suppress = m.suppress_ghost_next
+    m.suppress_ghost_next = false
+    suppress
 }

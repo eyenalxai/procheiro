@@ -404,6 +404,11 @@ priv fn run_live(
             if changed || decoded_changed { w.invalidate() }
             motion_now = advance_motion_frame(mut w, s, motion_now)
             if s.run_state is .Closing { break }
+            // Reconcile engine focus after list/sheet mutations can drop the focused
+            // node (for example deleting the focused row falls back to search).
+            if s.focus_target is .Search && w.focused() != search_id() {
+                w.input_with(mut s, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
+            }
             render_frame(mut sh, mut w, s)
             release_stale_images(mut sh, mut s)
             motion_now = advance_motion_frame(mut w, s, motion_now)
@@ -515,7 +520,7 @@ pub fn run_picker() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sy
     let motion_pref = resolve_picker_motion(raw_motion)
     let state = PickerState.new(palette)
     state.fonts = fonts
-    let w = ui.Scene.open<Msg>(512u64, open_size.width.to_f32(), open_size.height.to_f32())
+    let w = ui.Scene.open<Msg>(1024u64, open_size.width.to_f32(), open_size.height.to_f32())
     w.prefer(motion_pref)
     let _ = state.resize(open_size.width.to_f32(), open_size.height.to_f32())
     let _ = refresh_picker_metrics(sh, mut state)

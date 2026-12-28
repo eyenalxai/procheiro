@@ -137,8 +137,8 @@ test "resize re-decodes at the new reserved box and keeps the prior upload until
     match jobs.try_recv() {
         .Ok(job) => {
             assert job.job_id == 1u64
-            assert job.box_width == 344u32
-            assert job.box_height == 272u32
+            assert job.box_width == 316u32
+            assert job.box_height == 244u32
         },
         .Err(_) => assert false,
     }
@@ -161,13 +161,13 @@ test "resize re-decodes at the new reserved box and keeps the prior upload until
     assert state.take_stale_images().len() == 0u64
     let job2 = state.preview_decode_job(2u64)
     let .Some(job2_value) = job2 else { assert false; return }
-    assert job2_value.box_width == 592u32
+    assert job2_value.box_width == 572u32
     assert job2_value.box_height == 480u32
     assert state.try_enqueue_decode(jobs, 2u64) is .Queued
     match jobs.try_recv() {
         .Ok(job) => {
             assert job.job_id == 2u64
-            assert job.box_width == 592u32
+            assert job.box_width == 572u32
             assert job.box_height == 480u32
         },
         .Err(_) => assert false,
@@ -290,14 +290,14 @@ test "multiple resizes while decoding coalesce into one latest-box job" {
     assert state.preview.stage() is .ImageNeedDecode
     let job = state.preview_decode_job(2u64)
     let .Some(value) = job else { assert false; return }
-    assert value.box_width == 304u32
-    assert value.box_height == 136u32
+    assert value.box_width == 276u32
+    assert value.box_height == 148u32
     assert state.try_enqueue_decode(jobs, 2u64) is .Queued
     match jobs.try_recv() {
         .Ok(sent) => {
             assert sent.job_id == 2u64
-            assert sent.box_width == 304u32
-            assert sent.box_height == 136u32
+            assert sent.box_width == 276u32
+            assert sent.box_height == 148u32
         },
         .Err(_) => assert false,
     }
@@ -314,8 +314,8 @@ test "collapsed preview sheet uses the sheet box and re-decodes after close and 
     let _ = state.resize(320.0, 280.0)
     assert state.layout.preview_mode is .Collapsed
     let sheet_box = state.preview_box()
-    assert sheet_box.width == 264u32
-    assert sheet_box.height == 152u32
+    assert sheet_box.width == 236u32
+    assert sheet_box.height == 124u32
     assert !state.preview_active()
     let jobs: std.sync.Channel<procheiro.DecodeJob> = std.sync.Channel.new<procheiro.DecodeJob>(2u64)
     defer std.sync.Channel.release(jobs)
@@ -329,8 +329,8 @@ test "collapsed preview sheet uses the sheet box and re-decodes after close and 
     match jobs.try_recv() {
         .Ok(job) => {
             assert job.job_id == 2u64
-            assert job.box_width == 264u32
-            assert job.box_height == 152u32
+            assert job.box_width == 236u32
+            assert job.box_height == 124u32
         },
         .Err(_) => assert false,
     }
@@ -361,8 +361,8 @@ test "collapsed preview sheet uses the sheet box and re-decodes after close and 
     match jobs.try_recv() {
         .Ok(job) => {
             assert job.job_id == 3u64
-            assert job.box_width == 264u32
-            assert job.box_height == 152u32
+            assert job.box_width == 236u32
+            assert job.box_height == 124u32
         },
         .Err(_) => assert false,
     }

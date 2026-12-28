@@ -92,11 +92,11 @@ priv fn motion_engine_tick(mut w: ui.Scene<Msg>, mut s: PickerState, mut sh: ui.
 }
 
 priv fn motion_listpane_id() -> ui.Id {
-    ui.key("root").child("body").child("listpane")
+    ui.key("window").child("root").child("body").child("listpane")
 }
 
 priv fn motion_preview_stage_id() -> ui.Id {
-    ui.key("root").child("body").child("preview").child("preview_stage")
+    ui.key("window").child("root").child("body").child("preview").child("preview_stage")
 }
 
 priv fn motion_preview_text_id() -> ui.Id {
@@ -124,7 +124,11 @@ priv fn motion_row_surface_id(entry_id: u64) -> ui.Id {
 }
 
 priv fn motion_row_title_id(entry_id: u64) -> ui.Id {
-    motion_row_surface_id(entry_id).child("title")
+    motion_row_surface_id(entry_id).child("content").child("title")
+}
+
+priv fn motion_row_check_id(entry_id: u64) -> ui.Id {
+    motion_row_surface_id(entry_id).child("selected_check_layer").child("selected_check")
 }
 
 priv fn motion_node_text(w: ui.Scene<Msg>, id: ui.Id) -> Option<str> {
@@ -176,51 +180,18 @@ priv fn motion_rect(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
     snap[0u64].rect
 }
 
-priv fn motion_selection_marker(w: ui.Scene<Msg>) -> Option<ui.Rect> {
-    let .Some(node) = w.slab.v.decl.find(motion_listpane_id()) else { return .None }
-    let pal = Palette.fallback()
-    for paint in w.slab.v.decl.paints {
-        if paint.node == node && paint.mark.fill == pal.accent.ui() {
-            return .Some(ui.Rect { x: paint.mark.at.x, y: paint.mark.at.y, w: paint.mark.at.w, h: paint.mark.at.h })
-        }
-    }
-    .None
-}
-
-priv fn motion_marker_y(w: ui.Scene<Msg>) -> f32 {
-    match motion_selection_marker(w) {
-        .Some(rect) => rect.y,
-        .None => -1.0,
-    }
-}
-
-priv fn motion_marker_h(w: ui.Scene<Msg>) -> f32 {
-    match motion_selection_marker(w) {
-        .Some(rect) => rect.h,
-        .None => -1.0,
-    }
-}
-
 priv fn motion_open_armed(mut s: PickerState, mut sh: ui.Window, pref: ui.MotionPref) -> ui.Scene<Msg> {
     s.motion.begin_entrance()
-    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(pref)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
     w
 }
 
-priv fn focus_paint_alpha(w: ui.Scene<Msg>, node: u32) -> f32 {
+priv fn focus_dot_alpha(w: ui.Scene<Msg>, id: ui.Id, size: f32) -> f32 {
+    let node = w.slab.v.decl.find(id) ?? ui.NO_NODE
     for paint in w.slab.v.decl.paints {
-        if paint.node == node && paint.mark.at.x == FOCUS_BAR_X && paint.mark.at.y == MARKER_Y + PICKER_ROW_HEIGHT {
-            return paint.mark.fill.a
-        }
-    }
-    -1.0
-}
-
-priv fn focus_paint_alpha_any(w: ui.Scene<Msg>, node: u32) -> f32 {
-    for paint in w.slab.v.decl.paints {
-        if paint.node == node && paint.mark.at.x == FOCUS_BAR_X {
+        if paint.node == node && paint.mark.at.w == size && paint.mark.at.h == size {
             return paint.mark.fill.a
         }
     }
@@ -264,7 +235,7 @@ test "panel entrance renders a readable interactive first frame and settles with
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = motion_open_armed(mut s, mut sh, .Full)
     let pal = Palette.fallback()
-    let root = motion_style_of(w, ui.key("root"))
+    let root = motion_style_of(w, ui.key("window").child("root"))
     assert root.scale == PANEL_SCALE_FROM
     assert root.opacity == 1.0
     assert root.bg == .Some(pal.surface.ui())
@@ -284,22 +255,22 @@ test "panel entrance renders a readable interactive first frame and settles with
     w.invalidate()
     let _ = motion_step(mut w, s, mut sh)
     assert s.motion.needs_frame()
-    assert motion_style_of(w, ui.key("root")).scale == PANEL_SCALE_FROM
+    assert motion_style_of(w, ui.key("window").child("root")).scale == PANEL_SCALE_FROM
     let _ = motion_tick(mut w, mut s, mut sh, 60_000_000u64)
-    let mid_scale = motion_style_of(w, ui.key("root")).scale
-    let mid_bg = motion_style_of(w, ui.key("root")).bg
+    let mid_scale = motion_style_of(w, ui.key("window").child("root")).scale
+    let mid_bg = motion_style_of(w, ui.key("window").child("root")).bg
     assert mid_scale > PANEL_SCALE_FROM
     assert mid_scale < 1.0
     assert mid_bg != .Some(pal.surface.ui())
     assert mid_bg != .Some(pal.base.ui())
     assert s.motion.needs_frame()
     let _ = motion_tick(mut w, mut s, mut sh, 120_000_000u64)
-    let later_scale = motion_style_of(w, ui.key("root")).scale
+    let later_scale = motion_style_of(w, ui.key("window").child("root")).scale
     assert later_scale > mid_scale
     assert later_scale < 1.0
     let _ = motion_tick(mut w, mut s, mut sh, 180_000_000u64)
-    assert motion_style_of(w, ui.key("root")).scale == 1.0
-    assert motion_style_of(w, ui.key("root")).bg == .Some(pal.base.ui())
+    assert motion_style_of(w, ui.key("window").child("root")).scale == 1.0
+    assert motion_style_of(w, ui.key("window").child("root")).bg == .Some(pal.base.ui())
     assert !s.motion.needs_frame()
     assert !w.wants_frame()
     let kind = w.input_with(mut s, ui.Input.Tick { now_ns: 200_000_000u64 }, draw_picker, on_picker)
@@ -313,29 +284,29 @@ test "panel entrance drops scale and rise under reduced motion and snaps under i
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = motion_open_armed(mut s, mut sh, .Reduced)
     let pal = Palette.fallback()
-    assert motion_style_of(w, ui.key("root")).scale == 1.0
-    assert motion_style_of(w, ui.key("root")).bg == .Some(pal.surface.ui())
+    assert motion_style_of(w, ui.key("window").child("root")).scale == 1.0
+    assert motion_style_of(w, ui.key("window").child("root")).bg == .Some(pal.surface.ui())
     assert s.motion.mark_entrance_started()
     w.invalidate()
     let _ = motion_step(mut w, s, mut sh)
-    assert motion_style_of(w, ui.key("root")).scale == 1.0
+    assert motion_style_of(w, ui.key("window").child("root")).scale == 1.0
     let _ = motion_tick(mut w, mut s, mut sh, 60_000_000u64)
-    assert motion_style_of(w, ui.key("root")).scale == 1.0
-    let mid_bg = motion_style_of(w, ui.key("root")).bg
+    assert motion_style_of(w, ui.key("window").child("root")).scale == 1.0
+    let mid_bg = motion_style_of(w, ui.key("window").child("root")).bg
     assert mid_bg != .Some(pal.surface.ui())
     assert mid_bg != .Some(pal.base.ui())
     assert s.motion.needs_frame()
     let _ = motion_tick(mut w, mut s, mut sh, 180_000_000u64)
-    assert motion_style_of(w, ui.key("root")).bg == .Some(pal.base.ui())
-    assert motion_style_of(w, ui.key("root")).scale == 1.0
+    assert motion_style_of(w, ui.key("window").child("root")).bg == .Some(pal.base.ui())
+    assert motion_style_of(w, ui.key("window").child("root")).scale == 1.0
     assert !s.motion.needs_frame()
     assert !w.wants_frame()
 
     let s2 = motion_boot(motion_entries())
     let sh2 = ui.Window.headless(ui.tokens.Theme.Dark)
     let wi = motion_open_armed(mut s2, mut sh2, .Instant)
-    assert motion_style_of(wi, ui.key("root")).scale == 1.0
-    assert motion_style_of(wi, ui.key("root")).bg == .Some(pal.base.ui())
+    assert motion_style_of(wi, ui.key("window").child("root")).scale == 1.0
+    assert motion_style_of(wi, ui.key("window").child("root")).bg == .Some(pal.base.ui())
     assert !s2.motion.needs_frame()
     assert s2.motion.mark_entrance_started()
     wi.invalidate()
@@ -348,7 +319,7 @@ test "successful copy closes with no exit motion and failed copy keeps an animat
     let s = motion_boot(motion_entries())
     s.motion.begin_entrance()
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
     let _ = s.motion.mark_entrance_started()
@@ -364,12 +335,12 @@ test "successful copy closes with no exit motion and failed copy keeps an animat
     assert s.run_state is .Closing
     assert s.last_action is .Some("copied")
     assert !s.motion.needs_frame()
-    assert motion_style_of(w, ui.key("root")).fade_exit == false
+    assert motion_style_of(w, ui.key("window").child("root")).fade_exit == false
 
     // Failed copy stays open and fades/rises the failure status.
     let s2 = motion_boot(motion_entries())
     let sh2 = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w2 = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w2 = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w2.prefer(.Full)
     let _ = w2.step_with(s2, mut sh2, ui.OutlineText {}, draw_picker)
     s2.apply_copy_result(false)
@@ -377,7 +348,7 @@ test "successful copy closes with no exit motion and failed copy keeps an animat
     assert s2.status_text() == STATUS_COPY_FAILED
     w2.invalidate()
     let _ = motion_step(mut w2, s2, mut sh2)
-    let status_id = ui.key("root").child("footer").child("status")
+    let status_id = ui.key("window").child("root").child("footer").child("status")
     assert (motion_node_text(w2, status_id) ?? "") == STATUS_COPY_FAILED
     let status_style = motion_style_of(w2, status_id)
     assert status_style.fade_enter
@@ -395,7 +366,7 @@ test "successful copy closes with no exit motion and failed copy keeps an animat
     // Instant failure statuses snap in without animation.
     let s3 = motion_boot(motion_entries())
     let sh3 = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w3 = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w3 = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w3.prefer(.Instant)
     let _ = w3.step_with(s3, mut sh3, ui.OutlineText {}, draw_picker)
     s3.apply_copy_result(false)
@@ -406,110 +377,74 @@ test "successful copy closes with no exit motion and failed copy keeps an animat
     assert !w3.wants_frame()
 }
 
-test "selection marker leads and trails on full motion and snaps on reduced instant and key repeat" {
-    // Full motion: row fill/text are instant while the accent marker slides.
+test "selection check and fills land in the input frame with no bar marker animation" {
     let s = motion_boot(motion_plain_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
-    let marker0 = motion_selection_marker(w)
-    assert marker0 is .Some(_)
-    assert motion_marker_y(w) == MARKER_Y
-    assert motion_marker_h(w) == MARKER_HEIGHT
+    let pal = Palette.fallback()
+    assert w.slab.v.decl.find(motion_row_check_id(1u64)) is .Some(_)
+    assert w.slab.v.decl.find(motion_row_check_id(2u64)) is .None
+    assert motion_style_of(w, picker_row_id(1u64)).bg == .Some(pal.selected.ui())
+    // No painted bar markers remain on the list pane.
+    let listpane_node = w.slab.v.decl.find(motion_listpane_id()) ?? ui.NO_NODE
+    for paint in w.slab.v.decl.paints {
+        assert paint.node != listpane_node
+    }
 
     w.input_with(mut s, ui.Input.Key { key: .Down, mods: ui.Mods {} }, draw_picker, on_picker)
     w.invalidate()
     let _ = motion_step(mut w, s, mut sh)
     assert s.selected == 1u64
-    assert motion_style_of(w, picker_row_id(2u64)).bg == .Some(Palette.fallback().selected.ui())
+    assert w.slab.v.decl.find(motion_row_check_id(1u64)) is .None
+    assert w.slab.v.decl.find(motion_row_check_id(2u64)) is .Some(_)
+    assert motion_style_of(w, picker_row_id(2u64)).bg == .Some(pal.selected.ui())
     assert motion_style_of(w, picker_row_id(2u64)).fade_enter == false
-    assert motion_style_of(w, picker_row_title_id(2u64)).color == .Some(Palette.fallback().text.ui())
-    assert motion_marker_y(w) == MARKER_Y
-    assert s.motion.needs_frame()
+    assert motion_style_of(w, picker_row_title_id(2u64)).color == .Some(pal.text.ui())
+    assert !s.motion.needs_frame()
+    assert !w.wants_frame()
 
-    let _ = motion_tick(mut w, mut s, mut sh, 48_000_000u64)
-    let mid_y = motion_marker_y(w)
-    let mid_h = motion_marker_h(w)
-    assert mid_y > MARKER_Y
-    assert mid_y < MARKER_Y + PICKER_ROW_HEIGHT
-    assert mid_h > MARKER_HEIGHT
-
-    // A repeated key snaps the accompaniment immediately to its new row.
+    // Key repeat and reduced/instant preferences share the same immediate check state.
     ui.dispatch_with(mut w, mut s, Msg.DownRepeat, draw_picker, on_picker)
     w.invalidate()
     let _ = motion_step(mut w, s, mut sh)
     assert s.selected == 2u64
-    assert motion_marker_y(w) == MARKER_Y + 2.0 * PICKER_ROW_HEIGHT
-    assert motion_marker_h(w) == MARKER_HEIGHT
+    assert w.slab.v.decl.find(motion_row_check_id(2u64)) is .None
+    assert w.slab.v.decl.find(motion_row_check_id(3u64)) is .Some(_)
     let _ = motion_tick(mut w, mut s, mut sh, 500_000_000u64)
     assert !s.motion.needs_frame()
 
-    // A fresh ordinary move retargets from the current pose without jumping.
-    let s2 = motion_boot(motion_plain_entries())
-    let sh2 = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w2 = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
-    w2.prefer(.Full)
-    let _ = w2.step_with(s2, mut sh2, ui.OutlineText {}, draw_picker)
-    w2.input_with(mut s2, ui.Input.Key { key: .Down, mods: ui.Mods {} }, draw_picker, on_picker)
-    w2.invalidate()
-    let _ = motion_step(mut w2, s2, mut sh2)
-    let _ = motion_tick(mut w2, mut s2, mut sh2, 100_000_000u64)
-    let before_y = motion_marker_y(w2)
-    let before_h = motion_marker_h(w2)
-    assert before_y > MARKER_Y
-    assert before_y < MARKER_Y + PICKER_ROW_HEIGHT
-    ui.dispatch_with(mut w2, mut s2, Msg.Down, draw_picker, on_picker)
-    w2.invalidate()
-    let _ = motion_step(mut w2, s2, mut sh2)
-    assert s2.selected == 2u64
-    assert motion_marker_y(w2) == before_y
-    assert motion_marker_h(w2) == before_h
-    let _ = motion_tick(mut w2, mut s2, mut sh2, 116_000_000u64)
-    assert motion_marker_y(w2) > before_y
-    let _ = motion_tick(mut w2, mut s2, mut sh2, 500_000_000u64)
-    assert motion_marker_y(w2) == MARKER_Y + 2.0 * PICKER_ROW_HEIGHT
-    assert motion_marker_h(w2) == MARKER_HEIGHT
-    assert !s2.motion.needs_frame()
-    assert !w2.wants_frame()
-
-    // Reduced and Instant snap the marker on the input frame.
     for pref in [ui.MotionPref.Reduced, ui.MotionPref.Instant] {
         let sr = motion_boot(motion_plain_entries())
         let shr = ui.Window.headless(ui.tokens.Theme.Dark)
-        let wr = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+        let wr = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
         wr.prefer(pref)
         let _ = wr.step_with(sr, mut shr, ui.OutlineText {}, draw_picker)
         wr.input_with(mut sr, ui.Input.Key { key: .Down, mods: ui.Mods {} }, draw_picker, on_picker)
         wr.invalidate()
         let _ = motion_step(mut wr, sr, mut shr)
-        assert motion_marker_y(wr) == MARKER_Y + PICKER_ROW_HEIGHT
-        assert motion_marker_h(wr) == MARKER_HEIGHT
-        if pref is .Reduced {
-            assert sr.motion.needs_frame()
-            let _ = motion_tick(mut wr, mut sr, mut shr, 160_000_000u64)
-        }
+        assert sr.selected == 1u64
+        assert wr.slab.v.decl.find(motion_row_check_id(2u64)) is .Some(_)
+        assert motion_style_of(wr, picker_row_id(2u64)).bg == .Some(pal.selected.ui())
         assert !sr.motion.needs_frame()
         assert !wr.wants_frame()
     }
 
-    // Query updates snap the marker and never stagger/fade list content.
+    // Query updates snap selection and never stagger/fade list content.
     let sq = motion_boot(motion_plain_entries())
     let shq = ui.Window.headless(ui.tokens.Theme.Dark)
-    let wq = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let wq = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     wq.prefer(.Full)
     let _ = wq.step_with(sq, mut shq, ui.OutlineText {}, draw_picker)
     wq.input_with(mut sq, ui.Input.Key { key: .Down, mods: ui.Mods {} }, draw_picker, on_picker)
     wq.invalidate()
     let _ = motion_step(mut wq, sq, mut shq)
-    let _ = motion_tick(mut wq, mut sq, mut shq, 50_000_000u64)
     ui.dispatch_with(mut wq, mut sq, Msg.Query("git"), draw_picker, on_picker)
     wq.invalidate()
     let _ = motion_step(mut wq, sq, mut shq)
     assert sq.selected == 0u64
-    assert motion_marker_y(wq) == MARKER_Y
-    assert motion_marker_h(wq) == MARKER_HEIGHT
-    let _ = motion_tick(mut wq, mut sq, mut shq, 200_000_000u64)
+    assert wq.slab.v.decl.find(motion_row_check_id(1u64)) is .Some(_)
     assert !sq.motion.needs_frame()
     for r in 0..6u64 {
         let entry_id = r + 1u64
@@ -519,83 +454,36 @@ test "selection marker leads and trails on full motion and snaps on reduced inst
     }
 }
 
-test "preview outgoing ghost fades while incoming content is readable immediately" {
-    // Full motion outgoing ghost.
-    let s = motion_boot(motion_entries())
-    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
-    w.prefer(.Full)
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
-    assert (motion_node_text(w, motion_preview_text_id()) ?? "") == "git status"
-    w.input_with(mut s, ui.Input.Key { key: .Down, mods: ui.Mods {} }, draw_picker, on_picker)
-    w.invalidate()
-    let _ = motion_step(mut w, s, mut sh)
-    assert s.selected_id() == .Some(2u64)
-    assert motion_alpha(w, motion_preview_text_id()) == 1.0
-    assert (motion_node_text(w, motion_preview_text_id()) ?? "") == "https://example.com"
-    let ghost = motion_preview_ghost_id()
-    assert w.slab.v.decl.find(ghost) is .Some(_)
-    let start_opacity = motion_style_of(w, ghost).opacity
-    assert start_opacity > 0.9
-    assert s.motion.needs_frame()
-    let _ = motion_tick(mut w, mut s, mut sh, 80_000_000u64)
-    let mid_opacity = motion_style_of(w, ghost).opacity
-    assert mid_opacity < start_opacity
-    assert mid_opacity > 0.0
-    assert motion_alpha(w, motion_preview_text_id()) == 1.0
-    let _ = motion_tick(mut w, mut s, mut sh, 160_000_000u64)
-    assert w.slab.v.decl.find(ghost) is .None
-    assert !w.wants_frame()
-    let _ = motion_tick(mut w, mut s, mut sh, 500_000_000u64)
-    assert !s.motion.needs_frame()
-
-    // Reduced keeps the fade and still never fades in incoming content.
-    let sr = motion_boot(motion_entries())
-    let shr = ui.Window.headless(ui.tokens.Theme.Dark)
-    let wr = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
-    wr.prefer(.Reduced)
-    let _ = wr.step_with(sr, mut shr, ui.OutlineText {}, draw_picker)
-    wr.input_with(mut sr, ui.Input.Key { key: .Down, mods: ui.Mods {} }, draw_picker, on_picker)
-    wr.invalidate()
-    let _ = motion_step(mut wr, sr, mut shr)
-    assert wr.slab.v.decl.find(ghost) is .Some(_)
-    let start_r = motion_style_of(wr, ghost).opacity
-    assert motion_alpha(wr, motion_preview_text_id()) == 1.0
-    let _ = motion_tick(mut wr, mut sr, mut shr, 80_000_000u64)
-    let mid_r = motion_style_of(wr, ghost).opacity
-    assert mid_r < start_r
-    assert mid_r > 0.0
-    let _ = motion_tick(mut wr, mut sr, mut shr, 160_000_000u64)
-    assert wr.slab.v.decl.find(ghost) is .None
-    let _ = motion_tick(mut wr, mut sr, mut shr, 500_000_000u64)
-    assert !sr.motion.needs_frame()
-
-    // Instant has no ghost and no fade.
-    let si = motion_boot(motion_entries())
-    let shi = ui.Window.headless(ui.tokens.Theme.Dark)
-    let wi = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
-    wi.prefer(.Instant)
-    let _ = wi.step_with(si, mut shi, ui.OutlineText {}, draw_picker)
-    wi.input_with(mut si, ui.Input.Key { key: .Down, mods: ui.Mods {} }, draw_picker, on_picker)
-    wi.invalidate()
-    let _ = motion_step(mut wi, si, mut shi)
-    assert wi.slab.v.decl.find(ghost) is .None
-    assert motion_alpha(wi, motion_preview_text_id()) == 1.0
-    assert wi.motion.items.len() == 0u64
-    assert !si.motion.needs_frame()
-    assert !wi.wants_frame()
+test "text and URL preview swaps snap without an outgoing text ghost" {
+    for pref in [ui.MotionPref.Full, ui.MotionPref.Reduced, ui.MotionPref.Instant] {
+        let s = motion_boot(motion_entries())
+        let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+        let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+        w.prefer(pref)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
+        assert (motion_node_text(w, motion_preview_text_id()) ?? "") == "git status"
+        w.input_with(mut s, ui.Input.Key { key: .Down, mods: ui.Mods {} }, draw_picker, on_picker)
+        w.invalidate()
+        let _ = motion_step(mut w, s, mut sh)
+        assert s.selected_id() == .Some(2u64)
+        assert motion_alpha(w, motion_preview_text_id()) == 1.0
+        assert (motion_node_text(w, motion_preview_text_id()) ?? "") == "https://example.com"
+        assert w.slab.v.decl.find(motion_preview_ghost_id()) is .None
+        assert !s.motion.needs_frame()
+        assert !w.wants_frame()
+    }
 }
 
 test "filter indicator fills morph with SNAP timings and chip hover and press animate" {
     let s = motion_boot(motion_plain_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
     let pal = Palette.fallback()
     let all_chip = picker_chip_id(.All)
     let image_chip = picker_chip_id(.Url)
-    assert motion_style_of(w, all_chip).bg == .Some(pal.accent.ui())
+    assert motion_style_of(w, all_chip).bg == .Some(pal.selected.ui())
     assert motion_style_of(w, image_chip).bg == .Some(pal.surface.ui())
 
     ui.dispatch_with(mut w, mut s, Msg.Filter(.Url), draw_picker, on_picker)
@@ -606,21 +494,21 @@ test "filter indicator fills morph with SNAP timings and chip hover and press an
     let _ = motion_engine_tick(mut w, mut s, mut sh, 100_000_000u64)
     let old_bg = motion_shown_style(w, all_chip).bg
     let new_bg = motion_shown_style(w, image_chip).bg
-    assert old_bg != .Some(pal.accent.ui())
+    assert old_bg != .Some(pal.selected.ui())
     assert old_bg != .Some(pal.surface.ui())
     assert new_bg != .Some(pal.surface.ui())
-    assert new_bg != .Some(pal.accent.ui())
+    assert new_bg != .Some(pal.selected.ui())
     let _ = motion_engine_tick(mut w, mut s, mut sh, 600_000_000u64)
     assert motion_shown_style(w, all_chip).bg == .Some(pal.surface.ui())
-    assert motion_shown_style(w, image_chip).bg == .Some(pal.accent.ui())
+    assert motion_shown_style(w, image_chip).bg == .Some(pal.selected.ui())
     assert !w.wants_frame()
-    assert motion_style_of(w, all_chip).transition == .Curve(FILTER_OUT_SPRING)
+    assert motion_style_of(w, all_chip).transition == .Curve(HOVER_SPRING)
     assert motion_style_of(w, image_chip).transition == .Curve(FILTER_IN_SPRING)
 
     // Reduced keeps fill fades but drops geometry; Instant snaps.
     let sr = motion_boot(motion_plain_entries())
     let shr = ui.Window.headless(ui.tokens.Theme.Dark)
-    let wr = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let wr = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     wr.prefer(.Reduced)
     let _ = wr.step_with(sr, mut shr, ui.OutlineText {}, draw_picker)
     ui.dispatch_with(mut wr, mut sr, Msg.Filter(.Url), draw_picker, on_picker)
@@ -628,25 +516,25 @@ test "filter indicator fills morph with SNAP timings and chip hover and press an
     let _ = motion_step(mut wr, sr, mut shr)
     let _ = motion_engine_tick(mut wr, mut sr, mut shr, 100_000_000u64)
     assert motion_shown_style(wr, image_chip).bg != .Some(pal.surface.ui())
-    assert motion_shown_style(wr, image_chip).bg != .Some(pal.accent.ui())
+    assert motion_shown_style(wr, image_chip).bg != .Some(pal.selected.ui())
     assert !wr.motion.has_track(image_chip, .Scale)
 
     let si = motion_boot(motion_plain_entries())
     let shi = ui.Window.headless(ui.tokens.Theme.Dark)
-    let wi = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let wi = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     wi.prefer(.Instant)
     let _ = wi.step_with(si, mut shi, ui.OutlineText {}, draw_picker)
     ui.dispatch_with(mut wi, mut si, Msg.Filter(.Url), draw_picker, on_picker)
     wi.invalidate()
     let _ = motion_step(mut wi, si, mut shi)
-    assert motion_style_of(wi, image_chip).bg == .Some(pal.accent.ui())
+    assert motion_style_of(wi, image_chip).bg == .Some(pal.selected.ui())
     assert motion_style_of(wi, all_chip).bg == .Some(pal.surface.ui())
     assert wi.motion.items.len() == 0u64
     assert !wi.wants_frame()
 
     // Chip hover fill animates; ink stays snapped; press scales to PRESS_SCALE and settles back.
     let sh2 = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w2 = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w2 = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w2.prefer(.Full)
     let s2 = motion_boot(motion_plain_entries())
     let _ = w2.step_with(s2, mut sh2, ui.OutlineText {}, draw_picker)
@@ -686,7 +574,7 @@ test "filter indicator fills morph with SNAP timings and chip hover and press an
 test "row removal fades the departing row in 150 ms, reflows neighbors on REFLOW curves, and settles by 400 ms" {
     let s = motion_boot(motion_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
     let pal = Palette.fallback()
@@ -712,7 +600,7 @@ test "row removal fades the departing row in 150 ms, reflows neighbors on REFLOW
 
     // Selection and focus fill/text snap on the input frame while neighbor reflow is still live.
     ui.dispatch_with(mut w, mut s, Msg.Select(1u64), draw_picker, on_picker)
-    ui.dispatch_with(mut w, mut s, Msg.FocusEnter(.Row(0u64)), draw_picker, on_picker)
+    ui.dispatch_with(mut w, mut s, Msg.FocusEnter(.Row(1u64)), draw_picker, on_picker)
     w.invalidate()
     let _ = motion_step(mut w, s, mut sh)
     assert s.selected_id() == .Some(2u64)
@@ -747,7 +635,7 @@ test "row removal fades the departing row in 150 ms, reflows neighbors on REFLOW
     for pref in [ui.MotionPref.Reduced, ui.MotionPref.Instant] {
         let sr = motion_boot(motion_entries())
         let shr = ui.Window.headless(ui.tokens.Theme.Dark)
-        let wr = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+        let wr = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
         wr.prefer(pref)
         let _ = wr.step_with(sr, mut shr, ui.OutlineText {}, draw_picker)
         let before_reduced = motion_rect(wr, moving)
@@ -777,7 +665,7 @@ test "row removal fades the departing row in 150 ms, reflows neighbors on REFLOW
     // Query updates cancel removal motion and snap immediately.
     let sq = motion_boot(motion_entries())
     let shq = ui.Window.headless(ui.tokens.Theme.Dark)
-    let wq = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let wq = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     wq.prefer(.Full)
     let _ = wq.step_with(sq, mut shq, ui.OutlineText {}, draw_picker)
     sq.apply_delete_result(3u64, true)
@@ -798,7 +686,7 @@ test "image reveal fades and scales once with SWIFT enter and snaps under reduce
     entries.push(motion_image_entry(10u64))
     let s = motion_boot(move entries)
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
     assert w.slab.v.decl.find(motion_preview_stage_id()) is .None
@@ -845,7 +733,7 @@ test "image reveal fades and scales once with SWIFT enter and snaps under reduce
     sr.apply_search(move rr, .First)
     sr.pending_search = .None
     let shr = ui.Window.headless(ui.tokens.Theme.Dark)
-    let wr = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let wr = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     wr.prefer(.Reduced)
     let _ = wr.step_with(sr, mut shr, ui.OutlineText {}, draw_picker)
     let _ = sr.mark_preview_fetching()
@@ -879,7 +767,7 @@ test "image reveal fades and scales once with SWIFT enter and snaps under reduce
     si.apply_search(move r2, .First)
     si.pending_search = .None
     let shi = ui.Window.headless(ui.tokens.Theme.Dark)
-    let wi = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let wi = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     wi.prefer(.Instant)
     let _ = wi.step_with(si, mut shi, ui.OutlineText {}, draw_picker)
     let _ = si.mark_preview_fetching()
@@ -907,10 +795,10 @@ test "loading indicator appears after 150 ms stays 300 ms and stops on settle" {
     s.apply_search(move results, .First)
     s.pending_search = .None
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
-    let loading_id = ui.key("root").child("body").child("preview").child("thumb_loading")
+    let loading_id = ui.key("window").child("root").child("body").child("preview").child("thumb_state").child("thumb_loading")
     let thumb = motion_preview_thumb_id(10u64)
     assert w.slab.v.decl.find(loading_id) is .None
     assert s.motion.needs_frame()
@@ -953,7 +841,7 @@ test "loading indicator appears after 150 ms stays 300 ms and stops on settle" {
     s2.apply_search(move results2, .First)
     s2.pending_search = .None
     let sh2 = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w2 = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w2 = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w2.prefer(.Reduced)
     let _ = w2.step_with(s2, mut sh2, ui.OutlineText {}, draw_picker)
     let _ = motion_tick(mut w2, mut s2, mut sh2, 100_000_000u64)
@@ -979,7 +867,7 @@ test "loading indicator appears after 150 ms stays 300 ms and stops on settle" {
     s3.apply_search(move results3, .First)
     s3.pending_search = .None
     let sh3 = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w3 = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w3 = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w3.prefer(.Instant)
     let _ = w3.step_with(s3, mut sh3, ui.OutlineText {}, draw_picker)
     assert (motion_node_text(w3, loading_id) ?? "") == PREVIEW_LOADING_IMAGE
@@ -999,63 +887,31 @@ test "loading indicator appears after 150 ms stays 300 ms and stops on settle" {
     assert w3.slab.v.decl.find(thumb) is .Some(_)
 }
 
-test "focus marker and regex error fade with their settled tokens and snap on instant" {
-    // Focus marker LEAD fade on chip/row change.
-    let s = motion_boot(motion_plain_entries())
-    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
-    w.prefer(.Full)
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
+test "focus dot snaps visible immediately and regex error fades with its settled token" {
+    // Focus dot appears on the input frame in every motion preference; no fade-in.
+    for pref in [ui.MotionPref.Full, ui.MotionPref.Reduced, ui.MotionPref.Instant] {
+        let s = motion_boot(motion_plain_entries())
+        let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+        let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+        w.prefer(pref)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
+        ui.dispatch_with(mut w, mut s, Msg.FocusEnter(.Row(1u64)), draw_picker, on_picker)
+        w.invalidate()
+        let _ = motion_step(mut w, s, mut sh)
+        assert s.focus_target == FocusTarget.Row(1u64)
+        assert focus_dot_alpha(w, motion_row_surface_id(1u64), ROW_FOCUS_DOT_SIZE) == 1.0
+        assert !s.motion.needs_frame()
+        assert !w.wants_frame()
+    }
     let pal = Palette.fallback()
-    ui.dispatch_with(mut w, mut s, Msg.FocusEnter(.Row(1u64)), draw_picker, on_picker)
-    w.invalidate()
-    let _ = motion_step(mut w, s, mut sh)
-    assert s.motion.needs_frame()
-    let listpane_node = w.slab.v.decl.find(motion_listpane_id()) ?? ui.NO_NODE
-    let start_a = focus_paint_alpha(w, listpane_node)
-    let _ = motion_tick(mut w, mut s, mut sh, 75_000_000u64)
-    let mid_a = focus_paint_alpha(w, listpane_node)
-    assert mid_a > 0.0
-    assert mid_a < 1.0
-    if start_a >= 0.0 { assert start_a == 0.0 }
-    let _ = motion_tick(mut w, mut s, mut sh, 170_000_000u64)
-    assert focus_paint_alpha(w, listpane_node) == 1.0
-    assert !s.motion.needs_frame()
-    assert !w.wants_frame()
-
-    // Reduced still fades opacity; Instant snaps.
-    let sr = motion_boot(motion_plain_entries())
-    let shr = ui.Window.headless(ui.tokens.Theme.Dark)
-    let wr = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
-    wr.prefer(.Reduced)
-    let _ = wr.step_with(sr, mut shr, ui.OutlineText {}, draw_picker)
-    ui.dispatch_with(mut wr, mut sr, Msg.FocusEnter(.Row(1u64)), draw_picker, on_picker)
-    wr.invalidate()
-    let _ = motion_step(mut wr, sr, mut shr)
-    let node_r = wr.slab.v.decl.find(motion_listpane_id()) ?? ui.NO_NODE
-    let _ = motion_tick(mut wr, mut sr, mut shr, 75_000_000u64)
-    let mid_r = focus_paint_alpha(wr, node_r)
-    assert mid_r > 0.0
-    assert mid_r < 1.0
-    let si = motion_boot(motion_plain_entries())
-    let shi = ui.Window.headless(ui.tokens.Theme.Dark)
-    let wi = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
-    wi.prefer(.Instant)
-    let _ = wi.step_with(si, mut shi, ui.OutlineText {}, draw_picker)
-    ui.dispatch_with(mut wi, mut si, Msg.FocusEnter(.Row(1u64)), draw_picker, on_picker)
-    wi.invalidate()
-    let _ = motion_step(mut wi, si, mut shi)
-    let node_i = wi.slab.v.decl.find(motion_listpane_id()) ?? ui.NO_NODE
-    assert focus_paint_alpha(wi, node_i) == 1.0
-    assert !si.motion.needs_frame()
 
     // Regex error SWIFT fade.
     let se = motion_boot(motion_plain_entries())
     let she = ui.Window.headless(ui.tokens.Theme.Dark)
-    let we = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let we = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     we.prefer(.Full)
     let _ = we.step_with(se, mut she, ui.OutlineText {}, draw_picker)
-    let mode_id = ui.key("root").child("filters").child("mode")
+    let mode_id = ui.key("window").child("root").child("filters").child("mode")
     se.search_mode = .Regex
     se.regex_error = .Some("unclosed character class")
     we.invalidate()
@@ -1074,7 +930,7 @@ test "focus marker and regex error fade with their settled tokens and snap on in
 
     let sei = motion_boot(motion_plain_entries())
     let shei = ui.Window.headless(ui.tokens.Theme.Dark)
-    let wei = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let wei = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     wei.prefer(.Instant)
     let _ = wei.step_with(sei, mut shei, ui.OutlineText {}, draw_picker)
     sei.search_mode = .Regex
@@ -1087,8 +943,6 @@ test "focus marker and regex error fade with their settled tokens and snap on in
 
 test "settled motion tokens use the specified durations and zero bounce" {
     assert PANEL_SPRING == motion.Spring { duration: 0.17, bounce: 0.0 }
-    assert SELECTION_LEAD_SPRING == motion.LEAD.enter
-    assert SELECTION_TRAIL_SPRING == motion.TRAIL.enter
     assert PREVIEW_GHOST_SPRING == motion.SWIFT.exit
     assert FILTER_IN_SPRING == motion.SNAP.enter
     assert FILTER_OUT_SPRING == motion.SNAP.exit
@@ -1104,14 +958,13 @@ test "settled motion tokens use the specified durations and zero bounce" {
     assert IMAGE_REVEAL_SPRING == motion.SWIFT.enter
     assert STATUS_SPRING == motion.SWIFT.enter
     assert PRESS_SPRING == motion.Spring { duration: 0.14, bounce: 0.0 }
-    assert FOCUS_SPRING == motion.LEAD.enter
+    assert HOVER_SPRING == motion.LEAD.enter
     assert REGEX_ERROR_SPRING == motion.SWIFT.enter
     assert LOADING_DELAY_NS == 150_000_000u64
     assert LOADING_MIN_SHOWN_NS == 300_000_000u64
     assert PANEL_HORIZON_NS <= 180_000_000u64
     assert PANEL_SCALE_FROM >= 0.98
     assert PANEL_RISE == 6.0
-    assert SELECTION_MAX_NS <= 400_000_000u64
     assert REDUCED_FADE_SPRING.duration >= 0.12
     assert REDUCED_FADE_SPRING.duration <= 0.18
     assert REDUCED_FADE_HORIZON_NS <= 180_000_000u64
@@ -1121,7 +974,7 @@ test "theme switches resize and scroll tracking land in the input frame under fu
     // Theme switch while a fill transition is live snaps every style.
     let s = motion_boot(motion_plain_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
     let theme_chip_rect = motion_rect(w, picker_chip_id(.Url))
@@ -1136,7 +989,7 @@ test "theme switches resize and scroll tracking land in the input frame under fu
     w.invalidate()
     let _ = motion_step(mut w, s, mut sh)
     let light = Palette.fallback_for(.Light)
-    assert motion_style_of(w, ui.key("root")).bg == .Some(light.base.ui())
+    assert motion_style_of(w, ui.key("window").child("root")).bg == .Some(light.base.ui())
     assert motion_style_of(w, picker_chip_id(.Url)).bg == .Some(light.hover.ui())
     assert motion_style_of(w, picker_row_id(1u64)).bg == .Some(light.selected.ui())
     assert w.motion.items.len() == 0u64
@@ -1146,27 +999,25 @@ test "theme switches resize and scroll tracking land in the input frame under fu
     // Resize snaps geometry and marker position without layout/reflow motion.
     let sr = motion_boot(motion_plain_entries())
     let shr = ui.Window.headless(ui.tokens.Theme.Dark)
-    let wr = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let wr = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     wr.prefer(.Full)
     let _ = wr.step_with(sr, mut shr, ui.OutlineText {}, draw_picker)
     wr.input_with(mut sr, ui.Input.Key { key: .Down, mods: ui.Mods {} }, draw_picker, on_picker)
     wr.invalidate()
     let _ = motion_step(mut wr, sr, mut shr)
-    let _ = motion_tick(mut wr, mut sr, mut shr, 50_000_000u64)
-    assert motion_marker_y(wr) > MARKER_Y
-    assert motion_marker_y(wr) < MARKER_Y + PICKER_ROW_HEIGHT
+    assert wr.slab.v.decl.find(motion_row_check_id(2u64)) is .Some(_)
     let _ = sr.resize(320.0, 280.0)
     wr.input_with(mut sr, ui.Input.Resize { width: 320.0, height: 280.0 }, draw_picker, on_picker)
     wr.invalidate()
     let _ = motion_step(mut wr, sr, mut shr)
     assert sr.layout.preview_mode is .Collapsed
-    assert motion_marker_y(wr) == MARKER_Y + PICKER_ROW_HEIGHT
-    assert motion_marker_h(wr) == MARKER_HEIGHT
+    assert sr.selected_id() == .Some(2u64)
+    assert wr.slab.v.decl.find(motion_row_check_id(2u64)) is .Some(_)
     assert wr.motion.items.len() == 0u64
     assert !sr.motion.needs_frame()
     assert !wr.wants_frame()
 
-    // Scroll tracking is immediate: the marker moves with the list offset.
+    // Scroll tracking is immediate: the selected row surface moves with the list offset.
     let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(24u64)
     for i in 0..24u64 {
         entries.push(motion_entry(i + 1u64, .Text, "entry ${i + 1u64}", false))
@@ -1180,16 +1031,15 @@ test "theme switches resize and scroll tracking land in the input frame under fu
     ws.invalidate()
     let _ = motion_step(mut ws, ss, mut shs)
     let _ = motion_tick(mut ws, mut ss, mut shs, 500_000_000u64)
-    let list_rect = motion_rect(ws, motion_listpane_id())
-    assert motion_marker_y(ws) == MARKER_Y + 5.0 * PICKER_ROW_HEIGHT
-    let _ = list_rect
+    assert ws.slab.v.decl.find(motion_row_check_id(6u64)) is .Some(_)
+    let before_y = motion_rect(ws, motion_row_surface_id(6u64)).y
     let _ = ss.list.scroll_to(ui.engine.units(80.0))
     ws.invalidate()
     let _ = motion_step(mut ws, ss, mut shs)
     let offset_pts = ui.engine.points(ss.list.offset())
     assert offset_pts > 0.0
-    assert motion_marker_y(ws) == MARKER_Y + 5.0 * PICKER_ROW_HEIGHT - offset_pts
-    assert motion_marker_h(ws) == MARKER_HEIGHT
+    let after_y = motion_rect(ws, motion_row_surface_id(6u64)).y
+    assert ((before_y - after_y) - offset_pts).abs() < 0.01
     assert ws.motion.items.len() == 0u64
     assert !ss.motion.needs_frame()
     assert !ws.wants_frame()
@@ -1198,7 +1048,7 @@ test "theme switches resize and scroll tracking land in the input frame under fu
 test "rapid actions retarget without blocking selection input or closing" {
     let s = motion_boot(motion_plain_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
     w.input_with(mut s, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
     let _ = motion_step(mut w, s, mut sh)
@@ -1213,7 +1063,7 @@ test "rapid actions retarget without blocking selection input or closing" {
     assert s.filter is .Pinned
     assert s.visible.len() == 2u64
     assert s.selected_id() == .Some(3u64)
-    assert motion_marker_y(w) == MARKER_Y
+    assert w.slab.v.decl.find(motion_row_check_id(3u64)) is .Some(_)
     let _ = motion_tick(mut w, mut s, mut sh, 80_000_000u64)
     // Selection stays responsive while the prior fill transition is still settling.
     w.input_with(mut s, ui.Input.Key { key: .Down, mods: ui.Mods {} }, draw_picker, on_picker)
@@ -1231,15 +1081,15 @@ test "rapid actions retarget without blocking selection input or closing" {
     assert s.run_state is .Closing
     assert s.last_action is .Some("close")
     assert s.motion.panel_phase is .Settled
-    assert motion_style_of(w, ui.key("root")).fade_exit == false
+    assert motion_style_of(w, ui.key("window").child("root")).fade_exit == false
 }
 
 test "panel 6 pt rise is Paint-only FLIP with constant root padding and layout" {
     let s = motion_boot(motion_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = motion_open_armed(mut s, mut sh, .Full)
-    let root = ui.key("root")
-    let section = ui.key("root").child("filters")
+    let root = ui.key("window").child("root")
+    let section = ui.key("window").child("root").child("filters")
     let root_node = w.slab.v.decl.find(root) ?? ui.NO_NODE
     let pad_top = w.slab.v.decl.pad[root_node.to_u64()].top
     let pad_bottom = w.slab.v.decl.pad[root_node.to_u64()].bottom
@@ -1301,13 +1151,13 @@ test "panel 6 pt rise is Paint-only FLIP with constant root padding and layout" 
     assert !sr.motion.needs_frame()
 }
 
-test "image preview ghost keeps its upload until SWIFT exit expires then releases it" {
+test "image preview switches release the old upload immediately when leaving images" {
     let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(2u64)
     entries.push(motion_image_entry(10u64))
     entries.push(motion_entry(11u64, .Text, "next note", false))
     let s = motion_boot(move entries)
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
     let _ = s.mark_preview_fetching()
@@ -1327,93 +1177,39 @@ test "image preview ghost keeps its upload until SWIFT exit expires then release
     w.invalidate()
     let _ = motion_step(mut w, s, mut sh)
     assert s.selected_id() == .Some(11u64)
-    let ghost = motion_preview_ghost_id()
-    assert w.slab.v.decl.find(ghost) is .Some(_)
-    assert w.slab.v.decl.find(ghost.child("ghost_thumb")) is .Some(_)
-    assert s.take_stale_images().len() == 0u64
-    let _ = motion_tick(mut w, mut s, mut sh, 80_000_000u64)
-    assert w.slab.v.decl.find(ghost) is .Some(_)
-    assert s.take_stale_images().len() == 0u64
-    let _ = motion_tick(mut w, mut s, mut sh, 160_000_000u64)
-    assert w.slab.v.decl.find(ghost) is .None
+    assert w.slab.v.decl.find(motion_preview_ghost_id()) is .None
     let stale = s.take_stale_images()
     assert stale.len() == 1u64
     assert stale[0u64] == old_image
-    assert s.take_stale_images().len() == 0u64
-    let _ = motion_tick(mut w, mut s, mut sh, 500_000_000u64)
     assert !s.motion.needs_frame()
     assert !w.wants_frame()
 }
 
-test "key repeat snaps the selection marker and preview with no outgoing preview ghost" {
+test "key repeat snaps selection and text preview with no outgoing preview ghost" {
     let s = motion_boot(motion_plain_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
     w.input_with(mut s, ui.Input.Key { key: .Down, mods: ui.Mods {} }, draw_picker, on_picker)
     w.invalidate()
     let _ = motion_step(mut w, s, mut sh)
     assert s.selected_id() == .Some(2u64)
-    assert w.slab.v.decl.find(motion_preview_ghost_id()) is .Some(_)
-    let _ = motion_tick(mut w, mut s, mut sh, 40_000_000u64)
-    assert motion_marker_y(w) > MARKER_Y
-    assert motion_marker_y(w) < MARKER_Y + PICKER_ROW_HEIGHT
+    assert w.slab.v.decl.find(motion_preview_ghost_id()) is .None
+    assert w.slab.v.decl.find(motion_row_check_id(2u64)) is .Some(_)
     ui.dispatch_with(mut w, mut s, Msg.DownRepeat, draw_picker, on_picker)
     w.invalidate()
     let _ = motion_step(mut w, s, mut sh)
     assert s.selected_id() == .Some(3u64)
-    assert motion_marker_y(w) == MARKER_Y + 2.0 * PICKER_ROW_HEIGHT
-    assert motion_marker_h(w) == MARKER_HEIGHT
+    assert w.slab.v.decl.find(motion_row_check_id(2u64)) is .None
+    assert w.slab.v.decl.find(motion_row_check_id(3u64)) is .Some(_)
     assert w.slab.v.decl.find(motion_preview_ghost_id()) is .None
     assert (motion_node_text(w, motion_preview_text_id()) ?? "") == "third note"
     assert !s.motion.needs_frame()
     assert !w.wants_frame()
 }
 
-test "rapid interruptions preserve focus and regex error pose without snapping" {
-    let s = motion_boot(motion_plain_entries())
-    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
-    w.prefer(.Full)
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
-    let node = w.slab.v.decl.find(motion_listpane_id()) ?? ui.NO_NODE
-    ui.dispatch_with(mut w, mut s, Msg.FocusEnter(.Row(1u64)), draw_picker, on_picker)
-    w.invalidate()
-    let _ = motion_step(mut w, s, mut sh)
-    let _ = motion_tick(mut w, mut s, mut sh, 40_000_000u64)
-    let focus_mid = focus_paint_alpha_any(w, node)
-    assert focus_mid > 0.0
-    assert focus_mid < 1.0
-    ui.dispatch_with(mut w, mut s, Msg.FocusEnter(.Row(2u64)), draw_picker, on_picker)
-    w.invalidate()
-    let _ = motion_step(mut w, s, mut sh)
-    let focus_hold = focus_paint_alpha_any(w, node)
-    assert (focus_hold - focus_mid).abs() < 0.001
-    assert focus_hold > 0.0
-    assert focus_hold < 1.0
-    let _ = motion_tick(mut w, mut s, mut sh, 80_000_000u64)
-    let focus_before_leave = focus_paint_alpha_any(w, node)
-    assert focus_before_leave != focus_hold
-    assert focus_before_leave > 0.0
-    assert focus_before_leave < 1.0
-    ui.dispatch_with(mut w, mut s, Msg.FocusLeave(.Row(2u64)), draw_picker, on_picker)
-    w.invalidate()
-    let _ = motion_step(mut w, s, mut sh)
-    ui.dispatch_with(mut w, mut s, Msg.FocusEnter(.Row(1u64)), draw_picker, on_picker)
-    w.invalidate()
-    let _ = motion_step(mut w, s, mut sh)
-    let focus_reenter = focus_paint_alpha(w, node)
-    assert (focus_reenter - focus_before_leave).abs() < 0.001
-    let _ = motion_tick(mut w, mut s, mut sh, 120_000_000u64)
-    let focus_after = focus_paint_alpha(w, node)
-    assert focus_after != focus_reenter
-    assert focus_after > 0.0
-    assert focus_after < 1.0
-    let _ = motion_tick(mut w, mut s, mut sh, 300_000_000u64)
-    assert focus_paint_alpha(w, node) == 1.0
-    assert !s.motion.needs_frame()
-
+test "rapid regex error interruptions preserve pose without snapping" {
     let em = PickerMotion.new()
     assert em.error_pose(0u64, .Full, false) == 0.0
     assert em.error_pose(0u64, .Full, true) == 0.0
@@ -1442,7 +1238,7 @@ test "rapid interruptions preserve focus and regex error pose without snapping" 
 test "rapid row removals and preview swaps preserve ghost pose and velocity" {
     let s = motion_boot(motion_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
     let ghost = motion_row_ghost_layer_id()
@@ -1467,35 +1263,17 @@ test "rapid row removals and preview swaps preserve ghost pose and velocity" {
 
     let sp = motion_boot(motion_entries())
     let shp = ui.Window.headless(ui.tokens.Theme.Dark)
-    let wp = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let wp = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     wp.prefer(.Full)
     let _ = wp.step_with(sp, mut shp, ui.OutlineText {}, draw_picker)
     wp.input_with(mut sp, ui.Input.Key { key: .Down, mods: ui.Mods {} }, draw_picker, on_picker)
     wp.invalidate()
     let _ = motion_step(mut wp, sp, mut shp)
     assert sp.selected_id() == .Some(2u64)
-    let preview_ghost = motion_preview_ghost_id()
-    assert wp.slab.v.decl.find(preview_ghost) is .Some(_)
-    let _ = motion_tick(mut wp, mut sp, mut shp, 50_000_000u64)
-    let preview_mid = motion_style_of(wp, preview_ghost).opacity
-    assert preview_mid > 0.0
-    assert preview_mid < 1.0
-    ui.dispatch_with(mut wp, mut sp, Msg.Select(3u64), draw_picker, on_picker)
-    wp.invalidate()
-    let _ = motion_step(mut wp, sp, mut shp)
-    assert sp.selected_id() == .Some(4u64)
-    let preview_hold = motion_style_of(wp, preview_ghost).opacity
-    assert (preview_hold - preview_mid).abs() < 0.001
-    assert preview_hold > 0.0
-    assert preview_hold < 1.0
-    let _ = motion_tick(mut wp, mut sp, mut shp, 90_000_000u64)
-    let preview_after = motion_style_of(wp, preview_ghost).opacity
-    assert preview_after < preview_hold
-    assert preview_after > 0.0
-    let _ = motion_tick(mut wp, mut sp, mut shp, 220_000_000u64)
-    assert wp.slab.v.decl.find(preview_ghost) is .None
-    let _ = motion_tick(mut wp, mut sp, mut shp, 500_000_000u64)
+    assert wp.slab.v.decl.find(motion_preview_ghost_id()) is .None
+    assert (motion_node_text(wp, motion_preview_text_id()) ?? "") == "https://example.com"
     assert !sp.motion.needs_frame()
+    assert !wp.wants_frame()
 }
 
 test "reduced motion caps opacity and color fades to 120-180 ms and drops movement" {
@@ -1508,13 +1286,13 @@ test "reduced motion caps opacity and color fades to 120-180 ms and drops moveme
     // Status fade appears over the capped window and never rises or moves.
     let s = motion_boot(motion_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Reduced)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
     s.apply_copy_result(false)
     w.invalidate()
     let _ = motion_step(mut w, s, mut sh)
-    let status_id = ui.key("root").child("footer").child("status")
+    let status_id = ui.key("window").child("root").child("footer").child("status")
     assert motion_style_of(w, status_id).fade_enter
     assert motion_style_of(w, status_id).enter_dy == 0.0
     let status_start = motion_alpha(w, status_id)
@@ -1533,7 +1311,7 @@ test "reduced motion caps opacity and color fades to 120-180 ms and drops moveme
     // Filter fill and hover fade within the window; scale snaps instead of animating.
     let sf = motion_boot(motion_plain_entries())
     let shf = ui.Window.headless(ui.tokens.Theme.Dark)
-    let wf = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let wf = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     wf.prefer(.Reduced)
     let _ = wf.step_with(sf, mut shf, ui.OutlineText {}, draw_picker)
     let pal = Palette.fallback()
@@ -1545,9 +1323,9 @@ test "reduced motion caps opacity and color fades to 120-180 ms and drops moveme
     let _ = motion_engine_tick(mut wf, mut sf, mut shf, 60_000_000u64)
     let fill_mid = motion_shown_style(wf, url_chip).bg
     assert fill_mid != .Some(pal.surface.ui())
-    assert fill_mid != .Some(pal.accent.ui())
+    assert fill_mid != .Some(pal.selected.ui())
     let _ = motion_engine_tick(mut wf, mut sf, mut shf, 180_000_000u64)
-    assert motion_shown_style(wf, url_chip).bg == .Some(pal.accent.ui())
+    assert motion_shown_style(wf, url_chip).bg == .Some(pal.selected.ui())
     assert !wf.wants_frame()
     let chip_rect = motion_rect(wf, url_chip)
     wf.input_with(mut sf, ui.Input.Move { x: chip_rect.x + chip_rect.w * 0.5, y: chip_rect.y + chip_rect.h * 0.5 }, draw_picker, on_picker)
@@ -1555,43 +1333,32 @@ test "reduced motion caps opacity and color fades to 120-180 ms and drops moveme
     assert motion_style_of(wf, url_chip).transition == .Curve(REDUCED_STYLE_FADE_SPRING)
     let _ = motion_engine_tick(mut wf, mut sf, mut shf, 240_000_000u64)
     let hover_mid = motion_shown_style(wf, url_chip).bg
-    assert hover_mid != .Some(pal.accent.ui())
-    assert hover_mid != .Some(pal.hover.ui())
+    assert hover_mid != .Some(pal.selected.ui())
+    assert hover_mid != .Some(pal.pressed.ui())
     let _ = motion_engine_tick(mut wf, mut sf, mut shf, 360_000_000u64)
-    assert motion_shown_style(wf, url_chip).bg == .Some(pal.hover.ui())
+    assert motion_shown_style(wf, url_chip).bg == .Some(pal.pressed.ui())
     wf.input_with(mut sf, ui.Input.Down { x: chip_rect.x + chip_rect.w * 0.5, y: chip_rect.y + chip_rect.h * 0.5 }, draw_picker, on_picker)
     let _ = motion_step(mut wf, sf, mut shf)
     assert sf.pressed == .Some(url_chip)
     assert motion_style_of(wf, url_chip).scale == PRESS_SCALE
     assert !wf.motion.has_track(url_chip, .Scale)
-    let _ = motion_engine_tick(mut wf, mut sf, mut shf, 420_000_000u64)
-    let press_mid = motion_shown_style(wf, url_chip).bg
-    assert press_mid != .Some(pal.hover.ui())
-    assert press_mid != .Some(pal.pressed.ui())
-    let _ = motion_engine_tick(mut wf, mut sf, mut shf, 540_000_000u64)
     assert motion_shown_style(wf, url_chip).bg == .Some(pal.pressed.ui())
     assert motion_shown_style(wf, url_chip).scale == PRESS_SCALE
     assert !wf.wants_frame()
 
-    // Focus and regex error fade opacity within the capped window and snap geometry.
+    // Focus dots snap visible under reduced motion; only a genuinely unfocused target hides them.
     let sk = motion_boot(motion_plain_entries())
     let shk = ui.Window.headless(ui.tokens.Theme.Dark)
-    let wk = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let wk = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     wk.prefer(.Reduced)
     let _ = wk.step_with(sk, mut shk, ui.OutlineText {}, draw_picker)
     ui.dispatch_with(mut wk, mut sk, Msg.FocusEnter(.Row(1u64)), draw_picker, on_picker)
     wk.invalidate()
     let _ = motion_step(mut wk, sk, mut shk)
-    let node = wk.slab.v.decl.find(motion_listpane_id()) ?? ui.NO_NODE
-    let _ = motion_tick(mut wk, mut sk, mut shk, 60_000_000u64)
-    let focus_mid = focus_paint_alpha(wk, node)
-    assert focus_mid > 0.0
-    assert focus_mid < 1.0
-    let _ = motion_tick(mut wk, mut sk, mut shk, 180_000_000u64)
-    assert focus_paint_alpha(wk, node) == 1.0
+    assert focus_dot_alpha(wk, motion_row_surface_id(1u64), ROW_FOCUS_DOT_SIZE) == 1.0
     assert !sk.motion.needs_frame()
 
-    // Loading text fades in within the same capped window and never moves.
+    // Loading text appears on schedule and stays in place without movement.
     let sl = PickerState.new(Palette.fallback())
     let entries_l: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
     entries_l.push(motion_image_entry(10u64))
@@ -1599,26 +1366,17 @@ test "reduced motion caps opacity and color fades to 120-180 ms and drops moveme
     sl.apply_search(move results_l, .First)
     sl.pending_search = .None
     let shl = ui.Window.headless(ui.tokens.Theme.Dark)
-    let wl = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let wl = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     wl.prefer(.Reduced)
     let _ = wl.step_with(sl, mut shl, ui.OutlineText {}, draw_picker)
-    let loading_id = ui.key("root").child("body").child("preview").child("thumb_loading")
+    let loading_id = ui.key("window").child("root").child("body").child("preview").child("thumb_state").child("thumb_loading")
     let _ = motion_tick(mut wl, mut sl, mut shl, 150_000_000u64)
     assert (motion_node_text(wl, loading_id) ?? "") == PREVIEW_LOADING_IMAGE
-    assert motion_style_of(wl, loading_id).fade_enter
     assert motion_style_of(wl, loading_id).enter_dy == 0.0
-    let loading_start = motion_alpha(wl, loading_id)
-    assert loading_start == 0.0
-    let _ = motion_tick(mut wl, mut sl, mut shl, 210_000_000u64)
-    let loading_mid = motion_alpha(wl, loading_id)
-    assert loading_mid > loading_start
-    assert loading_mid < 1.0
     assert !wl.motion.has_track(loading_id, .Y)
     let _ = motion_tick(mut wl, mut sl, mut shl, 330_000_000u64)
-    let loading_late = motion_alpha(wl, loading_id)
-    assert loading_late > 0.999
-    assert loading_late <= 1.0
-    assert !wl.wants_frame()
+    assert (motion_node_text(wl, loading_id) ?? "") == PREVIEW_LOADING_IMAGE
+    assert !wl.motion.has_track(loading_id, .Y)
 
     let em = PickerMotion.new()
     assert em.error_pose(0u64, .Reduced, false) == 0.0
@@ -1637,7 +1395,7 @@ test "image reveal does not replay when the preview pane hides and shows or resi
     entries.push(motion_image_entry(10u64))
     let s = motion_boot(move entries)
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
     let _ = s.mark_preview_fetching()
@@ -1728,7 +1486,7 @@ test "image reveal does not replay when the preview pane hides and shows or resi
 test "deleting a filtered-out or pending entry spawns no ghost or reflow and preserves selection and preview" {
     let s = motion_boot(motion_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
     ui.dispatch_with(mut w, mut s, Msg.Filter(.Text), draw_picker, on_picker)
@@ -1763,7 +1521,7 @@ test "deleting a filtered-out or pending entry spawns no ghost or reflow and pre
     assert motion_style_of(w, motion_row_slot_id(5u64)).transition == .Snap
     assert motion_style_of(w, picker_row_id(1u64)).bg == .Some(pal.selected.ui())
     assert (motion_node_text(w, motion_preview_text_id()) ?? "") == preview_before
-    assert (motion_node_text(w, ui.key("root").child("footer").child("status")) ?? "") == STATUS_DELETED
+    assert (motion_node_text(w, ui.key("window").child("root").child("footer").child("status")) ?? "") == STATUS_DELETED
     assert !s.motion.needs_frame()
 
     // Entry id 999 is pending / no longer present at all.

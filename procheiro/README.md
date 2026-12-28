@@ -35,31 +35,37 @@ reuses a running server or auto-starts `procheiro serve` detached in the backgro
   and invoke its test-only shim harness mode (`PROCHEIRO_HARNESS_MODE=1`).
 - `build.sh` / `verify.sh` – isolated workspace builder and safe check/preview front door, driven by the repository Nix flake (`nix develop`, `nix build`, `nix flake check`, `nix run .#<app>`).
 
-The picker draws a responsive, opaque, borderless `FloatingPanel` with exclusive
-keyboard on the Overlay layer and Geist type. Layout is a pure function of viewport
+The picker draws a responsive, borderless `FloatingPanel` with exclusive keyboard
+on the Overlay layer and Geist type: a transparent 14 pt outer margin frames an
+opaque rounded base card with one soft exterior shadow, and search/filter/list/
+preview surfaces sit as borderless plates. Layout is a pure function of viewport
 size: Side, Stacked, or Collapsed preview chosen from content space, with a 40 pt
 filter row, 3×2 grid, or `Filter: <active>` trigger fallback at narrow or short
-viewports; the footer drops in fallback and the root scrolls vertically when needed.
-Sheets host preview in Collapsed and filters in fallback. Rows and controls keep at
-least 40×40 pt targets, rows are single-line targets with measured truncation, and
-there is no horizontal scroll. `PROCHEIRO_PICKER_SIZE=WxH` sets an optional logical
-initial size (invalid values fall back to the 720×480 seed; the missing-env default
-clamps to the active output frame minus 32 pt when display metrics exist).
-Compositor and programmatic size changes update layout immediately while preserving
-query, selection, focus, scroll anchor, and preview intent. `PROCHEIRO_PICKER_MOTION=full|reduced|instant`
+viewports; the footer drops in fallback and below 340 pt height, and the root
+scrolls vertically when needed. Sheets host preview in Collapsed and filters in
+fallback. Rows and controls keep at least 40×40 pt targets; rows are single-line
+targets with 36 pt visual surfaces inside 40 pt slots (4 pt gaps) inside a 4 pt
+inset list plate, with measured truncation; there is no horizontal scroll.
+Selection uses a tinted selected surface plus one accent check, focus uses a
+neutral focus dot/ink, and pointer presses keep search focused through release or
+cancel. `PROCHEIRO_PICKER_SIZE=WxH` sets an optional logical initial size (invalid
+values fall back to the 720×480 seed; the missing-env default clamps to the active
+output frame minus 32 pt when display metrics exist). Compositor and programmatic
+size changes update layout immediately while preserving query, selection, focus,
+scroll anchor, and preview intent. `PROCHEIRO_PICKER_MOTION=full|reduced|instant`
 (default `full`; invalid falls back to `full`) selects full motion, reduced fades
-without movement, or instant snapping. Typed query and result updates always land in
-the input frame. If the server socket is unavailable, the picker starts
-`procheiro serve` detached, waits with bounded readiness polling, and connects; if
-startup fails, it still opens with its unavailable status and the bounded startup
-failure reason.
+without movement, or instant snapping. Typed query/result updates, selection,
+focus cues, and text/URL preview swaps always land in the input frame. If the
+server socket is unavailable, the picker starts `procheiro serve` detached, waits
+with bounded readiness polling, and connects; if startup fails, it still opens
+with its unavailable status and the bounded startup failure reason.
 
 ## Picker environment controls
 
 | Variable | Contract |
 | --- | --- |
 | `PROCHEIRO_PICKER_SIZE=WxH` | Optional logical initial size in positive integers; invalid input falls back to the 720×480 seed; unset default clamps to output frame minus 32 pt. |
-| `PROCHEIRO_PICKER_MOTION=full\|reduced\|instant` | Default `full`; invalid falls back to `full`. Full runs panel entrance, selection marker, preview ghost, filter indicator, row reflow, image reveal, status, focus, press, hover, and regex/loading motion. Reduced keeps 120–180 ms fades only; instant snaps all state changes. |
+| `PROCHEIRO_PICKER_MOTION=full\|reduced\|instant` | Default `full`; invalid falls back to `full`. Full runs panel entrance, chip fill transitions, image reveal/ghost, row reflow, status, press, hover, and regex motion; selection checks, focus dots, text/URL previews snap. Reduced keeps 120–180 ms fades only; instant snaps all state changes. |
 | `PROCHEIRO_PICKER_TRACE=1` | Prints the startup line with layer shell, theme origin, contrast, font set, motion mode, rendered-pair validation, and logical/physical size, plus the close counters line. No clipboard payloads are logged. |
 
 There is no config file. Theme loading reads Omarchy `colors.toml` and `shell.toml`
@@ -106,8 +112,10 @@ status is at most two words and appears only after a state change.
   wrap in scrolling Geist Mono near 65 characters and break long unbroken tokens; URLs
   show once with no offline note. Text previews cap at 8192 bytes and URLs at 1024 bytes.
 - Image previews reserve `min(preview_inner_w, 640) × min(preview_content_h, 480)`,
-  aspect-fit without upscaling, and use `Loading image...` / `Image preview unavailable`
-  states. Image decode/resampling runs on the background worker task, not in drawing,
+  aspect-fit without upscaling, and use centered `Loading image…` / `Image preview unavailable`
+  states in the reserved media box. Text and URL preview swaps snap on the input frame;
+  image reveals fade/scale on the animated channel. Image decode/resampling runs on the
+  background worker task, not in drawing,
   key handling, or image upload; resize work coalesces to the latest reserved box, stale
   outcomes are rejected, the prior upload stays visible until the replacement lands,
   and uploads happen on the main loop once an outcome is accepted.

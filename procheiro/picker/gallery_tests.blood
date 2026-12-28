@@ -86,22 +86,22 @@ priv fn gallery_style_of(w: ui.Scene<Msg>, id: ui.Id) -> ui.Style {
 }
 
 priv fn gallery_chip_id(filter: FilterKind) -> ui.Id {
-    ui.key("root").child("filters").child(FilterKind.key(filter))
+    ui.key("window").child("root").child("filters").child(FilterKind.key(filter))
 }
 
-priv fn gallery_root_id() -> ui.Id { ui.key("root") }
-priv fn gallery_searchbar_id() -> ui.Id { ui.key("root").child("searchbar") }
-priv fn gallery_search_mark_id() -> ui.Id { ui.key("root").child("searchbar").child("search_focus_mark") }
-priv fn gallery_filters_id() -> ui.Id { ui.key("root").child("filters") }
-priv fn gallery_trigger_id() -> ui.Id { ui.key("root").child("filters").child("filter_trigger") }
-priv fn gallery_body_id() -> ui.Id { ui.key("root").child("body") }
-priv fn gallery_listpane_id() -> ui.Id { ui.key("root").child("body").child("listpane") }
-priv fn gallery_preview_id() -> ui.Id { ui.key("root").child("body").child("preview") }
-priv fn gallery_footer_id() -> ui.Id { ui.key("root").child("footer") }
-priv fn gallery_preview_sheet_id() -> ui.Id { ui.key("root").child("preview_sheet") }
-priv fn gallery_help_sheet_id() -> ui.Id { ui.key("root").child("help_sheet") }
+priv fn gallery_root_id() -> ui.Id { ui.key("window").child("root") }
+priv fn gallery_window_id() -> ui.Id { ui.key("window") }
+priv fn gallery_searchbar_id() -> ui.Id { ui.key("window").child("root").child("searchbar") }
+priv fn gallery_filters_id() -> ui.Id { ui.key("window").child("root").child("filters") }
+priv fn gallery_trigger_id() -> ui.Id { ui.key("window").child("root").child("filters").child("filter_trigger") }
+priv fn gallery_body_id() -> ui.Id { ui.key("window").child("root").child("body") }
+priv fn gallery_listpane_id() -> ui.Id { ui.key("window").child("root").child("body").child("listpane") }
+priv fn gallery_preview_id() -> ui.Id { ui.key("window").child("root").child("body").child("preview") }
+priv fn gallery_footer_id() -> ui.Id { ui.key("window").child("root").child("footer") }
+priv fn gallery_preview_sheet_id() -> ui.Id { ui.key("window").child("root").child("preview_sheet") }
+priv fn gallery_help_sheet_id() -> ui.Id { ui.key("window").child("root").child("help_sheet") }
 priv fn gallery_row_slot_id(entry_id: u64) -> ui.Id {
-    ui.Id.index(ui.key("root").child("body").child("listpane").child("rows"), entry_id)
+    ui.Id.index(ui.key("window").child("root").child("body").child("listpane").child("rows"), entry_id)
 }
 priv fn gallery_row_id(entry_id: u64) -> ui.Id {
     gallery_row_slot_id(entry_id).child("surface")
@@ -123,7 +123,7 @@ priv fn gallery_assert_layout(s: PickerState, w: ui.Scene<Msg>, capture: Gallery
         "grid-text" | "preview-sheet" => {
             gallery_require(layout.filter_layout is .Grid, name, "expected 3x2 filter grid")
             gallery_require(layout.preview_mode is .Collapsed, name, "expected Collapsed preview mode")
-            gallery_require(layout.show_footer, name, "expected footer in grid layout")
+            gallery_require(!layout.show_footer, name, "expected compact layout to drop the footer")
             gallery_require(!layout.root_scroll, name, "expected no root scroll")
         },
         "stacked-text" => {
@@ -135,7 +135,7 @@ priv fn gallery_assert_layout(s: PickerState, w: ui.Scene<Msg>, capture: Gallery
         "collapsed-short" => {
             gallery_require(layout.filter_layout is .Row, name, "expected filter row")
             gallery_require(layout.preview_mode is .Collapsed, name, "expected Collapsed preview mode")
-            gallery_require(layout.show_footer, name, "expected footer in collapsed layout")
+            gallery_require(!layout.show_footer, name, "expected compact layout to drop the footer")
             gallery_require(!layout.root_scroll, name, "expected no root scroll")
         },
         "side-text" | "side-image" => {
@@ -220,20 +220,20 @@ priv fn gallery_assert_selection(w: ui.Scene<Msg>, s: PickerState, capture: Gall
             return
         }
         gallery_require(s.selected < s.visible.len(), name, "selection index out of range")
+        let row_target_rect = gallery_node_rect(w, gallery_row_slot_id(selected_id), name, "selected row target")
+        gallery_require(row_target_rect.h == PICKER_ROW_HEIGHT, name, "selected row target is not a 40pt row")
         let row_rect = gallery_node_rect(w, gallery_row_id(selected_id), name, "selected row surface")
-        gallery_require(row_rect.h == PICKER_ROW_HEIGHT, name, "selected row is not a 40pt row")
-        gallery_require(gallery_rect_inside(list_rect, row_rect), name, "selected row outside list pane")
+        gallery_require(row_rect.h == PICKER_ROW_SURFACE_HEIGHT, name, "selected row surface height changed")
+        gallery_require(gallery_rect_inside(list_rect, row_target_rect), name, "selected row target outside list pane")
+        gallery_require(gallery_rect_inside(list_rect, row_rect), name, "selected row surface outside list pane")
         gallery_require(gallery_style_of(w, gallery_row_id(selected_id)).bg == .Some(pal.selected.ui()), name, "selected row does not use selected fill")
-        let listpane_node = w.slab.v.decl.find(gallery_listpane_id()) ?? ui.NO_NODE
-        let markers = 0u64
+        gallery_require(gallery_style_of(w, gallery_listpane_id()).bg == .Some(pal.surface.ui()), name, "list pane is not a surface plate")
+        let check = gallery_row_id(selected_id).child("selected_check_layer").child("selected_check")
+        gallery_require(w.slab.v.decl.find(check) is .Some(_), name, "selected row is missing its check indicator")
         for paint in w.slab.v.decl.paints {
-            if paint.node == listpane_node && paint.mark.fill == pal.accent.ui() {
-                markers += 1u64
-                gallery_require(paint.mark.at.w == MARKER_WIDTH, name, "selection marker width changed")
-                gallery_require(paint.mark.border_w == 0.0, name, "selection marker has a border")
-            }
+            gallery_require(!(paint.mark.at.w == 4.0 && paint.mark.at.h >= 16.0), name, "vertical state bar still rendered")
+            gallery_require(paint.mark.border_w == 0.0, name, "state shape has a border")
         }
-        gallery_require(markers == 1u64, name, "expected one accent selection marker")
     } else if s.list_state() is .Content && !s.preview_sheet_active() && !s.help_open {
         // Collapsed preview sheets and help sheets replace the body; otherwise content must show a list.
         gallery_require(false, name, "content state is missing its list pane")
@@ -247,22 +247,25 @@ priv fn gallery_assert_bounds_and_states(w: ui.Scene<Msg>, s: PickerState, captu
     let layout = s.layout
     let pal = s.palette
     let root = gallery_node_rect(w, gallery_root_id(), name, "root")
-    gallery_require(root.x == 0.0, name, "root x origin is not at viewport origin")
-    gallery_require(root.y == 0.0, name, "root y origin is not at viewport origin")
-    gallery_require(root.w == viewport.w, name, "root width does not fill the viewport")
-    gallery_require(root.h == viewport.h, name, "root height does not fill the viewport")
+    let window = gallery_node_rect(w, gallery_window_id(), name, "window")
+    gallery_require(window.x == 0.0 && window.y == 0.0, name, "window origin is not at viewport origin")
+    gallery_require(window.w == viewport.w && window.h == viewport.h, name, "window does not fill the viewport")
+    gallery_require(root.x == WINDOW_MARGIN, name, "root card x margin mismatch")
+    gallery_require(root.y == WINDOW_MARGIN, name, "root card y margin mismatch")
+    gallery_require(root.w == viewport.w - WINDOW_MARGIN * 2.0, name, "root card width does not leave the outer margin")
+    gallery_require(root.h == viewport.h - WINDOW_MARGIN * 2.0, name, "root card height does not leave the outer margin")
+    gallery_require(gallery_rect_inside(viewport, root), name, "root card outside viewport")
     let searchbar = gallery_node_rect(w, gallery_searchbar_id(), name, "searchbar")
     gallery_require(searchbar.h == SEARCH_ROW_HEIGHT, name, "search row height changed")
-    gallery_require(searchbar.x == layout.inset_x, name, "search row x inset mismatch")
+    gallery_require(searchbar.x == WINDOW_MARGIN + layout.inset_x, name, "search row x inset mismatch")
     gallery_require(searchbar.w == layout.content_width, name, "search row width mismatch")
     gallery_require(gallery_rect_inside(viewport, searchbar), name, "search row outside viewport")
     let search = gallery_node_rect(w, search_id(), name, "search field")
     gallery_require(search.h >= PICKER_TARGET - 0.01, name, "search field below 40pt target")
     gallery_require(gallery_rect_inside(searchbar, search), name, "search field outside search row")
-    let focus_mark = gallery_node_rect(w, gallery_search_mark_id(), name, "search focus marker")
-    gallery_require(focus_mark.w == MARKER_WIDTH, name, "focus marker width changed")
-    gallery_require(focus_mark.h == MARKER_HEIGHT, name, "focus marker height changed")
-    gallery_require(gallery_style_of(w, gallery_search_mark_id()).bg == .Some(pal.focus.ui()), name, "focus marker does not use focus role")
+    gallery_require(w.slab.v.decl.find(gallery_searchbar_id().child("search_focus_mark")) is .None, name, "search focus bar is still rendered")
+    gallery_require(gallery_style_of(w, search_id()).bg == .Some(pal.raised.ui()), name, "search focus fill is not raised")
+    gallery_require(gallery_style_of(w, search_id()).color == .Some(pal.focus.ui()), name, "search focus ink is not focus role")
     gallery_require(w.focused() == search_id(), name, "search field is not focused")
     gallery_require(s.focus_target is .Search, name, "focus target is not search")
 
@@ -275,7 +278,7 @@ priv fn gallery_assert_bounds_and_states(w: ui.Scene<Msg>, s: PickerState, captu
         gallery_require(sheet.w == layout.content_width, name, "help sheet width mismatch")
         gallery_require(sheet.h == layout.sheet_height, name, "help sheet height mismatch")
         gallery_require(gallery_rect_inside(viewport, sheet), name, "help sheet outside viewport")
-        let entries = ui.key("root").child("help_sheet").child("help_scroll").child("help_entries")
+        let entries = ui.key("window").child("root").child("help_sheet").child("help_scroll").child("help_entries")
         gallery_require(w.slab.v.decl.find(entries.child("help_entry_0")) is .Some(_), name, "help sheet missing first binding")
         let last = SHORTCUT_BINDING_COUNT - 1u64
         gallery_require(w.slab.v.decl.find(entries.child("help_entry_${last}")) is .Some(_), name, "help sheet missing last binding")
@@ -291,7 +294,7 @@ priv fn gallery_assert_bounds_and_states(w: ui.Scene<Msg>, s: PickerState, captu
         gallery_require(sheet.w == layout.content_width, name, "preview sheet width mismatch")
         gallery_require(sheet.h == layout.sheet_height, name, "preview sheet height mismatch")
         gallery_require(gallery_rect_inside(viewport, sheet), name, "preview sheet outside viewport")
-        let meta = gallery_node_rect(w, ui.key("root").child("preview_sheet").child("pmeta"), name, "preview sheet meta")
+        let meta = gallery_node_rect(w, ui.key("window").child("root").child("preview_sheet").child("pmeta"), name, "preview sheet meta")
         gallery_require(meta.h == META_LINE_HEIGHT, name, "preview sheet metadata line height mismatch")
         gallery_require(meta.y + meta.h <= sheet.y + sheet.h - PREVIEW_PADDING + 0.01, name, "preview sheet meta overlaps bottom padding")
         return
@@ -313,7 +316,7 @@ priv fn gallery_assert_bounds_and_states(w: ui.Scene<Msg>, s: PickerState, captu
         gallery_require(w.slab.v.decl.find(gallery_footer_id()) is .None, name, "footer should be dropped")
     }
 
-    let preview_rendered = s.preview_visibility is .Shown && !(layout.preview_mode is .Collapsed)
+    let preview_rendered = s.preview_visibility is .Shown && !(layout.preview_mode is .Collapsed) && !s.preview_blank()
     let listpane = gallery_rect_of(w, gallery_listpane_id())
     match layout.preview_mode {
         .Side => {
@@ -329,8 +332,8 @@ priv fn gallery_assert_bounds_and_states(w: ui.Scene<Msg>, s: PickerState, captu
                 gallery_require(!gallery_rect_overlap(list_rect, preview), name, "side list and preview overlap")
                 gallery_require(list_rect.x + list_rect.w + PANE_GAP == preview.x, name, "side pane gap mismatch")
             } else {
-                gallery_require(list_rect.w == layout.content_width, name, "hidden preview should give the list full width")
-                gallery_require(w.slab.v.decl.find(gallery_preview_id()) is .None, name, "hidden preview pane is still rendered")
+                gallery_require(list_rect.w == layout.content_width, name, "hidden or blank preview should give the list full width")
+                gallery_require(w.slab.v.decl.find(gallery_preview_id()) is .None, name, "hidden or blank preview pane is still rendered")
             }
         },
         .Stacked => {
@@ -346,8 +349,8 @@ priv fn gallery_assert_bounds_and_states(w: ui.Scene<Msg>, s: PickerState, captu
                 gallery_require(!gallery_rect_overlap(list_rect, preview), name, "stacked list and preview overlap")
                 gallery_require(list_rect.y + list_rect.h + PANE_GAP == preview.y, name, "stacked pane gap mismatch")
             } else {
-                gallery_require(list_rect.h == layout.body_height, name, "hidden stacked preview should give the list the body height")
-                gallery_require(w.slab.v.decl.find(gallery_preview_id()) is .None, name, "hidden stacked preview is still rendered")
+                gallery_require(list_rect.h == layout.body_height, name, "hidden or blank stacked preview should give the list the body height")
+                gallery_require(w.slab.v.decl.find(gallery_preview_id()) is .None, name, "hidden or blank stacked preview is still rendered")
             }
         },
         .Collapsed => {
@@ -366,15 +369,24 @@ priv fn gallery_assert_zero_borders(w: ui.Scene<Msg>, capture: GalleryCapture) n
     let name = capture.name
     let styles = w.slab.v.decl.styles
     gallery_require(styles.len() > 0u64, name, "no styles were built")
+    let root_style = gallery_style_of(w, gallery_root_id())
+    gallery_require(root_style.shadow_blur == CARD_SHADOW_BLUR, name, "card shadow blur changed")
+    gallery_require(root_style.shadow_dy == CARD_SHADOW_DY, name, "card shadow offset changed")
+    let want_alpha = if capture.fixture == "light-theme" { CARD_SHADOW_ALPHA_LIGHT } else { CARD_SHADOW_ALPHA_DARK }
+    gallery_require(root_style.shadow_alpha == want_alpha, name, "card shadow alpha mismatch")
+    let shadow_styles = 0u64
     for st in styles {
         gallery_require(st.border_w == 0.0, name, "style has a border width")
         match st.border {
             .Some(_) => gallery_require(false, name, "style has a border color"),
             .None => (),
         }
-        gallery_require(st.shadow_blur == 0.0, name, "style has a shadow blur")
-        gallery_require(st.shadow_dy == 0.0, name, "style has a shadow dy")
-        gallery_require(st.shadow_alpha == 0.0, name, "style has a shadow alpha")
+        if st.shadow_alpha > 0.0 || st.shadow_blur > 0.0 || st.shadow_dy > 0.0 {
+            shadow_styles += 1u64
+            gallery_require(st.shadow_blur == CARD_SHADOW_BLUR, name, "non-card style has a shadow blur")
+            gallery_require(st.shadow_dy == CARD_SHADOW_DY, name, "non-card style has a shadow offset")
+            gallery_require(st.shadow_alpha == want_alpha, name, "non-card style has a shadow alpha")
+        }
         gallery_require(st.glass is ui.Glass.Flat, name, "style uses glass")
         gallery_require(st.glass_rim is .None, name, "style uses a glass rim")
         match st.gradient {
@@ -382,6 +394,7 @@ priv fn gallery_assert_zero_borders(w: ui.Scene<Msg>, capture: GalleryCapture) n
             .None => (),
         }
     }
+    gallery_require(shadow_styles == 1u64, name, "expected exactly one card shadow style")
     for paint in w.slab.v.decl.paints {
         gallery_require(paint.mark.border_w == 0.0, name, "paint marker has a border")
     }
@@ -416,15 +429,21 @@ priv fn gallery_capture(
     if sh.present_offscreen(mut sc, kind, false) == 0u64 {
         std.r#test.fail_msg("gallery: ${name}: headless frame failed to present")
     }
+    let shadow_quads = 0u64
     for q in sh.core.fb.quads {
         let border = std.simd.f16x4.to_array(q.border)
         let shadow = std.simd.f16x4.to_array(q.shadow)
         gallery_require(border[0u64].to_f32() == 0.0, name, "rendered quad has a border")
-        gallery_require(shadow[0u64].to_f32() == 0.0, name, "rendered quad shadow x is nonzero")
-        gallery_require(shadow[1u64].to_f32() == 0.0, name, "rendered quad shadow y is nonzero")
-        gallery_require(shadow[2u64].to_f32() == 0.0, name, "rendered quad shadow blur is nonzero")
-        gallery_require(shadow[3u64].to_f32() == 0.0, name, "rendered quad shadow spread is nonzero")
+        let has_shadow = shadow[0u64].to_f32() != 0.0 || shadow[1u64].to_f32() != 0.0 || shadow[3u64].to_f32() != 0.0
+        if has_shadow {
+            shadow_quads += 1u64
+            gallery_require(shadow[0u64].to_f32() == CARD_SHADOW_BLUR, name, "rendered quad shadow blur mismatch")
+            gallery_require(shadow[1u64].to_f32() == CARD_SHADOW_DY, name, "rendered quad shadow y mismatch")
+            gallery_require(shadow[2u64].to_f32() == 0.0, name, "rendered quad shadow spread is nonzero")
+            gallery_require(shadow[3u64].to_f32() > 0.0, name, "rendered quad shadow alpha is zero")
+        }
     }
+    gallery_require(shadow_quads == 1u64, name, "expected exactly one card shadow quad")
     let path = std.path.join(out_dir, "${name}.png")
     if !sh.screenshot(path) {
         std.r#test.fail_msg("gallery: ${name}: screenshot failed writing ${path}")
@@ -502,7 +521,7 @@ test "gallery: renders manifest picker states headlessly to PNGs" {
             let s = gallery_fixture_state(capture, fonts, image_id)
             let _ = refresh_picker_metrics(sh, mut s)
             gallery_check_scroll_preservation(mut s, capture)
-            let w = ui.Scene.open<Msg>(512u64, capture.width.to_f32(), capture.height.to_f32())
+            let w = ui.Scene.open<Msg>(1024u64, capture.width.to_f32(), capture.height.to_f32())
             w.prefer(.Instant)
             let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
             w.input_with(mut s, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)

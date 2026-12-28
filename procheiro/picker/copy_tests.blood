@@ -90,17 +90,18 @@ priv fn contains_id(ids: Vec<ui.Id>, id: ui.Id) -> bool {
 }
 
 priv fn is_user_content_node(w: ui.Scene<Msg>, s: PickerState, id: ui.Id, text: str) -> bool {
+    if text == CHECK_MARK_GLYPH { return true }
     if id == search_id() && text != SEARCH_PLACEHOLDER { return true }
     let at = s.list.shown()
     for row in at.first..at.end {
         if row >= s.visible.len() { continue }
         let entry_id = s.entries[s.visible[row]].id
-        let title = ui.Id.index(ui.key("root").child("body").child("listpane").child("rows"), entry_id).child("surface").child("title")
+        let title = ui.Id.index(ui.key("window").child("root").child("body").child("listpane").child("rows"), entry_id).child("surface").child("content").child("title")
         if id == title { return true }
     }
-    let preview_text = ui.key("root").child("body").child("preview").child("preview_stage").child("preview_scroll").child("preview_text")
+    let preview_text = ui.key("window").child("root").child("body").child("preview").child("preview_stage").child("preview_scroll").child("preview_text")
     if id == preview_text { return true }
-    let sheet_text = ui.key("root").child("preview_sheet").child("preview_stage").child("preview_scroll").child("preview_text")
+    let sheet_text = ui.key("window").child("root").child("preview_sheet").child("preview_stage").child("preview_scroll").child("preview_text")
     if id == sheet_text { return true }
     let _ = w
     false
@@ -180,10 +181,11 @@ test "byte sizes format human-readably and preview metadata joins only present f
     assert !preview_meta(app_only).contains("×")
     assert !preview_meta(app_only).contains("unknown")
 
-    assert PREVIEW_LOADING_IMAGE == "Loading image..."
-    assert !PREVIEW_LOADING_IMAGE.contains("…")
+    assert PREVIEW_LOADING_IMAGE == "Loading image…"
+    assert PREVIEW_LOADING_IMAGE.contains("…")
+    assert !PREVIEW_LOADING_IMAGE.contains("...")
     assert PREVIEW_IMAGE_UNAVAILABLE == "Image preview unavailable"
-    assert PreviewPresentation.message(.ImageLoading) is .Some("Loading image...")
+    assert PreviewPresentation.message(.ImageLoading) is .Some("Loading image…")
     assert PreviewPresentation.message(.ImageUnavailable) is .Some("Image preview unavailable")
     assert PreviewPresentation.message(.ImageReady) is .None
     let labels = [PreviewPresentation.ImageLoading, PreviewPresentation.ImageUnavailable, PreviewPresentation.ImageReady]
@@ -460,7 +462,7 @@ test "every gallery state has an exact copy inventory and removed copy stays gon
                 return
             }
 
-            let count_id = ui.key("root").child("searchbar").child("count")
+            let count_id = ui.key("window").child("root").child("searchbar").child("count")
             for ix in 0..count {
                 let .Some(text) = node_text(w, ix) else { continue }
                 let id = w.slab.v.decl.id[ix]

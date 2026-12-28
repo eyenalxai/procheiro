@@ -11,25 +11,17 @@ priv fn mode_style(s: PickerState, st: PickerStyles) -> ui.StyleId {
 
 priv fn mode_slot_text(s: PickerState, mut v: ui.View<Msg>, width: f32) -> str {
     let raw = s.mode_text()
-    if s.regex_error is .None { return raw }
-    if !(width > 0.0) { return "!" }
+    if raw.is_empty() { return raw }
+    if !(width > 0.0) { return if s.regex_error is .Some(_) { "!" } else { "" } }
     let font = meta_font(s.fonts)
     let fitted = fit_text_end(raw, width, |candidate| v.measure_text(candidate, font))
-    if fitted.is_empty() { return "!" }
+    if fitted.is_empty() && s.regex_error is .Some(_) { return "!" }
     fitted
 }
 
 priv fn show_preview_notice(mut v: ui.View<Msg>, key: str, p: PreviewPresentation, style: ui.StyleId) {
     if p.message() is .Some(text) {
         v.text(key, text, style)
-    }
-}
-
-priv fn list_pane_width(layout: PickerLayout, visibility: PreviewVisibility) -> f32 {
-    if layout.preview_mode is .Side && visibility is .Shown {
-        layout.list_width
-    } else {
-        layout.content_width
     }
 }
 
@@ -57,16 +49,50 @@ priv fn nav_repeat_message(key: ui.KeyIn) -> Option<Msg> {
     }
 }
 
-@derive(Copy)
-priv enum PressAction {
-    ClearSearch
-    ToggleHelp
-}
-
-priv fn press_action_msg(action: PressAction) -> Msg {
+priv fn action_msg(action: ActionKind) -> Msg {
     match action {
         .ClearSearch => Msg.ClearSearch,
         .ToggleHelp => Msg.ToggleHelp,
+    }
+}
+
+priv fn check_insets(left: f32, right: f32) -> ui.Insets {
+    ui.Insets { left, right, top: 0.0, bottom: 0.0, specified: true }
+}
+
+priv fn row_target_insets() -> ui.Insets {
+    ui.Insets { left: 0.0, right: 0.0, top: ROW_INSET_Y, bottom: ROW_INSET_Y, specified: true }
+}
+
+priv fn draw_check_mark(mut v: ui.View<Msg>, key: str, size: f32, style: ui.StyleId) {
+    v.text_box(key, CHECK_MARK_GLYPH, .Fixed { pt: size }, .Fixed(TYPE_UI_LINE), style)
+    v.decorative()
+}
+
+priv fn draw_control_dots(
+    mut v: ui.View<Msg>,
+    pal: Palette,
+    st: PickerStyles,
+    focused: bool,
+    hovered: bool,
+    pressed: bool,
+    active: bool,
+    left_padding: f32,
+) {
+    if focused {
+        let dot = CONTROL_FOCUS_DOT_SIZE
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new((left_padding - dot) * 0.5, CONTROL_DOT_Y, dot, dot)
+            fill: pal.focus.ui().with_alpha(st.focus_alpha)
+            radius: dot * 0.5
+        })
+    } else if (hovered || pressed) && !active {
+        let dot = CONTROL_HOVER_DOT_SIZE
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new((left_padding - dot) * 0.5, CONTROL_HOVER_DOT_Y, dot, dot)
+            fill: pal.text.ui()
+            radius: dot * 0.5
+        })
     }
 }
 
@@ -74,8 +100,24 @@ priv fn repeat_key_reply(key: ui.KeyIn, repeat: bool) -> ui.Reply<Msg> {
     if !repeat { return .Pass }
     match nav_repeat_message(key) {
         .Some(msg) => .Send(move msg),
-        .None => .Pass,
+        .None => .Take,
     }
+}
+
+priv fn search_key_reply(key: ui.KeyIn, repeat: bool, has_query: bool) -> ui.Reply<Msg> {
+    if !repeat { return .Pass }
+    match nav_repeat_message(key) {
+        .Some(msg) => .Send(move msg),
+        .None => {
+            if key is .Space || key is .Backspace || key is .Left || key is .Right { .Pass }
+            else if key is .Delete && has_query { .Pass }
+            else { .Take }
+        },
+    }
+}
+
+priv fn button_insets() -> ui.Insets {
+    ui.Insets { left: BUTTON_PADDING_LEFT, right: BUTTON_PADDING_RIGHT, top: 0.0, bottom: 0.0, specified: true }
 }
 
 priv fn finger_inside(ev: ui.InputEvent) -> bool {
@@ -122,34 +164,25 @@ priv fn draw_chip(s: PickerState, mut v: ui.View<Msg>, filter: FilterKind, pal: 
     }
     let label_style = if focused { st.chip_label_focus } else if active { st.chip_label_active } else { st.chip_label_idle }
     v.stack(FilterKind.key(filter), ui.Box { w: width, h: .Fixed(PICKER_TARGET), style: bg_style }) { v =>
-        if focused {
-            let _ = v.paint_rect(ui.PaintRect {
-                at: ui.Rect.new(CONTROL_FOCUS_MARKER_X, MARKER_Y, MARKER_WIDTH, MARKER_HEIGHT)
-                fill: pal.focus.ui().with_alpha(st.focus_alpha)
-                radius: MARKER_RADIUS
-            })
-        }
-        if active {
-            let marker_ink = if focused || hovered { pal.accent.ui() } else { pal.on_accent.ui() }
-            let _ = v.paint_rect(ui.PaintRect {
-                at: ui.Rect.new(-CONTROL_ACTIVE_MARKER_INSET, ACTIVE_MARKER_Y, MARKER_WIDTH, ACTIVE_MARKER_HEIGHT)
-                fill: marker_ink
-                radius: MARKER_RADIUS
-                pin_x: .End
-            })
-        }
-        if hovered {
-            let _ = v.paint_rect(ui.PaintRect {
-                at: ui.Rect.new(CONTROL_CUE_X, STATE_CUE_Y, STATE_CUE_WIDTH, STATE_CUE_HEIGHT)
-                fill: pal.text.ui()
-                radius: STATE_CUE_RADIUS
-            })
-        }
+        draw_control_dots(mut v, pal, st, focused, hovered, pressed, active, CHIP_PADDING_LEFT)
         v.row("label_row", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Start, pad: chip_label_insets() }) { v =>
             v.text_box("label", FilterKind.label(filter), .Hug, .Fixed(TYPE_UI_LINE), label_style)
         }
+        if active {
+            v.row("active_check_layer", ui.Box {
+                w: .Fill
+                h: .Fill
+                align: .Center
+                justify: .End
+                pad: check_insets(0.0, CONTROL_ACTIVE_CHECK_PAD_RIGHT)
+            }) { v =>
+                draw_check_mark(mut v, "active_check", CONTROL_ACTIVE_CHECK_SIZE, st.check_mark)
+            }
+            v.decorative()
+        }
     }
     v.on_click(Msg.Filter(filter))
+    v.describe(if active { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, "")
     v.on_input(|move ev| match ev.kind {
         .Focus => .Send(.FocusEnter(.Chip(filter))),
         .Blur => .Send(.FocusLeave(.Chip(filter))),
@@ -176,25 +209,23 @@ priv fn draw_trigger(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayout, 
     }
     let label_style = if focused { st.trigger_label_focus } else { st.trigger_label }
     v.stack("filter_trigger", ui.Box { w: .Fixed { pt: width }, h: .Fixed(PICKER_TARGET), style: bg_style }) { v =>
-        if focused {
-            let _ = v.paint_rect(ui.PaintRect {
-                at: ui.Rect.new(CONTROL_FOCUS_MARKER_X, MARKER_Y, MARKER_WIDTH, MARKER_HEIGHT)
-                fill: pal.focus.ui().with_alpha(st.focus_alpha)
-                radius: MARKER_RADIUS
-            })
-        }
-        if hovered {
-            let _ = v.paint_rect(ui.PaintRect {
-                at: ui.Rect.new(CONTROL_CUE_X, STATE_CUE_Y, STATE_CUE_WIDTH, STATE_CUE_HEIGHT)
-                fill: pal.text.ui()
-                radius: STATE_CUE_RADIUS
-            })
-        }
+        draw_control_dots(mut v, pal, st, focused, hovered, pressed, true, TRIGGER_PADDING_LEFT)
         v.row("label_row", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Start, pad: trigger_label_insets() }) { v =>
             v.text_box("label", label, .Hug, .Fixed(TYPE_UI_LINE), label_style)
         }
+        v.row("active_check_layer", ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .Center
+            justify: .End
+            pad: check_insets(0.0, TRIGGER_ACTIVE_CHECK_PAD_RIGHT)
+        }) { v =>
+            draw_check_mark(mut v, "active_check", CONTROL_ACTIVE_CHECK_SIZE, st.check_mark)
+        }
+        v.decorative()
     }
     v.on_click(Msg.ToggleFilterSheet)
+    v.describe(ui.SELECTABLE, "")
     v.on_input(|move ev| match ev.kind {
         .Focus => .Send(.FocusEnter(.FilterTrigger)),
         .Blur => .Send(.FocusLeave(.FilterTrigger)),
@@ -237,29 +268,34 @@ priv fn draw_press_button(
     w: ui.Sizing,
     h: ui.Sizing,
     st: PickerStyles,
-    action: PressAction,
+    action: ActionKind,
 ) {
     let self_id = v.scope_id().child(button_key)
     let hovered = v.is_hovered(self_id)
     let pressed = s.pressed == .Some(self_id)
+    let focused = s.focus_target == FocusTarget.Action(action)
     let style = if pressed {
-        st.trigger_pressed
+        if focused { st.button_focus_pressed } else { st.button_pressed }
+    } else if focused {
+        st.button_focus
     } else if hovered {
-        st.trigger_hover
+        st.button_hover
     } else {
-        st.trigger
+        st.button_idle
     }
-    v.button_box(button_key, label, w, h, style, press_action_msg(action))
+    v.button_box(button_key, label, w, h, style, action_msg(action))
     v.on_input(|move ev| match ev.kind {
+        .Focus => .Send(.FocusEnter(.Action(action))),
+        .Blur => .Send(.FocusLeave(.Action(action))),
         .Key { key, repeat } => repeat_key_reply(key, repeat),
-        _ => press_pointer_reply(ev, self_id, press_action_msg(action)),
+        _ => press_pointer_reply(ev, self_id, action_msg(action)),
     })
 }
 
 priv fn row_title_for(entry: procheiro_core.Entry, list_width: f32, mut v: ui.View<Msg>, fonts: PickerFonts) -> str {
     let title_font = ui_medium_font(fonts)
     let raw_title = flatten_line(entry.preview)
-    let reserved = ROW_PADDING_LEFT + ROW_PADDING_RIGHT
+    let reserved = LIST_PLATE_PADDING * 2.0 + ROW_PADDING_LEFT + ROW_PADDING_RIGHT
         + (if entry.pinned { PIN_SLOT_WIDTH + ROW_CONTENT_GAP } else { 0.0 })
     let avail = std.f32.max(0.0, list_width - reserved)
     let middle = match entry.kind {
@@ -286,6 +322,7 @@ priv fn draw_list_row_body(
     s: PickerState,
     mut v: ui.View<Msg>,
     row: u64,
+    row_slot_id: ui.Id,
     list_width: f32,
     pal: Palette,
     st: PickerStyles,
@@ -293,17 +330,20 @@ priv fn draw_list_row_body(
     selected: bool,
     focused: bool,
     hovered: bool,
+    pressed: bool,
 ) {
     let entry = s.entries[s.visible[row]]
-    let entry_row_st = if selected {
+    let entry_row_st = if pressed {
+        if selected || focused { st.row_selected_pressed } else { st.row_pressed }
+    } else if selected {
         st.row_selected
     } else if focused {
         st.row_focus
     } else {
         st.row
     }
-    let title_style = if focused && !selected { st.title_focus } else { st.title }
-    let pin_style = if focused && !selected { st.detail_focus } else { st.detail }
+    let title_style = if focused { st.title_focus } else { st.title }
+    let pin_style = if focused { st.detail_focus } else { st.detail }
     let title = row_title_for(entry, list_width, mut v, s.fonts)
     let motion_st = if reflow {
         if s.motion.row_moved_up_by_removal(row) { st.row_motion_exit } else { st.row_motion_enter }
@@ -311,36 +351,63 @@ priv fn draw_list_row_body(
         st.row_motion_snap
     }
     let entry_id = entry.id
-    v.stack_ix(entry_id, ui.Box { w: .Fill, h: .Fixed(PICKER_ROW_HEIGHT), style: motion_st }) { v =>
-        v.row("surface", ui.Box {
-            w: .Fill
-            h: .Fill
-            align: .Center
-            gap: ROW_CONTENT_GAP
-            style: entry_row_st
-        }) { v =>
-            if hovered {
+    v.stack_ix(entry_id, ui.Box { w: .Fill, h: .Fixed(PICKER_ROW_HEIGHT), pad: row_target_insets(), style: motion_st }) { v =>
+        v.stack("surface", ui.Box { w: .Fill, h: .Fill, style: entry_row_st }) { v =>
+            let show_hover_dot = (hovered || pressed) && !focused && !selected
+            if show_hover_dot {
+                let dot = ROW_HOVER_DOT_SIZE
                 let _ = v.paint_rect(ui.PaintRect {
-                    at: ui.Rect.new(ROW_CUE_OFFSET_X, STATE_CUE_Y, STATE_CUE_WIDTH, STATE_CUE_HEIGHT)
+                    at: ui.Rect.new((ROW_PADDING_LEFT - dot) * 0.5, (PICKER_ROW_SURFACE_HEIGHT - dot) * 0.5, dot, dot)
                     fill: pal.text.ui()
-                    radius: STATE_CUE_RADIUS
+                    radius: dot * 0.5
+                })
+            }
+            if focused {
+                let dot = ROW_FOCUS_DOT_SIZE
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(-ROW_FOCUS_DOT_INSET, (PICKER_ROW_SURFACE_HEIGHT - dot) * 0.5, dot, dot)
+                    fill: pal.focus.ui().with_alpha(st.focus_alpha)
+                    radius: dot * 0.5
                     pin_x: .End
                 })
             }
-            v.text_box("title", title, .Fill, .Fixed(ROW_TITLE_HEIGHT), title_style)
-            if entry.pinned {
-                v.text_box("pin", ROW_PIN, .Fixed(PIN_SLOT_WIDTH), .Fixed(ROW_TITLE_HEIGHT), pin_style)
-                v.describe_image(ROW_PIN_LABEL)
+            v.row("content", ui.Box {
+                w: .Fill
+                h: .Fill
+                align: .Center
+                gap: ROW_CONTENT_GAP
+                pad: row_insets()
+            }) { v =>
+                v.text_box("title", title, .Fill, .Fixed(ROW_TITLE_HEIGHT), title_style)
+                if entry.pinned {
+                    v.text_box("pin", ROW_PIN, .Fixed(PIN_SLOT_WIDTH), .Fixed(ROW_TITLE_HEIGHT), pin_style)
+                    v.describe_image(ROW_PIN_LABEL)
+                }
+            }
+            if selected {
+                v.row("selected_check_layer", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    align: .Center
+                    justify: .Start
+                    pad: check_insets(ROW_CHECK_PAD_LEFT, 0.0)
+                }) { v =>
+                    draw_check_mark(mut v, "selected_check", ROW_CHECK_SIZE, st.check_mark)
+                    v.decorative()
+                }
+                v.decorative()
             }
         }
-        v.on_click(Msg.Select(row))
-        v.on_input(|move ev| match ev.kind {
-            .Focus => .Send(.FocusEnter(.Row(row))),
-            .Blur => .Send(.FocusLeave(.Row(row))),
-            .Key { key, repeat } => repeat_key_reply(key, repeat),
-            _ => .Pass,
-        })
     }
+    v.on_click(Msg.Select(row))
+    v.describe(if selected { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, "")
+    let focused_entry_id = entry.id
+    v.on_input(|move ev| match ev.kind {
+        .Focus => .Send(.FocusEnter(.Row(focused_entry_id))),
+        .Blur => .Send(.FocusLeave(.Row(focused_entry_id))),
+        .Key { key, repeat } => repeat_key_reply(key, repeat),
+        _ => press_pointer_reply(ev, row_slot_id, Msg.Select(row)),
+    })
 }
 
 priv fn draw_list_row(
@@ -354,9 +421,10 @@ priv fn draw_list_row(
 ) {
     let entry = s.entries[s.visible[row]]
     let selected = row == s.selected
-    let focused = s.focus_target == FocusTarget.Row(row)
-    let row_id = v.scope_id().index(entry.id).child("surface")
-    let hovered = v.is_hovered(row_id)
+    let focused = s.focus_target == FocusTarget.Row(entry.id)
+    let row_slot_id = v.scope_id().index(entry.id)
+    let hovered = v.is_hovered(row_slot_id)
+    let pressed = s.pressed == .Some(row_slot_id)
     let reflow_exit = reflow && s.motion.row_moved_up_by_removal(row)
     let h = std.hash.mix64(entry.id ^ (entry_kind_code(entry.kind) << 8u64))
     let h = std.hash.mix64(h ^ str_checksum(entry.preview))
@@ -370,8 +438,9 @@ priv fn draw_list_row(
     let h = std.hash.mix64(h ^ (if hovered { 4u64 } else { 0u64 }))
     let h = std.hash.mix64(h ^ (if reflow { 8u64 } else { 0u64 }))
     let h = std.hash.mix64(h ^ (if reflow_exit { 16u64 } else { 0u64 }))
+    let h = std.hash.mix64(h ^ (if pressed { 32u64 } else { 0u64 }))
     if v.begin_memo_prefixed("row", entry.id, h) is .Some(m) {
-        draw_list_row_body(s, mut v, row, list_width, pal, st, reflow, selected, focused, hovered)
+        draw_list_row_body(s, mut v, row, row_slot_id, list_width, pal, st, reflow, selected, focused, hovered, pressed)
         v.end_memo(move m)
     }
 }
@@ -398,10 +467,10 @@ priv fn draw_removed_ghost(
     let title_font = ui_medium_font(s.fonts)
     let title_st = v.style(ui.Style { color: .Some(pal.text.ui()), font: title_font })
     v.col("row_ghost_layer", ui.Box { w: .Fill, h: .Fill }) { v =>
-        v.spacer("ghost_top", .Fixed(1.0), .Fixed(std.f32.max(0.0, removed.row_y)))
+        v.spacer("ghost_top", .Fixed(1.0), .Fixed(std.f32.max(0.0, removed.row_y + ROW_INSET_Y)))
         v.row("row_ghost", ui.Box {
             w: .Fill
-            h: .Fixed(PICKER_ROW_HEIGHT)
+            h: .Fixed(PICKER_ROW_SURFACE_HEIGHT)
             align: .Center
             gap: ROW_CONTENT_GAP
             style: ghost_style
@@ -425,55 +494,8 @@ priv fn draw_list_pane(
     st: PickerStyles,
     removal: RemovalPose,
 ) {
-    let now = v.now_ns
-    let pref = v.springs.pref
-    let offset_units = s.list.offset()
-    let offset_pts = ui.engine.points(offset_units)
-    let has_rows = !s.visible.is_empty() && s.list_state() is .Content
-    let base_y = s.selected.to_f32() * PICKER_ROW_HEIGHT - offset_pts
-    let sel_visible = has_rows && base_y + PICKER_ROW_HEIGHT > 0.0 && base_y < s.list_height
-    let target_top = base_y + MARKER_Y
-    let target_bottom = target_top + MARKER_HEIGHT
-    let sel = s.motion.selection_pose(
-        now,
-        pref,
-        target_top,
-        target_bottom,
-        sel_visible,
-        offset_units,
-        s.query_edits,
-        s.filter,
-        s.layout.width,
-        s.layout.height,
-    )
-    let focus_row: Option<u64> = match s.focus_target {
-        .Row(row) => .Some(row),
-        _ => .None,
-    }
-    let focus_y = match focus_row {
-        .Some(row) => row.to_f32() * PICKER_ROW_HEIGHT - offset_pts,
-        .None => 0.0,
-    }
-    let focus_visible = match focus_row {
-        .Some(row) => has_rows && row < s.visible.len() && focus_y + PICKER_ROW_HEIGHT > 0.0 && focus_y < s.list_height,
-        .None => false,
-    }
-    v.stack("listpane", box) { v =>
-        if sel.visible {
-            let h = std.f32.max(1.0, sel.bottom - sel.top)
-            let _ = v.paint_rect(ui.PaintRect {
-                at: ui.Rect.new(SELECTION_BAR_X, sel.top, MARKER_WIDTH, h)
-                fill: pal.accent.ui()
-                radius: MARKER_RADIUS
-            })
-        }
-        if focus_visible {
-            let _ = v.paint_rect(ui.PaintRect {
-                at: ui.Rect.new(FOCUS_BAR_X, focus_y + MARKER_Y, MARKER_WIDTH, MARKER_HEIGHT)
-                fill: pal.focus.ui().with_alpha(st.focus_alpha)
-                radius: MARKER_RADIUS
-            })
-        }
+    let plate_box = ui.Box { w: box.w, h: box.h, style: st.list_plate }
+    v.stack("listpane", plate_box) { v =>
         draw_list(s, mut v, list_width, pal, st, removal.reflow)
         if removal.ghost {
             draw_removed_ghost(s, mut v, list_width, pal, removal.ghost_opacity)
@@ -573,21 +595,14 @@ priv fn draw_preview_live_content(
 
 priv fn draw_preview_ghost(s: PickerState, mut v: ui.View<Msg>, st: PickerStyles, opacity: f32) {
     let .Some(ghost) = s.motion.preview_ghost else { return }
+    if !(ghost.presentation is .ImageReady) { return }
     let ghost_style = v.style(ui.Style { opacity: std.f32.clamp(opacity, 0.0, 1.0) })
     let (plate_width, plate_height) = s.preview_plate_size()
     let box = preview_media_box(plate_width, plate_height)
     v.col("preview_ghost", ui.Box { w: .Fill, h: .Fill, style: ghost_style }) { v =>
-        if ghost.presentation is .ImageReady && !ghost.image_id.is_none() {
-            let fitted = fit_dimensions(ghost.image_w.to_u32(), ghost.image_h.to_u32(), box.width, box.height)
-            if fitted.width > 0u32 && fitted.height > 0u32 {
-                v.image_styled("ghost_thumb", ui.Size { w: fitted.width.to_f32(), h: fitted.height.to_f32() }, ghost.image_id, ui.StyleId.none())
-            }
-        } else {
-            let limit = if ghost.presentation is .Url { PREVIEW_URL_LIMIT } else { PREVIEW_TEXT_LIMIT }
-            let (wrapped, text_width) = preview_wrap_text(s, mut v, ghost.body_text, limit)
-            v.col("ghost_scroll", ui.Box { w: .Fill, h: .Fill }) { v =>
-                v.text_box("ghost_text", wrapped, .Fixed { pt: text_width }, .Hug, st.preview_mono)
-            }
+        let fitted = fit_dimensions(ghost.image_w.to_u32(), ghost.image_h.to_u32(), box.width, box.height)
+        if fitted.width > 0u32 && fitted.height > 0u32 {
+            v.image_styled("ghost_thumb", ui.Size { w: fitted.width.to_f32(), h: fitted.height.to_f32() }, ghost.image_id, ui.StyleId.none())
         }
     }
     v.decorative()
@@ -603,13 +618,27 @@ priv fn draw_preview(s: PickerState, mut v: ui.View<Msg>, st: PickerStyles, load
     let box_w = std.f32.max(0.0, box.width.to_f32())
     let box_h = std.f32.max(0.0, box.height.to_f32())
     if loading {
-        v.text_box("thumb_loading", PREVIEW_LOADING_IMAGE, .Fixed { pt: box_w }, .Fixed { pt: box_h }, st.loading_text)
+        v.col("thumb_state", ui.Box {
+            w: .Fixed { pt: box_w }
+            h: .Fixed { pt: box_h }
+            align: .Center
+            justify: .Center
+        }) { v =>
+            v.text_box("thumb_loading", PREVIEW_LOADING_IMAGE, .Hug, .Fixed(META_LINE_HEIGHT), st.loading_text)
+        }
     } else {
         match presentation {
             .Blank | .ImageLoading => (),
             .ImageUnavailable => {
                 if presentation.message() is .Some(text) {
-                    v.text_box("thumb_error", text, .Fixed { pt: box_w }, .Fixed { pt: box_h }, st.danger)
+                    v.col("thumb_state", ui.Box {
+                        w: .Fixed { pt: box_w }
+                        h: .Fixed { pt: box_h }
+                        align: .Center
+                        justify: .Center
+                    }) { v =>
+                        v.text_box("thumb_error", text, .Hug, .Fixed(META_LINE_HEIGHT), st.danger)
+                    }
                 }
             },
             .PreviewUnavailable => show_preview_notice(mut v, "preview_error", presentation, st.danger),
@@ -622,7 +651,7 @@ priv fn draw_preview(s: PickerState, mut v: ui.View<Msg>, st: PickerStyles, load
             .Url | .ImageReady => draw_preview_stage(s, mut v, entry, presentation, st),
         }
     }
-    v.text_box("pmeta", preview_meta(entry), .Fill, .Fixed(META_LINE_HEIGHT), st.detail)
+    v.text_box("pmeta", fit_text_end(preview_meta(entry), preview_content_width(plate_width), |candidate| v.measure_text(candidate, meta_font(s.fonts))), .Fill, .Fixed(META_LINE_HEIGHT), st.detail)
 }
 
 priv fn draw_preview_stage(
@@ -635,7 +664,11 @@ priv fn draw_preview_stage(
     v.stack("preview_stage", ui.Box { w: .Fill, h: .Fill, style: st.preview_stage }) { v =>
         let stamp = preview_content_stamp(s, entry, presentation)
         if presentation is .ImageReady {
-            // Single fade/scale layer for the incoming image; the stage node itself does not animate.
+            // Old image sits underneath; incoming image reveal stays on top and readable
+            // as it fades, avoiding an outgoing text ghost painted over incoming content.
+            if st.ghost_show {
+                draw_preview_ghost(s, mut v, st, st.ghost_opacity)
+            }
             v.col_at("image_reveal", entry.id, ui.Box { w: .Fill, h: .Fill, style: st.image_reveal }) { v =>
                 if v.begin_memo("preview_content", stamp) is .Some(m) {
                     draw_preview_live_content(s, mut v, entry, presentation, st)
@@ -646,9 +679,6 @@ priv fn draw_preview_stage(
             draw_preview_live_content(s, mut v, entry, presentation, st)
             v.end_memo(move m)
         }
-        if st.ghost_show {
-            draw_preview_ghost(s, mut v, st, st.ghost_opacity)
-        }
     }
 }
 
@@ -656,17 +686,12 @@ priv fn draw_search_bar(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayou
     let include_mode = !(layout.filter_layout is .Row) || s.preview_sheet_active() || s.help_open
     let focused = s.focus_target == FocusTarget.Search
     v.row("searchbar", ui.Box { w: .Fill, h: .Fixed(SEARCH_ROW_HEIGHT), align: .Center, gap: SEARCH_ROW_GAP, style: st.panel_rise }) { v =>
-        if focused {
-            v.rect("search_focus_mark", ui.Box { w: .Fixed(MARKER_WIDTH), h: .Fixed(MARKER_HEIGHT), style: st.focus_marker })
-        } else {
-            v.rect("search_focus_mark", ui.Box { w: .Fixed(MARKER_WIDTH), h: .Fixed(MARKER_HEIGHT) })
-        }
         let field_style = if focused { st.search_focus } else { st.search }
         v.field("search", SEARCH_PLACEHOLDER, s.query, ui.FieldSpec { w: .Fill, h: .Fixed(PICKER_TARGET), style: field_style }) { move next => .Query(move next) }
         v.on_input(|move ev| match ev.kind {
             .Focus => .Send(.FocusEnter(.Search)),
             .Blur => .Send(.FocusLeave(.Search)),
-            .Key { key, repeat } => repeat_key_reply(key, repeat),
+            .Key { key, repeat } => search_key_reply(key, repeat, !s.query.is_empty()),
             _ => .Pass,
         })
         if include_mode {
@@ -711,6 +736,7 @@ priv fn draw_filter_sheet(s: PickerState, mut v: ui.View<Msg>, layout: PickerLay
                 draw_chip(s, mut v, filter, pal, st, .Fill)
             }
         }
+        v.describe_dialog()
     }
 }
 
@@ -746,12 +772,14 @@ priv fn draw_help_sheet(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayou
     v.col("help_sheet", ui.Box { w: .Fill, h: .Fixed(layout.sheet_height), style: st.help_sheet_root, gap: PREVIEW_GAP }) { v =>
         v.row("help_header", ui.Box { w: .Fill, h: .Fixed(PICKER_TARGET), align: .Center, gap: PREVIEW_GAP }) { v =>
             v.text_box("help_title", HELP_TITLE, .Fill, .Fixed(TYPE_UI_LINE), st.title)
+            v.describe_heading()
             draw_press_button(s, mut v, "help_close", HELP_CLOSE, .Hug, .Fixed(PICKER_TARGET), st, .ToggleHelp)
         }
         v.scroll("help_scroll", ui.Box { w: .Fill, h: .Fill }) { v =>
             draw_help_entries(mut v, st, columns)
         }
     }
+    v.describe_dialog()
 }
 
 priv fn draw_body(
@@ -767,25 +795,30 @@ priv fn draw_body(
         draw_filter_sheet(s, mut v, layout, pal, st)
         return
     }
-    let list_width = list_pane_width(layout, s.preview_visibility)
+    let preview_pane = !s.preview_blank() && s.preview_visibility is .Shown
+    let list_width = if layout.preview_mode is .Side && preview_pane { layout.list_width } else { layout.content_width }
     match layout.preview_mode {
-        .Side => v.row("body", ui.Box { w: .Fill, h: .Fixed(layout.body_height), gap: PANE_GAP, style: st.panel_rise }) { v =>
-            if s.preview_visibility is .Shown {
-                draw_list_pane(s, mut v, ui.Box { w: .Fixed(layout.list_width), h: .Fill }, list_width, pal, st, removal)
+        .Side => if preview_pane {
+            v.row("body", ui.Box { w: .Fill, h: .Fixed(layout.body_height), gap: PANE_GAP, style: st.panel_rise }) { v =>
+                draw_list_pane(s, mut v, ui.Box { w: .Fixed(layout.list_width), h: .Fill }, layout.list_width, pal, st, removal)
                 v.col("preview", ui.Box { w: .Fixed(layout.preview_width), h: .Fill, style: st.preview, gap: PREVIEW_GAP, justify: .SpaceBetween }) { v =>
                     draw_preview(s, mut v, st, loading)
                 }
-            } else {
+            }
+        } else {
+            v.row("body", ui.Box { w: .Fill, h: .Fixed(layout.body_height), style: st.panel_rise }) { v =>
                 draw_list_pane(s, mut v, ui.Box { w: .Fill, h: .Fill }, list_width, pal, st, removal)
             }
         },
-        .Stacked => v.col("body", ui.Box { w: .Fill, h: .Fixed(layout.body_height), gap: PANE_GAP, style: st.panel_rise }) { v =>
-            if s.preview_visibility is .Shown {
-                draw_list_pane(s, mut v, ui.Box { w: .Fill, h: .Fixed(layout.list_height) }, list_width, pal, st, removal)
+        .Stacked => if preview_pane {
+            v.col("body", ui.Box { w: .Fill, h: .Fixed(layout.body_height), gap: PANE_GAP, style: st.panel_rise }) { v =>
+                draw_list_pane(s, mut v, ui.Box { w: .Fill, h: .Fixed(layout.list_height) }, layout.list_width, pal, st, removal)
                 v.col("preview", ui.Box { w: .Fill, h: .Fixed(layout.preview_height), style: st.preview, gap: PREVIEW_GAP, justify: .SpaceBetween }) { v =>
                     draw_preview(s, mut v, st, loading)
                 }
-            } else {
+            }
+        } else {
+            v.col("body", ui.Box { w: .Fill, h: .Fixed(layout.body_height), style: st.panel_rise }) { v =>
                 draw_list_pane(s, mut v, ui.Box { w: .Fill, h: .Fixed(layout.body_height) }, list_width, pal, st, removal)
             }
         },
@@ -798,11 +831,14 @@ priv fn draw_body(
 priv fn draw_footer(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayout, st: PickerStyles) {
     let status = s.status_text()
     let measure_font = meta_font(s.fonts)
-    v.row("footer", ui.Box { w: .Fill, h: .Fixed(FOOTER_HEIGHT), align: .Center, gap: FOOTER_GAP, style: st.panel_rise }) { v =>
+    let pad = ui.Insets { left: FOOTER_PADDING_X, right: FOOTER_PADDING_X, top: 0.0, bottom: 0.0, specified: true }
+    let status_style = if s.status_failed() { st.status_danger } else { st.status }
+    v.row("footer", ui.Box { w: .Fill, h: .Fixed(FOOTER_HEIGHT), align: .Center, gap: FOOTER_GAP, pad, style: st.panel_rise }) { v =>
         if !status.is_empty() {
             let width = v.measure_text(status, measure_font)
-            if width <= layout.content_width {
-                v.text_box("status", status, .Fill, .Fixed(FOOTER_HEIGHT), st.status)
+            if width <= std.f32.max(0.0, layout.content_width - FOOTER_PADDING_X * 2.0) {
+                v.text_box("status", status, .Fill, .Fixed(FOOTER_HEIGHT), status_style)
+                v.describe_live_polite()
             }
         }
     }
@@ -814,7 +850,8 @@ priv struct PickerStyles {
     focus_alpha: f32
     search: ui.StyleId
     search_focus: ui.StyleId
-    focus_marker: ui.StyleId
+    list_plate: ui.StyleId
+    check_mark: ui.StyleId
     control_focus: ui.StyleId
     control_focus_pressed: ui.StyleId
     chip_idle: ui.StyleId
@@ -833,6 +870,11 @@ priv struct PickerStyles {
     trigger_focus_pressed: ui.StyleId
     trigger_label: ui.StyleId
     trigger_label_focus: ui.StyleId
+    button_idle: ui.StyleId
+    button_hover: ui.StyleId
+    button_pressed: ui.StyleId
+    button_focus: ui.StyleId
+    button_focus_pressed: ui.StyleId
     preview: ui.StyleId
     preview_stage: ui.StyleId
     preview_sheet_root: ui.StyleId
@@ -841,6 +883,8 @@ priv struct PickerStyles {
     row: ui.StyleId
     row_selected: ui.StyleId
     row_focus: ui.StyleId
+    row_pressed: ui.StyleId
+    row_selected_pressed: ui.StyleId
     row_motion_snap: ui.StyleId
     row_motion_enter: ui.StyleId
     row_motion_exit: ui.StyleId
@@ -852,6 +896,7 @@ priv struct PickerStyles {
     mode_danger: ui.StyleId
     danger: ui.StyleId
     status: ui.StyleId
+    status_danger: ui.StyleId
     count: ui.StyleId
     preview_mono: ui.StyleId
     loading_text: ui.StyleId
@@ -885,14 +930,18 @@ priv fn build_styles(
     let search_token = search_font(fonts)
     let nested_control_radius = nested_radius(RADIUS_PLATE, SHEET_PADDING)
     let press_t = transition_of(PRESS_SPRING, pref, snap_theme)
+    let hover_t = transition_of(HOVER_SPRING, pref, snap_theme)
     let filter_in_t = transition_of(FILTER_IN_SPRING, pref, snap_theme)
-    let filter_out_t = transition_of(FILTER_OUT_SPRING, pref, snap_theme)
     let status_t = transition_of(STATUS_SPRING, pref, snap_theme)
     let reflow_enter_t = reflow_transition_of(ROW_REFLOW_ENTER_SPRING, pref, snap_theme)
     let reflow_exit_t = reflow_transition_of(ROW_REFLOW_EXIT_SPRING, pref, snap_theme)
     let rise_active = pref is .Full && !snap_theme && (panel.rise > 0.0 || panel.active)
     let rise_t: ui.Transition = if rise_active { .Curve(PANEL_SPRING) } else { .Snap }
     let status_rise = if pref is .Full { STATUS_RISE } else { 0.0 }
+    let shadow_alpha = match pal.polarity {
+        .Light => CARD_SHADOW_ALPHA_LIGHT,
+        .Dark => CARD_SHADOW_ALPHA_DARK,
+    }
 
     PickerStyles {
         focus_alpha
@@ -903,10 +952,25 @@ priv fn build_styles(
             color: .Some(pal.text.ui())
             radius: RADIUS_WINDOW
             scale: panel.scale
+            shadow_blur: CARD_SHADOW_BLUR
+            shadow_dy: CARD_SHADOW_DY
+            shadow_alpha
             clip_children: true
             font: ui_regular
         })
         panel_rise: v.style(ui.Style { animate: rise_active, transition: rise_t })
+        list_plate: v.style(ui.Style {
+            bg: .Some(pal.surface.ui())
+            radius: RADIUS_PLATE
+            pad: ui.Insets.all(LIST_PLATE_PADDING)
+            clip_children: true
+            transition: .Snap
+        })
+        check_mark: v.style(ui.Style {
+            color: .Some(pal.accent.ui())
+            font: ui.Font { align: ui.TextAlign.Center, ..ui_medium }
+            transition: .Snap
+        })
         search: v.style(ui.Style {
             bg: .Some(pal.surface.ui())
             color: .Some(pal.text.ui())
@@ -925,22 +989,16 @@ priv fn build_styles(
             pad: ui.Insets.xy(SEARCH_PADDING_X, SEARCH_PADDING_Y)
             font: search_token
         })
-        focus_marker: v.style(ui.Style {
-            bg: .Some(pal.focus.ui())
-            opacity: focus_alpha
-            corners: .Capsule
-            transition: .Snap
-        })
         control_focus: v.style(ui.Style {
             bg: .Some(pal.raised.ui())
-            radius: RADIUS_CONTROL
+            radius: nested_control_radius
             font: ui_medium
             scale: 1.0
             transition: press_t
         })
         control_focus_pressed: v.style(ui.Style {
             bg: .Some(pal.pressed.ui())
-            radius: RADIUS_CONTROL
+            radius: nested_control_radius
             font: ui_medium
             scale: PRESS_SCALE
             transition: press_t
@@ -950,14 +1008,14 @@ priv fn build_styles(
             radius: nested_control_radius
             font: ui_medium
             scale: 1.0
-            transition: filter_out_t
+            transition: hover_t
         })
         chip_hover: v.style(ui.Style {
             bg: .Some(pal.hover.ui())
             radius: nested_control_radius
             font: ui_medium
             scale: 1.0
-            transition: press_t
+            transition: hover_t
         })
         chip_pressed: v.style(ui.Style {
             bg: .Some(pal.pressed.ui())
@@ -967,18 +1025,18 @@ priv fn build_styles(
             transition: press_t
         })
         chip_active: v.style(ui.Style {
-            bg: .Some(pal.accent.ui())
+            bg: .Some(pal.selected.ui())
             radius: nested_control_radius
             font: ui_medium
             scale: 1.0
             transition: filter_in_t
         })
         chip_active_hover: v.style(ui.Style {
-            bg: .Some(pal.hover.ui())
+            bg: .Some(pal.pressed.ui())
             radius: nested_control_radius
             font: ui_medium
             scale: 1.0
-            transition: filter_in_t
+            transition: hover_t
         })
         chip_active_pressed: v.style(ui.Style {
             bg: .Some(pal.pressed.ui())
@@ -995,7 +1053,7 @@ priv fn build_styles(
             font: ui_medium
         })
         chip_label_active: v.style(ui.Style {
-            color: .Some(pal.on_accent.ui())
+            color: .Some(pal.text.ui())
             hover_color: .Some(pal.text.ui())
             pressed_color: .Some(pal.text.ui())
             inherit_hover: true
@@ -1010,35 +1068,35 @@ priv fn build_styles(
         })
         trigger: v.style(ui.Style {
             bg: .Some(pal.surface.ui())
-            radius: RADIUS_CONTROL
+            radius: nested_control_radius
             font: ui_medium
             scale: 1.0
-            transition: press_t
+            transition: hover_t
         })
         trigger_hover: v.style(ui.Style {
             bg: .Some(pal.hover.ui())
-            radius: RADIUS_CONTROL
+            radius: nested_control_radius
             font: ui_medium
             scale: 1.0
-            transition: press_t
+            transition: hover_t
         })
         trigger_pressed: v.style(ui.Style {
             bg: .Some(pal.pressed.ui())
-            radius: RADIUS_CONTROL
+            radius: nested_control_radius
             font: ui_medium
             scale: PRESS_SCALE
             transition: press_t
         })
         trigger_focus: v.style(ui.Style {
             bg: .Some(pal.raised.ui())
-            radius: RADIUS_CONTROL
+            radius: nested_control_radius
             font: ui_medium
             scale: 1.0
             transition: press_t
         })
         trigger_focus_pressed: v.style(ui.Style {
             bg: .Some(pal.pressed.ui())
-            radius: RADIUS_CONTROL
+            radius: nested_control_radius
             font: ui_medium
             scale: PRESS_SCALE
             transition: press_t
@@ -1056,6 +1114,51 @@ priv fn build_styles(
             pressed_color: .Some(pal.focus.ui())
             inherit_hover: true
             font: ui_medium
+        })
+        button_idle: v.style(ui.Style {
+            bg: .Some(pal.raised.ui())
+            color: .Some(pal.text.ui())
+            radius: RADIUS_CONTROL
+            pad: button_insets()
+            font: ui_medium
+            scale: 1.0
+            transition: hover_t
+        })
+        button_hover: v.style(ui.Style {
+            bg: .Some(pal.pressed.ui())
+            color: .Some(pal.text.ui())
+            radius: RADIUS_CONTROL
+            pad: button_insets()
+            font: ui_medium
+            scale: 1.0
+            transition: hover_t
+        })
+        button_pressed: v.style(ui.Style {
+            bg: .Some(pal.pressed.ui())
+            color: .Some(pal.text.ui())
+            radius: RADIUS_CONTROL
+            pad: button_insets()
+            font: ui_medium
+            scale: PRESS_SCALE
+            transition: press_t
+        })
+        button_focus: v.style(ui.Style {
+            bg: .Some(pal.focus.ui())
+            color: .Some(pal.base.ui())
+            radius: RADIUS_CONTROL
+            pad: button_insets()
+            font: ui_medium
+            scale: 1.0
+            transition: press_t
+        })
+        button_focus_pressed: v.style(ui.Style {
+            bg: .Some(pal.focus.ui())
+            color: .Some(pal.base.ui())
+            radius: RADIUS_CONTROL
+            pad: button_insets()
+            font: ui_medium
+            scale: PRESS_SCALE
+            transition: press_t
         })
         preview: v.style(ui.Style {
             bg: .Some(pal.surface.ui())
@@ -1106,7 +1209,7 @@ priv fn build_styles(
         row_selected: v.style(ui.Style {
             bg: .Some(pal.selected.ui())
             hover_bg: .Some(pal.selected.ui())
-            pressed_bg: .Some(pal.selected.ui())
+            pressed_bg: .Some(pal.pressed.ui())
             radius: RADIUS_CONTROL
             pad: row_insets()
             transition: .Snap
@@ -1114,7 +1217,23 @@ priv fn build_styles(
         row_focus: v.style(ui.Style {
             bg: .Some(pal.raised.ui())
             hover_bg: .Some(pal.raised.ui())
-            pressed_bg: .Some(pal.raised.ui())
+            pressed_bg: .Some(pal.pressed.ui())
+            radius: RADIUS_CONTROL
+            pad: row_insets()
+            transition: .Snap
+        })
+        row_pressed: v.style(ui.Style {
+            bg: .Some(pal.pressed.ui())
+            hover_bg: .Some(pal.pressed.ui())
+            pressed_bg: .Some(pal.pressed.ui())
+            radius: RADIUS_CONTROL
+            pad: row_insets()
+            transition: .Snap
+        })
+        row_selected_pressed: v.style(ui.Style {
+            bg: .Some(pal.pressed.ui())
+            hover_bg: .Some(pal.pressed.ui())
+            pressed_bg: .Some(pal.pressed.ui())
             radius: RADIUS_CONTROL
             pad: row_insets()
             transition: .Snap
@@ -1131,6 +1250,13 @@ priv fn build_styles(
         danger: v.style(ui.Style { color: .Some(pal.danger.ui()), font: meta })
         status: v.style(ui.Style {
             color: .Some(pal.muted.ui())
+            font: meta_right
+            fade_enter: true
+            enter_dy: status_rise
+            transition: status_t
+        })
+        status_danger: v.style(ui.Style {
+            color: .Some(pal.danger.ui())
             font: meta_right
             fade_enter: true
             enter_dy: status_rise
@@ -1177,22 +1303,34 @@ priv fn draw_root_contents(
     removal: RemovalPose,
     loading: bool,
 ) {
+    let sheet_open = s.help_open || s.preview_sheet_active()
+        || (s.filter_sheet_open && layout.filter_layout is .Trigger)
     v.key(.Escape, ui.Mods {}, Msg.Esc)
-    v.key(.Up, ui.Mods {}, Msg.Up)
-    v.key(.Down, ui.Mods {}, Msg.Down)
-    v.key(.PageUp, ui.Mods {}, Msg.PageUp)
-    v.key(.PageDown, ui.Mods {}, Msg.PageDown)
-    v.key(.Home, ui.Mods {}, Msg.Home)
-    v.key(.End, ui.Mods {}, Msg.End)
-    v.key(.Enter, ui.Mods {}, Msg.Confirm)
-    v.key(.Delete, ui.Mods {}, Msg.Delete)
     v.key(.F { n: 1u8 }, ui.Mods {}, Msg.ToggleHelp)
-    // Linux maps Ctrl to Mods.cmd (Super is Mods.ctrl) in pkg/ui.
-    v.key(.Char { ch: 114u32 }, ui.Mods { cmd: true }, Msg.ToggleRegex)
-    v.key(.Char { ch: 105u32 }, ui.Mods { cmd: true }, Msg.CycleCase)
-    v.key(.Char { ch: 47u32 }, ui.Mods { cmd: true }, Msg.TogglePreview)
-    v.key(.Char { ch: 112u32 }, ui.Mods { cmd: true }, Msg.Pin)
-    let sheet_open = s.preview_sheet_active()
+    // Preview sheet can still be toggled closed with the same shortcut while it is open.
+    if !s.help_open {
+        v.key(.Char { ch: 47u32 }, ui.Mods { cmd: true }, Msg.TogglePreview)
+    }
+    if !sheet_open {
+        v.key(.Up, ui.Mods {}, Msg.Up)
+        v.key(.Down, ui.Mods {}, Msg.Down)
+        v.key(.PageUp, ui.Mods {}, Msg.PageUp)
+        v.key(.PageDown, ui.Mods {}, Msg.PageDown)
+        v.key(.Home, ui.Mods {}, Msg.Home)
+        v.key(.End, ui.Mods {}, Msg.End)
+        // Enter copies from search; on a focused chip/row/trigger/action it falls
+        // through to that control's own Enter/Space activation.
+        if s.focus_target is .Search {
+            v.key(.Enter, ui.Mods {}, Msg.Confirm)
+        }
+        if s.focus_target is .Search || s.focus_target is .Row(_) {
+            v.key(.Delete, ui.Mods {}, Msg.Delete)
+            v.key(.Char { ch: 112u32 }, ui.Mods { cmd: true }, Msg.Pin)
+        }
+        // Linux maps Ctrl to Mods.cmd (Super is Mods.ctrl) in pkg/ui.
+        v.key(.Char { ch: 114u32 }, ui.Mods { cmd: true }, Msg.ToggleRegex)
+        v.key(.Char { ch: 105u32 }, ui.Mods { cmd: true }, Msg.CycleCase)
+    }
     if rise > 0.0 {
         // Frame-1 explicit 6 pt offset; dropping this spacer on frame 2 gives
         // the root sections a one-frame FLIP source, rendered by Paint-only Y
@@ -1205,11 +1343,12 @@ priv fn draw_root_contents(
         draw_help_sheet(s, mut v, layout, st)
         return
     }
-    if sheet_open {
+    if s.preview_sheet_active() {
         draw_root_gap(mut v, "gap_search_sheet")
         v.col("preview_sheet", ui.Box { w: .Fill, h: .Fixed(layout.sheet_height), style: st.preview_sheet_root, gap: PREVIEW_GAP, justify: .SpaceBetween }) { v =>
             draw_preview(s, mut v, st, loading)
         }
+        v.describe_dialog()
         return
     }
     draw_root_gap(mut v, "gap_search_filters")
@@ -1270,13 +1409,15 @@ pub fn draw_picker(s: PickerState, mut v: ui.View<Msg>) {
         }
         style: st.root
     }
-    if layout.root_scroll {
-        v.scroll("root", root_box) { v =>
-            draw_root_contents(s, mut v, pal, layout, st, panel.rise, removal, loading)
-        }
-    } else {
-        v.col("root", root_box) { v =>
-            draw_root_contents(s, mut v, pal, layout, st, panel.rise, removal, loading)
+    v.col("window", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(WINDOW_MARGIN) }) { v =>
+        if layout.root_scroll {
+            v.scroll("root", root_box) { v =>
+                draw_root_contents(s, mut v, pal, layout, st, panel.rise, removal, loading)
+            }
+        } else {
+            v.col("root", root_box) { v =>
+                draw_root_contents(s, mut v, pal, layout, st, panel.rise, removal, loading)
+            }
         }
     }
 }

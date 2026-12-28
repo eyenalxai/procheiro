@@ -118,7 +118,8 @@ test "built-in dark and light palettes match the exact ladder and rendered-pair 
     assert dark.base.packed() == 0x12151bu32
     assert dark.surface.packed() == 0x1f232bu32
     assert dark.raised.packed() == 0x2d323cu32
-    assert dark.selected.packed() == 0x2d323cu32
+    assert dark.selected.packed() == 0x2f3748u32
+    assert dark.selected.packed() != dark.raised.packed()
     assert dark.hover.packed() == 0x262a33u32
     assert dark.pressed.packed() == 0x343943u32
     assert dark.text.packed() == 0xe4e8efu32
@@ -135,7 +136,8 @@ test "built-in dark and light palettes match the exact ladder and rendered-pair 
     assert light.base.packed() == 0xf9fafdu32
     assert light.surface.packed() == 0xe8ebf1u32
     assert light.raised.packed() == 0xd5d9e1u32
-    assert light.selected.packed() == 0xd5d9e1u32
+    assert light.selected.packed() == 0xd0d9eau32
+    assert light.selected.packed() != light.raised.packed()
     assert light.hover.packed() == 0xdee1e8u32
     assert light.pressed.packed() == 0xccd1dau32
     assert light.text.packed() == 0x1c1f27u32
@@ -187,7 +189,8 @@ test "Omarchy dark tokens anchor roles and derive a validated OKLCH ladder" {
     let (_, anchor_danger_h) = oklch_of(Rgba { red: 0xf7u8, green: 0x76u8, blue: 0x8eu8, alpha: 1.0 })
     assert hue_distance(danger_h, anchor_danger_h) < 10.0
     assert p.muted.packed() != 0x414868u32
-    assert p.selected.packed() == p.raised.packed()
+    assert p.selected.packed() != p.raised.packed()
+    assert p.selected.packed() != p.pressed.packed()
     let (base_l, _) = oklch_of(p.base)
     let (surface_l, _) = oklch_of(p.surface)
     let (raised_l, _) = oklch_of(p.raised)
@@ -209,7 +212,8 @@ test "Omarchy light polarity darkens upward and passes rendered floors" {
     let (_, danger_h) = oklch_of(p.danger)
     let (_, anchor_danger_h) = oklch_of(Rgba { red: 0xb3u8, green: 0x26u8, blue: 0x1eu8, alpha: 1.0 })
     assert hue_distance(danger_h, anchor_danger_h) < 10.0
-    assert p.selected.packed() == p.raised.packed()
+    assert p.selected.packed() != p.raised.packed()
+    assert p.selected.packed() != p.pressed.packed()
     let (base_l, _) = oklch_of(p.base)
     let (surface_l, _) = oklch_of(p.surface)
     let (raised_l, _) = oklch_of(p.raised)

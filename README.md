@@ -276,20 +276,21 @@ directory, or a supported data-control protocol is unavailable, and handles
 
 Launch `procheiro` with no arguments from your own Hyprland keybinding or
 terminal; it connects to the server socket in
-`$XDG_RUNTIME_DIR/procheiro/procheiro.sock` and opens an opaque, borderless
-overlay layer surface (namespace `procheiro`, exclusive keyboard focus). The
-surface uses the 720×480 seed as its default logical size, clamped to the active
-output frame minus 32 pt when display metrics exist, or an explicit
-`PROCHEIRO_PICKER_SIZE=WxH`. Malformed size values fall back to the 720×480
-seed. The layout is viewport-driven and fills any compositor or programmatic
-size: Side preview when content space allows a list and preview side by side,
-Stacked when it is narrower or shorter, and Collapsed otherwise. In Collapsed,
-Ctrl+/ opens preview as a body sheet while keeping preview intent; resizing back
-to Side or Stacked restores the pane. Filters use a 40 pt row when labels fit, a
-3×2 grid below that, and a `Filter: <active>` trigger with a vertical sheet when
-the viewport is below 320×280 or a row cannot fit. The footer drops in fallback,
-the root scrolls vertically when needed, there is no horizontal scroll, and
-targets stay at least 40×40 pt. If no server is reachable, the picker starts the
+`$XDG_RUNTIME_DIR/procheiro/procheiro.sock` and opens a borderless overlay
+layer surface (namespace `procheiro`, exclusive keyboard focus): a transparent
+14 pt outer margin frames one rounded, opaque base card with a single soft
+exterior shadow. The surface uses the 720×480 seed as its default logical size,
+clamped to the active output frame minus 32 pt when display metrics exist, or an
+explicit `PROCHEIRO_PICKER_SIZE=WxH`. Malformed size values fall back to the
+720×480 seed. The layout is viewport-driven and fills any compositor or
+programmatic size: Side preview when content space allows a list and preview
+side by side, Stacked when it is narrower or shorter, and Collapsed otherwise.
+In Collapsed, Ctrl+/ opens preview as a body sheet while keeping preview intent;
+resizing back to Side or Stacked restores the pane. Filters use a 40 pt row when
+labels fit, a 3×2 grid below that, and a `Filter: <active>` trigger with a
+vertical sheet when the viewport is below 320×280 or a row cannot fit. The
+footer drops in fallback and below 340 pt height, the root scrolls vertically
+when needed, there is no horizontal scroll, and targets stay at least 40×40 pt. If no server is reachable, the picker starts the
 same `procheiro` executable detached in `serve` mode, waits with bounded
 readiness polling for the Unix socket to answer a Status request, and then
 connects; it never prints the CLI startup notice. If startup fails, the picker
@@ -322,7 +323,7 @@ configuration files.
 | Input | Action |
 | --- | --- |
 | Type | Edit the search field (initial focus is set after the first frame) |
-| Enter | Copy the selected entry to the clipboard and close (copy-only; no auto-paste) |
+| Enter | Copy the selected entry to the clipboard and close when search is focused; on a focused chip, row, filter trigger, or action button, activate that control instead |
 | Up / Down / PageUp / PageDown / Home / End | Move the selection |
 | Esc | Close an open help/filter/preview sheet, or clear the active query, filter, regex mode, and case mode; if already clear, close |
 | Ctrl+R | Toggle fuzzy/regex search mode |
@@ -331,24 +332,34 @@ configuration files.
 | Ctrl+P | Pin or unpin the selected entry |
 | Delete | Delete the selected entry (logical deletion) |
 | F1 | Toggle the on-demand Shortcuts help sheet |
-| Click a row | Select that entry; hover never takes keyboard selection |
+| Click a row | Select that entry without moving keyboard focus off search; hover never takes keyboard selection |
 | Filter chips | All, Pinned (`is:pinned`), Text (`type:text`), Links (`type:url`), Images (`type:image`), Files (`type:file`) in a row or 3×2 grid |
 | Filter trigger | `Filter: <active>` opens the vertical filter sheet in fallback layout |
-| Pointer controls | Clear search, help Close, chips, and buttons use reserved 40×40 pt targets, press feedback, and non-color hover/press cues |
+| Pointer controls | Clear search, help Close, chips, rows, and buttons use reserved 40×40 pt targets, press feedback, visible focus treatments, and non-color hover/press/focus cues |
+| Escape/F1 with a sheet open | Close the topmost sheet or toggle help; background list shortcuts stay inactive until the sheet closes |
 
 - Enter copies the selected entry through the server and closes the picker;
   the previous window receives no automatic paste. Panel close snaps with no
   exit animation.
-- Rows are single-line 40 pt targets showing the clipboard preview or filename
-  with measured width truncation (`…`; middle truncation for URLs, paths, and
-  filenames). Pinned entries get one trailing star with accessible label
-  `Pinned`, with no kind badge, detail line, or selection weight change.
+- Rows are single-line 40 pt targets with a 36 pt visual surface and 4 pt gaps
+  inside a 4 pt inset surface list plate, showing the clipboard preview or
+  filename with measured width truncation (`…`; middle truncation for URLs,
+  paths, and filenames). Pinned entries get one trailing star with accessible
+  label `Pinned`, with no kind badge, detail line, or selection weight change.
+  Selection uses the tinted `selected` surface step plus one accent check glyph;
+  keyboard focus uses the neutral focus ink plus one focus dot; hover uses a
+  small dot only when neither selected nor focused. No vertical selection/focus
+  bars are drawn.
+- Pointer presses on rows, chips, the filter trigger, and action buttons keep
+  the search field focused from pointer-down through release or cancel, so
+  typing and caret state stay ready and the search bar does not blink.
 - Filters narrow the local list and inject only the settled search token into
   the outgoing query; `Regex`, `Sensitive`, and `Insensitive` labels appear at
-  the trailing edge only when active. Empty, no-match, daemon, and regex-error
-  states render once with short copy; Clear search resets query, filter, and
-  modes and refocuses search. The footer shows a status of at most two words
-  only after a state change and stays empty when idle.
+  the trailing edge only when active and are fitted to their slot. Empty,
+  no-match, daemon, and regex-error states render once with short copy; Clear
+  search resets query, filter, and modes and refocuses search. The footer shows
+  a status of at most two words only after a state change (`Copy failed` and
+  other failures use the danger role) and stays empty when idle.
 - Preview has no header. Text and URLs use wrapped, vertically scrolling Geist
   Mono content near 65 characters, breaking long unbroken tokens; URLs show
   once with no offline note. A reserved 16 pt bottom metadata line joins only
@@ -356,12 +367,13 @@ configuration files.
   middle dot and never prints `unknown`, MIME type, use count, or pin state.
   Text previews cap at 8192 bytes and URLs at 1024 bytes. Image previews reserve
   `min(preview_inner_w, 640) × min(preview_content_h, 480)`, aspect-fit without
-  upscaling, and show `Loading image...` or `Image preview unavailable` states.
-  Image decode/resampling runs off the main loop on a background worker;
-  resize work coalesces to the latest reserved box, stale outcomes are rejected,
-  the old image stays visible until the replacement decode lands, and uploads
-  happen on the main thread. URL previews are offline and fetch no metadata or
-  favicon.
+  upscaling, and show centered `Loading image…` or `Image preview unavailable`
+  states in the reserved media box. Text/URL preview swaps snap on the input
+  frame; image previews fade/scale in on the animated channel. Image
+  decode/resampling runs off the main loop on a background worker; resize work
+  coalesces to the latest reserved box, stale outcomes are rejected, the old
+  image stays visible until the replacement decode lands, and uploads happen on
+  the main thread. URL previews are offline and fetch no metadata or favicon.
 - The Shortcuts sheet opens on demand with `F1` and closes with `Esc` or its
   Close control; it uses two columns at content width 420 pt or more and one
   column below that.

@@ -278,13 +278,24 @@ pub fn PreviewState.image_id(s: PreviewState) -> Option<ui.ImageId> {
 }
 
 @derive(Copy, Eq, Show)
+pub enum ActionKind {
+    ClearSearch,
+    ToggleHelp,
+}
+
+@derive(Copy, Eq, Show)
 pub enum FocusTarget {
     Unfocused,
     Search,
     Row(u64),
     Chip(FilterKind),
     FilterTrigger,
+    Action(ActionKind),
 }
+
+// `FocusTarget.Row` carries the stable entry id, not the visible row index, so a
+// focused row keeps its focus when pin/filter updates reorder or remove neighbors.
+// List refresh falls back to search when the focused entry is no longer visible.
 
 pub enum Msg {
     Query(str)
@@ -359,7 +370,8 @@ priv fn empty_list(view_height: f32) -> ui.VList {
 }
 
 priv fn list_height_for(layout: PickerLayout, visibility: PreviewVisibility) -> f32 {
-    if layout.preview_mode is .Stacked && visibility is .Shown { layout.list_height } else { layout.body_height }
+    let pane_height = if layout.preview_mode is .Stacked && visibility is .Shown { layout.list_height } else { layout.body_height }
+    std.f32.max(0.0, pane_height - LIST_PLATE_PADDING * 2.0)
 }
 
 pub fn PickerState.new(pal: Palette) -> PickerState {
@@ -404,7 +416,7 @@ pub fn PickerState.new(pal: Palette) -> PickerState {
 }
 
 pub fn search_id() -> ui.Id {
-    ui.key("root").child("searchbar").child("search")
+    ui.key("window").child("root").child("searchbar").child("search")
 }
 
 pub fn PickerState.effective_query(s: PickerState) -> str {
@@ -547,6 +559,15 @@ pub fn PickerState.status_text(s: PickerState) -> str {
     match s.status {
         .Some(text) => text.clone(),
         .None => "",
+    }
+}
+
+/// Failure statuses use the danger role; confirmations stay neutral.
+pub fn PickerState.status_failed(s: PickerState) -> bool {
+    match s.status {
+        .Some(text) => text == STATUS_COPY_FAILED || text == STATUS_PIN_FAILED
+            || text == STATUS_DELETE_FAILED || text == STATUS_SEARCH_FAILED,
+        .None => false,
     }
 }
 
@@ -754,7 +775,11 @@ priv fn PickerState.capture_preview_ghost_before_switch(mut s: PickerState) -> O
     let old = s.entries[old_idx].clone()
     let display = s.preview.display_image()
     let presentation = preview_presentation_for(old.kind, s.preview.stage, display is .Some(_))
-    if presentation is .ImageReady {
+    let new_is_image = match s.selected_slot() {
+        .Some(ix) => s.entries[ix].kind is .Image,
+        .None => false,
+    }
+    if presentation is .ImageReady && new_is_image {
         match display {
             .Some(image) => {
                 match s.motion.capture_preview_ghost(old, presentation, "", image.image_id, image.width, image.height) {
@@ -766,19 +791,10 @@ priv fn PickerState.capture_preview_ghost_before_switch(mut s: PickerState) -> O
             },
             .None => return .None,
         }
-    } else if presentation is .Text || presentation is .Url {
-        let body = match s.preview.stage {
-            .TextReady => match s.preview.text() {
-                .Some(value) => value,
-                .None => old.preview.clone(),
-            },
-            _ => old.preview.clone(),
-        }
-        match s.motion.capture_preview_ghost(old, presentation, body, ui.ImageId.none(), 0.0, 0.0) {
-            .Some(old_ghost) => note_stale_image(mut s, old_ghost),
-            .None => (),
-        }
     }
+    // Text, URL, or non-image switches snap immediately; only an image-to-image
+    // swap keeps the outgoing upload for its short exit.
+    s.clear_preview_ghost()
     .None
 }
 
@@ -839,6 +855,21 @@ pub fn PickerState.request_search(mut s: PickerState, policy: SelectionPolicy) {
     }
 }
 
+priv fn PickerState.visible_entry(s: PickerState, id: u64) -> bool {
+    for i in 0..s.visible.len() {
+        if s.entries[s.visible[i]].id == id { return true }
+    }
+    false
+}
+
+priv fn PickerState.normalize_focus(mut s: PickerState) {
+    match s.focus_target {
+        .Row(id) => if !s.visible_entry(id) { s.focus_target = .Search },
+        .Action(.ClearSearch) => if !(s.list_state() is .NoMatches) { s.focus_target = .Search },
+        .Unfocused | .Search | .Chip(_) | .FilterTrigger | .Action(.ToggleHelp) => (),
+    }
+}
+
 priv fn PickerState.refresh_list_selection(mut s: PickerState, prev_id: Option<u64>, policy: SelectionPolicy) {
     s.rebuild_visible()
     restore_selected_entry(mut s, prev_id, policy)
@@ -847,6 +878,7 @@ priv fn PickerState.refresh_list_selection(mut s: PickerState, prev_id: Option<u
 
 priv fn PickerState.refresh_after_update(mut s: PickerState, prev_id: Option<u64>, policy: SelectionPolicy) {
     s.refresh_list_selection(prev_id, policy)
+    s.normalize_focus()
     s.sync_preview_for_selection()
 }
 
@@ -1295,13 +1327,20 @@ priv fn on_escape(mut s: PickerState) -> bool {
 pub fn on_picker(mut s: PickerState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     if msg is .Press(id) {
         s.pressed = .Some(id)
+        s.focus_target = .Search
+        cmds.focus(search_id())
         return cmds
     }
     if msg is .PressCancel {
         s.pressed = .None
+        s.focus_target = .Search
+        cmds.focus(search_id())
         return cmds
     }
-    s.pressed = .None
+    // Focus echoes caused by the press refocus must not cancel the held-press visual;
+    // real content/action messages still clear it.
+    let keep_press = msg is .FocusEnter(_) || msg is .FocusLeave(_)
+    if !keep_press { s.pressed = .None }
     match move msg {
         .Query(next) => on_query(mut s, next),
         .Select(row) => {
@@ -1310,11 +1349,11 @@ pub fn on_picker(mut s: PickerState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> 
                 s.key_events += 1u64
                 select_slot(mut s, row)
             }
-            cmds.focus(search_id())
+            if !(s.focus_target is .Search) { cmds.focus(search_id()) }
         }
         .Filter(f) => {
             on_filter(mut s, f)
-            cmds.focus(search_id())
+            if !(s.focus_target is .Search) { cmds.focus(search_id()) }
         }
         .Up => on_move(mut s, -1i64, "up"),
         .Down => on_move(mut s, 1i64, "down"),
@@ -1352,17 +1391,19 @@ pub fn on_picker(mut s: PickerState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> 
         .TogglePreview => on_toggle_preview(mut s),
         .ToggleFilterSheet => {
             on_toggle_filter_sheet(mut s)
-            cmds.focus(search_id())
+            if !(s.focus_target is .Search) { cmds.focus(search_id()) }
         }
         .Pin => on_pin(mut s),
         .Delete => on_delete(mut s),
         .Confirm => on_confirm(mut s),
-        .Esc => if on_escape(mut s) { cmds.focus(search_id()) },
+        .Esc => {
+            if on_escape(mut s) { cmds.focus(search_id()) }
+        }
         .FocusEnter(target) => s.focus_target = target,
         FocusLeave(target) => if s.focus_target == target { s.focus_target = .Unfocused },
         .ToggleHelp => {
             on_toggle_help(mut s)
-            cmds.focus(search_id())
+            if !(s.focus_target is .Search) { cmds.focus(search_id()) }
         }
         .ClearSearch => {
             s.clear_search()
