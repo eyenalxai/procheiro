@@ -406,7 +406,7 @@ priv fn run_live(
             if s.run_state is .Closing { break }
             // Reconcile engine focus after list/sheet mutations can drop the focused
             // node (for example deleting the focused row falls back to search).
-            if s.focus_target is .Search && w.focused() != search_id() {
+            if (s.focus_target is .Search || s.focus_target is .Unfocused) && w.focused() != search_id() {
                 w.input_with(mut s, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
             }
             render_frame(mut sh, mut w, s)

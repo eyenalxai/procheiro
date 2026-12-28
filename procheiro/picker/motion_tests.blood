@@ -622,6 +622,68 @@ test "focus fills snap under full motion for controls and actions" {
     assert !clear_w.motion.has_track(clear_id, .Red)
 }
 
+test "focus changes keep unrelated hover and active fills on their motion curves" {
+    let s = motion_boot(motion_plain_entries())
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Full)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
+    let pal = Palette.fallback()
+    let _ = motion_tick(mut w, mut s, mut sh, 300_000_000u64)
+    let pinned = picker_chip_id(.Pinned)
+    let pinned_rect = motion_rect(w, pinned)
+    w.input_with(mut s, ui.Input.Move {
+        x: pinned_rect.x + pinned_rect.w * 0.5
+        y: pinned_rect.y + pinned_rect.h * 0.5
+    }, draw_picker, on_picker)
+    let _ = motion_step(mut w, s, mut sh)
+    assert motion_style_of(w, pinned).transition == .Curve(HOVER_SPRING)
+    assert w.motion.has_track(pinned, .Red)
+    let _ = motion_engine_tick(mut w, mut s, mut sh, 360_000_000u64)
+    let hover_mid = motion_shown_style(w, pinned).bg
+    assert hover_mid != .Some(pal.surface.ui())
+    assert hover_mid != .Some(pal.hover.ui())
+
+    // Tab moves focus to All while Pinned's hover fill is mid-transition.
+    w.input_with(mut s, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
+    w.input_with(mut s, plain(.Tab), draw_picker, on_picker)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
+    assert s.focus_target == FocusTarget.Chip(FilterKind.All)
+    assert motion_style_of(w, pinned).transition == .Curve(HOVER_SPRING)
+    assert w.motion.has_track(pinned, .Red)
+    let still_mid = motion_shown_style(w, pinned).bg
+    assert still_mid != .Some(pal.hover.ui())
+    let _ = motion_engine_tick(mut w, mut s, mut sh, 500_000_000u64)
+    assert motion_shown_style(w, pinned).bg == .Some(pal.hover.ui())
+
+    // Return focus to search so the active chip can enter its hover state.
+    w.input_with(mut s, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
+    // Active chip hover uses hover curve and hover-out also uses hover curve.
+    let all_chip = picker_chip_id(.All)
+    let all_rect = motion_rect(w, all_chip)
+    w.input_with(mut s, ui.Input.Move {
+        x: all_rect.x + all_rect.w * 0.5
+        y: all_rect.y + all_rect.h * 0.5
+    }, draw_picker, on_picker)
+    let _ = motion_step(mut w, s, mut sh)
+    assert motion_style_of(w, all_chip).bg == .Some(pal.pressed.ui())
+    assert motion_style_of(w, all_chip).transition == .Curve(HOVER_SPRING)
+    let _ = motion_engine_tick(mut w, mut s, mut sh, 700_000_000u64)
+    assert motion_shown_style(w, all_chip).bg == .Some(pal.pressed.ui())
+    w.input_with(mut s, ui.Input.Move { x: 2.0, y: 2.0 }, draw_picker, on_picker)
+    let _ = motion_step(mut w, s, mut sh)
+    assert motion_style_of(w, all_chip).transition == .Curve(HOVER_SPRING)
+    assert motion_style_of(w, all_chip).bg == .Some(pal.selected.ui())
+    let _ = motion_engine_tick(mut w, mut s, mut sh, 760_000_000u64)
+    let exit_mid = motion_shown_style(w, all_chip).bg
+    assert exit_mid != .Some(pal.pressed.ui())
+    assert exit_mid != .Some(pal.selected.ui())
+    let _ = motion_engine_tick(mut w, mut s, mut sh, 900_000_000u64)
+    assert motion_shown_style(w, all_chip).bg == .Some(pal.selected.ui())
+}
+
 test "row removal fades the departing row in 150 ms, reflows neighbors on REFLOW curves, and settles by 400 ms" {
     let s = motion_boot(motion_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
@@ -851,10 +913,18 @@ test "loading indicator appears after 150 ms stays 300 ms and stops on settle" {
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
     let loading_id = ui.key("window").child("root").child("body").child("preview").child("thumb_state").child("thumb_loading")
     let thumb = motion_preview_thumb_id(10u64)
+    let preview_id = ui.key("window").child("root").child("body").child("preview")
+    let pmeta_id = preview_id.child("pmeta")
+    let preview_rect = motion_rect(w, preview_id)
+    let meta_rect = motion_rect(w, pmeta_id)
+    assert meta_rect.y + meta_rect.h >= preview_rect.y + preview_rect.h - PREVIEW_PADDING - 0.01
+    assert w.slab.v.decl.find(preview_id.child("thumb_state")) is .Some(_)
     assert w.slab.v.decl.find(loading_id) is .None
     assert s.motion.needs_frame()
     let _ = motion_tick(mut w, mut s, mut sh, 100_000_000u64)
     assert w.slab.v.decl.find(loading_id) is .None
+    let meta_wait_rect = motion_rect(w, pmeta_id)
+    assert meta_wait_rect.y + meta_wait_rect.h >= preview_rect.y + preview_rect.h - PREVIEW_PADDING - 0.01
     let _ = motion_tick(mut w, mut s, mut sh, 149_000_000u64)
     assert w.slab.v.decl.find(loading_id) is .None
     let _ = motion_tick(mut w, mut s, mut sh, 150_000_000u64)
@@ -961,6 +1031,56 @@ test "image loading hold does not block text preview selection" {
     let _ = motion_tick(mut w, mut s, mut sh, 200_000_000u64)
     assert w.slab.v.decl.find(loading_id) is .None
     assert (motion_node_text(w, motion_preview_text_id()) ?? "") == "quick text"
+
+    // Returning to a loading image inside the 300 ms minimum resumes Loading
+    // immediately instead of restarting the 150 ms wait.
+    ui.dispatch_with(mut w, mut s, Msg.Select(0u64), draw_picker, on_picker)
+    w.invalidate()
+    let _ = motion_step(mut w, s, mut sh)
+    assert s.preview_presentation() is .ImageLoading
+    assert (motion_node_text(w, loading_id) ?? "") == PREVIEW_LOADING_IMAGE
+    let _ = motion_tick(mut w, mut s, mut sh, 300_000_000u64)
+    assert (motion_node_text(w, loading_id) ?? "") == PREVIEW_LOADING_IMAGE
+    let _ = motion_tick(mut w, mut s, mut sh, 460_000_000u64)
+    assert (motion_node_text(w, loading_id) ?? "") == PREVIEW_LOADING_IMAGE
+}
+
+test "image loading minimum holds when image A settles and selection moves to loading image B" {
+    let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(2u64)
+    entries.push(motion_image_entry(10u64))
+    entries.push(motion_image_entry(11u64))
+    let s = motion_boot(move entries)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Full)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
+    let loading_id = ui.key("window").child("root").child("body").child("preview").child("thumb_state").child("thumb_loading")
+    let _ = motion_tick(mut w, mut s, mut sh, 150_000_000u64)
+    assert (motion_node_text(w, loading_id) ?? "") == PREVIEW_LOADING_IMAGE
+    let _ = s.mark_preview_fetching()
+    s.apply_preview(procheiro_core.PreviewInfo {
+        entry: motion_image_entry(10u64)
+        text: .None
+        thumbnail_base64: .Some("AA==")
+        thumbnail_mime: .Some("image/png")
+    })
+    assert s.mark_decode_started(1u64)
+    s.complete_image_upload(ui.ImageId { raw: 7u32 }, 160.0, 100.0)
+    w.invalidate()
+    let _ = motion_step(mut w, s, mut sh)
+    assert (motion_node_text(w, loading_id) ?? "") == PREVIEW_LOADING_IMAGE
+    ui.dispatch_with(mut w, mut s, Msg.Select(1u64), draw_picker, on_picker)
+    w.invalidate()
+    let _ = motion_step(mut w, s, mut sh)
+    assert s.selected_id() == .Some(11u64)
+    assert s.preview_presentation() is .ImageLoading
+    assert (motion_node_text(w, loading_id) ?? "") == PREVIEW_LOADING_IMAGE
+    let _ = motion_tick(mut w, mut s, mut sh, 300_000_000u64)
+    assert (motion_node_text(w, loading_id) ?? "") == PREVIEW_LOADING_IMAGE
+    let _ = motion_tick(mut w, mut s, mut sh, 449_000_000u64)
+    assert (motion_node_text(w, loading_id) ?? "") == PREVIEW_LOADING_IMAGE
+    let _ = motion_tick(mut w, mut s, mut sh, 500_000_000u64)
+    assert (motion_node_text(w, loading_id) ?? "") == PREVIEW_LOADING_IMAGE
 }
 
 test "focus dot snaps visible immediately and regex error fades with its settled token" {

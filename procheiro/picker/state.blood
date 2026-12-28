@@ -718,6 +718,7 @@ priv fn PickerState.apply_layout(mut s: PickerState, next: PickerLayout) {
         s.filter_sheet_open = false
     }
     s.sync_list_height()
+    s.normalize_focus()
 }
 
 /// Applies a new viewport size, preserving query, selection, focus, scroll anchor, and
@@ -863,10 +864,26 @@ priv fn PickerState.visible_entry(s: PickerState, id: u64) -> bool {
 }
 
 priv fn PickerState.normalize_focus(mut s: PickerState) {
+    if s.help_open {
+        match s.focus_target {
+            .Search | .Action(.ToggleHelp) => (),
+            _ => s.focus_target = .Search,
+        }
+        return
+    }
+    if s.preview_sheet_active() {
+        s.focus_target = .Search
+        return
+    }
+    let content = s.list_state() is .Content
     match s.focus_target {
-        .Row(id) => if !s.visible_entry(id) { s.focus_target = .Search },
-        .Action(.ClearSearch) => if !(s.list_state() is .NoMatches) { s.focus_target = .Search },
-        .Unfocused | .Search | .Chip(_) | .FilterTrigger | .Action(.ToggleHelp) => (),
+        .Unfocused => s.focus_target = .Search,
+        .Search => (),
+        .Row(id) => if !content || s.filter_sheet_open || !s.visible_entry(id) { s.focus_target = .Search },
+        .Chip(_) => if s.layout.filter_layout is .Trigger && !s.filter_sheet_open { s.focus_target = .Search },
+        .FilterTrigger => if !(s.layout.filter_layout is .Trigger) { s.focus_target = .Search },
+        .Action(.ClearSearch) => if !(s.list_state() is .NoMatches) || s.filter_sheet_open { s.focus_target = .Search },
+        .Action(.ToggleHelp) => s.focus_target = .Search,
     }
 }
 
@@ -1116,6 +1133,7 @@ pub fn PickerState.mark_daemon_unavailable(mut s: PickerState, message: str) {
         .NeedFetch | .Fetching => s.preview.stage = .Failed,
         .Idle | .TextReady | .ImageNeedDecode | .ImageDecoding { .. } | .ImageReady { .. } | .Failed => (),
     }
+    s.normalize_focus()
 }
 
 priv fn set_preview_shown(mut s: PickerState, shown: bool) {
@@ -1144,6 +1162,7 @@ priv fn on_filter(mut s: PickerState, f: FilterKind) {
     s.rebuild_visible()
     s.request_search(.First)
     s.sync_preview_for_selection()
+    s.normalize_focus()
 }
 
 priv fn on_move(mut s: PickerState, delta: i64, label: str) {
@@ -1398,8 +1417,13 @@ pub fn on_picker(mut s: PickerState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> 
             }
         }
         .ToggleFilterSheet => {
+            let restore = !(s.focus_target is .Search)
             on_toggle_filter_sheet(mut s)
-            if !(s.focus_target is .Search) { cmds.focus(search_id()) }
+            s.normalize_focus()
+            if restore || !(s.focus_target is .Search) {
+                s.focus_target = .Search
+                cmds.focus(search_id())
+            }
         }
         .Pin => on_pin(mut s),
         .Delete => on_delete(mut s),
@@ -1410,8 +1434,13 @@ pub fn on_picker(mut s: PickerState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> 
         .FocusEnter(target) => s.focus_target = target,
         FocusLeave(target) => if s.focus_target == target { s.focus_target = .Unfocused },
         .ToggleHelp => {
+            let restore = !(s.focus_target is .Search)
             on_toggle_help(mut s)
-            if !(s.focus_target is .Search) { cmds.focus(search_id()) }
+            s.normalize_focus()
+            if restore || !(s.focus_target is .Search) {
+                s.focus_target = .Search
+                cmds.focus(search_id())
+            }
         }
         .ClearSearch => {
             s.clear_search()

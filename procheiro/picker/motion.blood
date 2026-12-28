@@ -124,39 +124,60 @@ pub fn fonts_signature(fonts: PickerFonts) -> u64 {
         ^ (fonts.semibold.to_u64() << 24u64) ^ (fonts.mono.to_u64() << 32u64)
 }
 
-priv fn focus_signature(f: FocusTarget) -> u64 {
+priv fn focus_snap_code(f: FocusTarget) -> u8 {
     match f {
-        .Unfocused => 0u64,
-        .Search => 1u64,
-        .Row(id) => 2u64 + std.hash.mix64(id),
-        .Chip(kind) => 0x1000u64 + match kind {
-            .All => 0u64,
-            .Pinned => 1u64,
-            .Text => 2u64,
-            .Url => 3u64,
-            .Image => 4u64,
-            .File => 5u64,
+        .Chip(kind) => match kind {
+            .All => 1u8,
+            .Pinned => 2u8,
+            .Text => 3u8,
+            .Url => 4u8,
+            .Image => 5u8,
+            .File => 6u8,
         },
-        .FilterTrigger => 0x2000u64,
-        .Action(action) => match action {
-            .ClearSearch => 0x3001u64,
-            .ToggleHelp => 0x3002u64,
-        },
+        .FilterTrigger => 7u8,
+        .Action(.ClearSearch) => 8u8,
+        .Action(.ToggleHelp) => 9u8,
+        .Unfocused | .Search | .Row(_) => 0u8,
     }
 }
 
-/// Returns true once on the frame where keyboard focus moved, so control fill
-/// styles snap when a focused control loses focus instead of trailing on hover curves.
-pub fn PickerMotion.note_focus(m: PickerMotion, target: FocusTarget) -> bool {
-    let sig = focus_signature(target)
-    let misc = m.misc.get()
-    let changed = match misc.focus_sig {
-        .Some(prev) => prev != sig,
-        .None => false,
+priv fn focus_from_snap_code(code: u8) -> Option<FocusTarget> {
+    match code {
+        1u8 => .Some(.Chip(.All)),
+        2u8 => .Some(.Chip(.Pinned)),
+        3u8 => .Some(.Chip(.Text)),
+        4u8 => .Some(.Chip(.Url)),
+        5u8 => .Some(.Chip(.Image)),
+        6u8 => .Some(.Chip(.File)),
+        7u8 => .Some(.FilterTrigger),
+        8u8 => .Some(.Action(.ClearSearch)),
+        9u8 => .Some(.Action(.ToggleHelp)),
+        _ => Option<FocusTarget>.None,
     }
-    misc.focus_sig = .Some(sig)
+}
+
+/// Returns the previous focused control once on the frame where keyboard focus
+/// moved, so only that control snaps its fallback fill.
+pub fn PickerMotion.note_focus(m: PickerMotion, target: FocusTarget) -> Option<FocusTarget> {
+    // Engine traversal can emit a transient blur before the next focus target;
+    // keep the last control so the leaving control still snaps on that frame.
+    if target is .Unfocused { return Option<FocusTarget>.None }
+    let code = focus_snap_code(target)
+    let misc = m.misc.get()
+    let previous = misc.focus_code
+    misc.focus_code = code
     m.misc.set(misc)
-    changed
+    if previous != code { focus_from_snap_code(previous) } else { Option<FocusTarget>.None }
+}
+
+/// Remembers whether the active filter chip was hovered last frame; returns true
+/// for the single frame where pointer hover leaves it so the hover curve applies.
+pub fn PickerMotion.note_active_chip_hover(m: PickerMotion, hovered: bool) -> bool {
+    let misc = m.misc.get()
+    let exited = misc.active_chip_hovered && !hovered
+    misc.active_chip_hovered = hovered
+    m.misc.set(misc)
+    exited
 }
 
 pub fn palette_signature(pal: Palette) -> u64 {
@@ -251,7 +272,7 @@ struct ErrorMeta {
 enum LoadingRun {
     Idle,
     Waiting { entry: Option<u64>, start_ns: u64 },
-    Shown { entry: Option<u64>, start_ns: u64 },
+    Shown { start_ns: u64 },
     Held { start_ns: u64 },
 }
 
@@ -283,7 +304,8 @@ struct MiscMeta {
     layout_w: f32
     layout_h: f32
     layout_mode: Option<u64>
-    focus_sig: Option<u64>
+    focus_code: u8
+    active_chip_hovered: bool
     needs_frame: bool
 }
 
@@ -352,7 +374,8 @@ pub fn PickerMotion.new() -> PickerMotion {
             layout_w: 0.0
             layout_h: 0.0
             layout_mode: .None
-            focus_sig: .None
+            focus_code: 0u8
+            active_chip_hovered: false
             needs_frame: false
         })
     }
@@ -394,7 +417,7 @@ pub fn PickerMotion.snap_entrance(mut m: PickerMotion) {
     m.misc.set(misc)
 }
 
-/// Requests key-repeat preview-ghost suppression without trailing selection motion.
+/// Requests key-repeat preview-ghost suppression so repeated navigation snaps preview swaps.
 pub fn PickerMotion.request_repeat_snap(mut m: PickerMotion) {
     m.suppress_ghost_next = true
 }
@@ -577,20 +600,26 @@ pub fn PickerMotion.loading_pose(
     let run = m.loading_run.get()
     match wants_loading {
         true => {
-            let keep_entry = match run {
+            match run {
                 // Once shown, the quiet loading state holds across entry changes
                 // for its minimum duration instead of blinking off and waiting again.
-                .Shown { .. } => true,
-                .Waiting { entry, .. } => entry == entry_id,
-                .Idle | .Held { .. } => false,
-            }
-            if !keep_entry {
-                run = LoadingRun.Waiting { entry: entry_id, start_ns: now }
+                .Shown { .. } => (),
+                .Held { start_ns } => {
+                    if now < start_ns + LOADING_MIN_SHOWN_NS {
+                        run = LoadingRun.Shown { start_ns }
+                    } else {
+                        run = LoadingRun.Waiting { entry: entry_id, start_ns: now }
+                    }
+                },
+                .Waiting { entry, .. } => if entry != entry_id {
+                    run = LoadingRun.Waiting { entry: entry_id, start_ns: now }
+                },
+                .Idle => run = LoadingRun.Waiting { entry: entry_id, start_ns: now },
             }
             match run {
-                .Waiting { entry, start_ns } => {
+                .Waiting { start_ns, .. } => {
                     if now >= start_ns + LOADING_DELAY_NS {
-                        run = LoadingRun.Shown { entry, start_ns: now }
+                        run = LoadingRun.Shown { start_ns: now }
                     }
                 },
                 .Shown { .. } => (),
@@ -600,7 +629,7 @@ pub fn PickerMotion.loading_pose(
         false => {
             match run {
                 .Waiting { .. } | .Idle => run = LoadingRun.Idle,
-                .Shown { start_ns, .. } => {
+                .Shown { start_ns } => {
                     if now < start_ns + LOADING_MIN_SHOWN_NS {
                         run = LoadingRun.Held { start_ns }
                     } else {
@@ -619,7 +648,7 @@ pub fn PickerMotion.loading_pose(
     let (visible, active) = match run {
         .Idle => (false, false),
         .Waiting { .. } => (false, true),
-        .Shown { start_ns, .. } => {
+        .Shown { start_ns } => {
             let holding = now < start_ns + LOADING_MIN_SHOWN_NS
             (true, holding)
         },

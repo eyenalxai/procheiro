@@ -1959,8 +1959,7 @@ test "key repeat drives only navigation steps and not control activation or glob
     // Normal keydowns pass through to routing; only navigation keys repeat.
     let fresh = KeyRepeatContext.Fresh
     let control = KeyRepeatContext.Control
-    let search = KeyRepeatContext.Search { has_query: true }
-    let search_empty = KeyRepeatContext.Search { has_query: false }
+    let search = KeyRepeatContext.Search
     assert key_repeat_reply(.Down, fresh) is .Pass
     for key in [ui.KeyIn.Down, ui.KeyIn.Up, ui.KeyIn.PageDown, ui.KeyIn.PageUp, ui.KeyIn.Home, ui.KeyIn.End] {
         assert key_repeat_reply(key, control) is .Send(_)
@@ -1975,13 +1974,13 @@ test "key repeat drives only navigation steps and not control activation or glob
     assert key_repeat_reply(.Delete, control) is .Take
     assert key_repeat_reply(.Char { ch: 112u32 }, control) is .Take
     assert key_repeat_reply(.Char { ch: 47u32 }, search) is .Take
-    // Repeated text editing keys stay with the search field.
+    // Repeated text editing keys stay with the search field; repeated Delete is
+    // consumed so the global selected-entry Delete shortcut never repeats.
     assert key_repeat_reply(.Backspace, search) is .Pass
     assert key_repeat_reply(.Space, search) is .Pass
     assert key_repeat_reply(.Left, search) is .Pass
     assert key_repeat_reply(.Right, search) is .Pass
-    assert key_repeat_reply(.Delete, search) is .Pass
-    assert key_repeat_reply(.Delete, search_empty) is .Take
+    assert key_repeat_reply(.Delete, search) is .Take
 }
 
 test "collapsed preview sheet refocuses search and ignores Ctrl+/ while filter sheet is open" {
@@ -2093,4 +2092,51 @@ test "preview metadata fits the line and exposes the full value accessibly" {
     let spoken = w.a11y.speak(meta_id)
     assert spoken.contains(long_app)
     assert spoken.contains("1.2 KB")
+}
+
+test "blank-area pointer press keeps search focused and typing ready" {
+    let state = boot(sample_entries())
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    w.input_with(mut state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    let plate = picker_rect_of(w, picker_listpane_id())
+    let x = plate.x + plate.w * 0.5
+    let y = plate.y + plate.h - 6.0
+    w.input_with(mut state, ui.Input.Down { x, y }, draw_picker, on_picker)
+    assert state.focus_target == FocusTarget.Search
+    assert w.focused() == search_id()
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    w.input_with(mut state, ui.Input.Up { x, y }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.pressed is .None
+    assert state.focus_target == FocusTarget.Search
+    assert w.focused() == search_id()
+    w.input_with(mut state, plain(.Char { ch: 103u32 }), draw_picker, on_picker)
+    assert state.query == "g"
+}
+
+test "focus normalizes when filtering or daemon loss or layout removes the target" {
+    let filtered = boot(sample_entries())
+    filtered.focus_target = FocusTarget.Row(2u64)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(filtered, mut sh, ui.OutlineText {}, draw_picker)
+    ui.dispatch_with(mut w, mut filtered, Msg.Filter(.Text), draw_picker, on_picker)
+    assert filtered.filter is .Text
+    assert filtered.focus_target == FocusTarget.Search
+
+    let dropped = boot(sample_entries())
+    dropped.focus_target = FocusTarget.Row(1u64)
+    dropped.mark_daemon_unavailable("Daemon connection lost")
+    assert dropped.focus_target == FocusTarget.Search
+
+    let resized = boot(sample_entries())
+    let _ = resized.resize(300.0, 260.0)
+    resized.focus_target = FocusTarget.FilterTrigger
+    let _ = resized.resize(720.0, 480.0)
+    assert resized.focus_target == FocusTarget.Search
 }

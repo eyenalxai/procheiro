@@ -65,7 +65,7 @@ with its unavailable status and the bounded startup failure reason.
 | Variable | Contract |
 | --- | --- |
 | `PROCHEIRO_PICKER_SIZE=WxH` | Optional logical initial size in positive integers; invalid input falls back to the 720×480 seed; unset default clamps to output frame minus 32 pt. |
-| `PROCHEIRO_PICKER_MOTION=full\|reduced\|instant` | Default `full`; invalid falls back to `full`. Full runs panel entrance, chip fill transitions, image reveal/ghost, row reflow, status, press, hover, and regex motion; selection checks, focus dots, text/URL previews snap. Reduced keeps 120–180 ms fades only; instant snaps all state changes. |
+| `PROCHEIRO_PICKER_MOTION=full\|reduced\|instant` | Default `full`; invalid falls back to `full`. Full runs panel entrance, chip fill transitions, image reveal/ghost, row reflow, status, press, hover, and regex motion; selection checks, focus dots, text/URL previews snap. Reduced keeps 120–180 ms fades and the 150/300 ms loading timers only; instant snaps all state changes. |
 | `PROCHEIRO_PICKER_TRACE=1` | Prints the startup line with layer shell, theme origin, contrast, font set, motion mode, rendered-pair validation, and logical/physical size, plus the close counters line. No clipboard payloads are logged. |
 
 There is no config file. Theme loading reads Omarchy `colors.toml` and `shell.toml`
