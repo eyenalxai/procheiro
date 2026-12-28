@@ -144,12 +144,48 @@ priv fn binary_available(name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
     }
 }
 
+/// Typed failure from reading a text file with diagnostics preserved.
+@derive(std.Eq, Show)
+priv enum TextReadError {
+    Io { priv kind: std.sys.IoKind, priv path: str }
+    Malformed { priv path: str }
+}
+
+priv fn text_read_error_message(error: TextReadError) -> str {
+    match error {
+        TextReadError.Io { kind, path } => "${std.sys.IoKind.message(kind)} (${path})",
+        TextReadError.Malformed { path } => "invalid UTF-8 text (${path})",
+    }
+}
+
 priv fn read_text_optional(path: str) -> Option<str> needs { std.sys.Fs } {
     try {
         .Some(std.sys.Fs.read_text(path)?)
     } catch {
         std.sys.IoError { .. } => .None,
         std.Malformed { .. } => .None,
+    }
+}
+
+priv fn read_text_checked(path: str) -> Result<str, TextReadError> needs { std.sys.Fs } {
+    try {
+        .Ok(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { kind, path: failed } => .Err(TextReadError.Io { kind, path: failed }),
+        std.Malformed { .. } => .Err(TextReadError.Malformed { path: path.clone() }),
+    }
+}
+
+priv fn read_text_optional_checked(path: str) -> Result<Option<str>, TextReadError> needs { std.sys.Fs } {
+    try {
+        .Ok(.Some(std.sys.Fs.read_text(path)?))
+    } catch {
+        std.sys.IoError { kind, path: failed } => if kind is std.sys.IoKind.NotFound {
+            .Ok(.None)
+        } else {
+            .Err(TextReadError.Io { kind, path: failed })
+        },
+        std.Malformed { .. } => .Err(TextReadError.Malformed { path: path.clone() }),
     }
 }
 
@@ -526,11 +562,11 @@ priv fn copy_executable_os(src: std.path.OsPath, dst: std.path.OsPath) needs { s
     }
 }
 
-priv fn file_nonempty(path: str) -> bool needs { std.sys.Fs } {
+priv fn file_nonempty_checked(path: str) -> Result<bool, std.sys.IoError> needs { std.sys.Fs } {
     try {
         let stat: std.sys.Stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
-        stat.kind is std.sys.FileKind.File && stat.len > 0u64
+        .Ok(stat.kind is std.sys.FileKind.File && stat.len > 0u64)
     } catch {
-        std.sys.IoError { .. } => false,
+        std.sys.IoError { kind, path: failed } => .Err(std.sys.io(kind, failed)),
     }
 }

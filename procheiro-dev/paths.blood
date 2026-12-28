@@ -60,19 +60,21 @@ priv fn wait_for_socket(
     sleep_ms: i64,
     watcher: std.sys.SignalWatcher,
     mut stop: StopState,
-) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Signals } {
+) -> Result<bool, std.sys.IoError> needs { std.sys.Fs, std.sys.Clock, std.sys.Signals } {
     let i: u64 = 0u64
     while i < attempts {
         if is_socket_path(path) {
-            return true
+            return .Ok(true)
         }
-        if stop_code(watcher, mut stop) is .Some(_) {
-            return false
+        match stop_code(watcher, mut stop) {
+            .Ok(.Some(_)) => return .Ok(false),
+            .Ok(.None) => (),
+            .Err(error) => return .Err(error.clone()),
         }
         std.time.sleep(std.time.millis(sleep_ms))
         i += 1u64
     }
-    is_socket_path(path)
+    .Ok(is_socket_path(path))
 }
 
 priv fn repo_root() -> Option<str> needs { std.sys.Env, std.sys.Fs } {

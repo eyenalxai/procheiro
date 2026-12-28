@@ -39,6 +39,17 @@ live_require_prerequisites() {
 live_require_build_prerequisites() {
     label="${1:-live smoke}"
     if [ -z "${PROCHEIRO_BIN:-}" ]; then
+        if [ -n "${PROCHEIRO_DEV_BIN:-}" ]; then
+            [ -x "$PROCHEIRO_DEV_BIN" ] || {
+                echo "$label prerequisite missing: PROCHEIRO_DEV_BIN is not executable: $PROCHEIRO_DEV_BIN" >&2
+                exit 2
+            }
+        else
+            command -v procheiro-dev >/dev/null 2>&1 || {
+                echo "$label prerequisite missing: procheiro-dev unavailable (run inside 'nix develop' or set PROCHEIRO_DEV_BIN)" >&2
+                exit 2
+            }
+        fi
         command -v blood >/dev/null 2>&1 || {
             echo "$label prerequisite missing: blood unavailable (run inside 'nix develop')" >&2
             exit 2
@@ -136,7 +147,7 @@ live_build_harness_binary() {
         live_require_build_prerequisites "$label"
         BIN="$fallback"
         BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="$BLOOD_CC" \
-            PROCHEIRO_BUILD_TMP="${PROCHEIRO_BUILD_TMP:-${TMPDIR:-$WORK}}" \
+            PROCHEIRO_BUILD_TMP="${PROCHEIRO_BUILD_TMP:-${TMPDIR:-/tmp}}" \
             procheiro_dev_cmd build -o "$BIN" >/dev/null
     fi
 }

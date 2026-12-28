@@ -45,50 +45,57 @@ priv fn report_process_error(context: str, error: std.sys.IoError) needs { std.s
     say_err("${context}: ${std.text.show(error)}")
 }
 
-priv fn open_stop_watcher() -> Option<std.sys.SignalWatcher> needs { std.sys.Signals } {
+priv fn open_stop_watcher() -> Result<std.sys.SignalWatcher, std.sys.IoError> needs { std.sys.Signals } {
     let signals: Vec<std.sys.Signal> = [std.sys.Signal.Int, std.sys.Signal.Term]
     try {
-        .Some(std.sys.Signals.open(signals)?)
+        .Ok(std.sys.Signals.open(signals)?)
     } catch {
-        std.sys.IoError { .. } => .None,
+        std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
     }
 }
 
-priv fn close_stop_watcher_quiet(move watcher: std.sys.SignalWatcher) needs { std.sys.Signals } {
+priv fn close_stop_watcher_quiet(move watcher: std.sys.SignalWatcher) needs { std.sys.Signals, std.sys.Stdio } {
     let closed: Result<(), std.sys.IoError> = try {
         std.sys.Signals.close(move watcher)?
         .Ok(())
     } catch {
-        std.sys.IoError { .. } => .Ok(()),
+        std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
     }
-    let _ = closed
+    match closed {
+        .Ok(_) => (),
+        .Err(error) => say_err("procheiro-dev: cleanup warning: cannot close signal watcher: ${std.text.show(error)}"),
+    }
 }
 
 /// Returns the sticky interrupt status (130 for SIGINT, 143 for SIGTERM), draining
 /// any newly arrived watched signal into `stop`.
-priv fn stop_code(watcher: std.sys.SignalWatcher, mut stop: StopState) -> Option<u8> needs { std.sys.Signals } {
+priv fn stop_code(
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<Option<u8>, std.sys.IoError> needs { std.sys.Signals } {
     if stop.code is .Some(code) {
-        return .Some(code)
+        return .Ok(.Some(code))
     }
     let reading: bool = true
     while reading {
-        let next: Option<std.sys.Signal> = try {
-            std.sys.Signals.try_recv(watcher)?
+        let next: Result<Option<std.sys.Signal>, std.sys.IoError> = try {
+            .Ok(std.sys.Signals.try_recv(watcher)?)
         } catch {
-            std.sys.IoError { .. } => return .None,
+            std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
         }
         match next {
-            .Some(signal) => {
+            .Ok(.Some(signal)) => {
                 match signal {
                     .Int => stop.code = .Some(130u8),
                     .Term => stop.code = .Some(143u8),
                     .Hup | .Quit | .Usr1 | .Usr2 => (),
                 }
             },
-            .None => reading = false,
+            .Ok(.None) => reading = false,
+            .Err(error) => return .Err(error.clone()),
         }
     }
-    stop.code
+    .Ok(stop.code)
 }
 
 priv fn make_command(program: str, args: [str]) -> std.sys.Command {
@@ -117,8 +124,10 @@ priv fn wait_until_exit(
     let started: u64 = std.sys.Clock.now()
     let slice_ns: u64 = 50_000_000u64
     loop {
-        if stop_code(watcher, mut stop) is .Some(code) {
-            return WaitStatus.Interrupted { code }
+        match stop_code(watcher, mut stop) {
+            .Ok(.Some(code)) => return WaitStatus.Interrupted { code },
+            .Ok(.None) => (),
+            .Err(error) => return WaitStatus.Failed { error: error.clone() },
         }
         let wait_slice: u64 = slice_ns
         if timeout_ns > 0u64 {
@@ -296,9 +305,16 @@ priv fn terminate_child(
     mut stop: StopState,
     timeout_ns: u64,
 ) -> Result<u8, std.sys.IoError> needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
-    if stop_code(watcher, mut stop) is .Some(code) {
-        child.abort()
-        return .Ok(code)
+    match stop_code(watcher, mut stop) {
+        .Ok(.Some(code)) => {
+            child.abort()
+            return .Ok(code)
+        },
+        .Ok(.None) => (),
+        .Err(error) => {
+            child.abort()
+            return .Err(error.clone())
+        },
     }
     let pid: u32 = child.pid()
     let kill_result: Result<(), std.os.Errno> = try {
@@ -321,12 +337,16 @@ priv fn terminate_child(
     let wait_error: Option<std.sys.IoError> = .None
     let slice_ns: u64 = 50_000_000u64
     while !finished {
-        if stop_code(watcher, mut stop) is .Some(code) {
-            child.abort()
-            match kill_error {
-                .Some(error) => return .Err(error),
-                .None => return .Ok(code),
-            }
+        match stop_code(watcher, mut stop) {
+            .Ok(.Some(code)) => {
+                child.abort()
+                return .Ok(code)
+            },
+            .Ok(.None) => (),
+            .Err(error) => {
+                child.abort()
+                return .Err(error.clone())
+            },
         }
         let elapsed: u64 = std.sys.Clock.now() - started
         if elapsed >= timeout_ns {
@@ -353,17 +373,15 @@ priv fn terminate_child(
         }
     }
     child.abort()
-    let code: u8 = match exit_code_opt {
-        .Some(value) => value,
-        .None => 143u8,
-    }
-    let failure: Option<std.sys.IoError> = match wait_error {
-        .Some(error) => .Some(error),
-        .None => kill_error,
-    }
-    match failure {
+    match wait_error {
         .Some(error) => .Err(error),
-        .None => .Ok(code),
+        .None => match exit_code_opt {
+            .Some(value) => .Ok(value),
+            .None => match kill_error {
+                .Some(error) => .Err(error),
+                .None => .Ok(143u8),
+            },
+        },
     }
 }
 

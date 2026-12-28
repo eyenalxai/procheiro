@@ -102,7 +102,7 @@ test "json log polling counts matching search lines and reports timeout" {
         }
         let bad: str = std.path.join(std.r#test.TempDir.path(td), "bad.log")
         write_text_file(bad, "{bad\n")?
-        assert match json_log_poll_field_str(bad, "received.x", "y", 1u64, 1i64) {
+        assert match json_log_poll_field_str(bad, "received.x", "y", 2u64, 1i64) {
             .Ok(_) => false,
             .Err(error) => json_error_name(error) == "parse",
         }
@@ -113,9 +113,43 @@ test "json log polling counts matching search lines and reports timeout" {
         raw.push(125u8)
         raw.push(10u8)
         std.sys.Fs.write(malformed, raw)?
-        assert match json_log_poll_field_str(malformed, "received.x", "y", 1u64, 1i64) {
+        assert match json_log_poll_field_str(malformed, "received.x", "y", 2u64, 1i64) {
             .Ok(_) => false,
             .Err(error) => json_error_name(error) == "parse",
+        }
+        let partial: str = std.path.join(std.r#test.TempDir.path(td), "partial.log")
+        write_text_file(partial, "{\"received\":{\"version\":1,\"command\":{\"search\":{\"query\":\"gi")?
+        provide { std.sys.Signals.Test } {
+            let watcher = match open_stop_watcher() {
+                .Ok(value) => value,
+                .Err(_) => {
+                    assert false
+                    return
+                },
+            }
+            defer close_stop_watcher_quiet(move watcher)
+            let stop = StopState {}
+            let cmd = make_command("/bin/sh", ["-c", "sleep 0.15; echo 't\"}}}}' >> '${partial}'"])
+            let out_path: str = std.path.join(std.r#test.TempDir.path(td), "append.out")
+            let child = spawn_redirect(cmd, out_path, .Merged, "")?
+            let polled: bool = match wait_fake_search(
+                std.sys.Process.pid(),
+                partial,
+                "git",
+                30u64,
+                watcher,
+                mut stop,
+            ) {
+                .Found => true,
+                .Stopped { .. } => false,
+                .Exited => false,
+                .TimedOut => false,
+                .Failed { .. } => false,
+                .StopError { .. } => false,
+            }
+            let code: u8 = wait_child(move child, watcher, mut stop, 10_000_000_000u64)?
+            assert code == 0u8
+            assert polled
         }
     }
 }

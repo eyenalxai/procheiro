@@ -203,7 +203,14 @@ test "fake daemon handles a request line over a connected socket pair" {
         let frame: str = procheiro_core.encode_request_frame(req)?
         let frame_bytes: Vec<u8> = std.bytes.of_str(frame)
         let entries = fake_entries()
-        let outcome = handle_fake_line(server_fd, frame_bytes.view_of(), log_path, false, entries.view_of())
+        let outcome: FakeLineOutcome = match handle_fake_line(server_fd, frame_bytes.view_of(), log_path, false, entries.view_of()) {
+            .Ok(value) => value,
+            .Err(error) => {
+                let _ = error
+                assert false
+                return
+            },
+        }
         assert outcome.keep_open
         assert outcome.event_sent
         let bytes: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
@@ -217,29 +224,45 @@ test "fake daemon handles a request line over a connected socket pair" {
 }
 
 test "fake daemon drain reports injected stop signals" {
-    provide { std.sys.Signals.Test } {
-        let watcher_a = match open_stop_watcher() {
-            .Some(value) => value,
-            .None => {
-                assert false
-                return
-            },
+    provide { std.sys.Stdio.Capture } {
+        provide { std.sys.Signals.Test } {
+            let watcher_a = match open_stop_watcher() {
+                .Ok(value) => value,
+                .Err(_) => {
+                    assert false
+                    return
+                },
+            }
+            std.sys.Signals.Test.inject(std.sys.Signal.Term)
+            let stop_a: bool = match fake_drain_stop(watcher_a) {
+                .Ok(value) => value,
+                .Err(error) => {
+                    let _ = error
+                    assert false
+                    false
+                },
+            }
+            close_stop_watcher_quiet(move watcher_a)
+            assert stop_a
+            let watcher_b = match open_stop_watcher() {
+                .Ok(value) => value,
+                .Err(_) => {
+                    assert false
+                    return
+                },
+            }
+            std.sys.Signals.Test.inject(std.sys.Signal.Hup)
+            let stop_b: bool = match fake_drain_stop(watcher_b) {
+                .Ok(value) => value,
+                .Err(error) => {
+                    let _ = error
+                    assert false
+                    false
+                },
+            }
+            close_stop_watcher_quiet(move watcher_b)
+            assert !stop_b
         }
-        std.sys.Signals.Test.inject(std.sys.Signal.Term)
-        let stop_a: bool = fake_drain_stop(watcher_a)
-        close_stop_watcher_quiet(move watcher_a)
-        assert stop_a
-        let watcher_b = match open_stop_watcher() {
-            .Some(value) => value,
-            .None => {
-                assert false
-                return
-            },
-        }
-        std.sys.Signals.Test.inject(std.sys.Signal.Hup)
-        let stop_b: bool = fake_drain_stop(watcher_b)
-        close_stop_watcher_quiet(move watcher_b)
-        assert !stop_b
     }
 }
 

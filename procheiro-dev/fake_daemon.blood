@@ -300,7 +300,7 @@ priv fn fake_log_append(path: std.path.OsPath, text: str) -> Result<(), std.sys.
     written
 }
 
-priv fn send_text(fd: std.os.Fd, text: str) -> bool needs { std.sys.Net, std.sys.Clock } {
+priv fn send_text(fd: std.os.Fd, text: str) -> Result<(), std.sys.IoError> needs { std.sys.Net, std.sys.Clock } {
     let bytes: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len())
     bytes.push_str(text)
     let offset: u64 = 0u64
@@ -314,22 +314,22 @@ priv fn send_text(fd: std.os.Fd, text: str) -> bool needs { std.sys.Net, std.sys
         match sent {
             .Ok(count) => {
                 if count == 0u64 {
-                    return false
+                    return .Err(std.sys.io(std.sys.IoKind.BrokenPipe, "fake-daemon client socket"))
                 }
                 offset += count
             },
             .Err(error) => if error.kind is std.sys.IoKind.WouldBlock {
                 spins += 1u64
                 if spins > 2000u64 {
-                    return false
+                    return .Err(std.sys.io(std.sys.IoKind.TimedOut, "fake-daemon client socket"))
                 }
                 std.time.sleep(std.time.millis(1i64))
             } else {
-                return false
+                return .Err(error)
             },
         }
     }
-    true
+    .Ok(())
 }
 
 @derive(Copy)
@@ -344,28 +344,32 @@ priv fn handle_fake_line(
     log_path: std.path.OsPath,
     event_sent: bool,
     entries: [procheiro_core.Entry],
-) -> FakeLineOutcome needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+) -> Result<FakeLineOutcome, procheiro_core.FrameError> needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let decoded: Result<procheiro_core.Request, procheiro_core.FrameError> = try procheiro_core.decode_request_frame(frame)
     let request: procheiro_core.Request = match decoded {
         .Ok(value) => value,
-        .Err(_) => return FakeLineOutcome { keep_open: true, event_sent },
+        .Err(_) => return .Ok(FakeLineOutcome { keep_open: true, event_sent }),
     }
     let line_text: str = std.text.from_utf8_lossy(frame[0u64..frame.len() - 1u64])
     match fake_log_append(log_path, "{\"received\": ${space_json(line_text)}}\n") {
         .Ok(_) => (),
         .Err(error) => {
             say_err("fake-daemon: cannot write log: ${std.sys.IoKind.message(error.kind)}")
-            return FakeLineOutcome { keep_open: false, event_sent }
+            return .Ok(FakeLineOutcome { keep_open: false, event_sent })
         },
     }
     let (response, triggers_event): (procheiro_core.Response, bool) = fake_response_with_flag(entries, move request)
     let encoded: Result<str, procheiro_core.FrameError> = try procheiro_core.encode_response_frame(response)
     let frame_text: str = match encoded {
         .Ok(value) => value,
-        .Err(_) => return FakeLineOutcome { keep_open: false, event_sent },
+        .Err(error) => return .Err(error),
     }
-    if !send_text(fd, frame_text) {
-        return FakeLineOutcome { keep_open: false, event_sent }
+    match send_text(fd, frame_text) {
+        .Ok(_) => (),
+        .Err(error) => {
+            say_err("fake-daemon: response send failed: ${std.sys.IoKind.message(error.kind)} (${error.path})")
+            return .Ok(FakeLineOutcome { keep_open: false, event_sent })
+        },
     }
     let next_event_sent: bool = event_sent
     if triggers_event && !event_sent {
@@ -374,21 +378,25 @@ priv fn handle_fake_line(
         let event_frame: Result<str, procheiro_core.FrameError> = try procheiro_core.encode_event_frame(event)
         let event_text: str = match event_frame {
             .Ok(value) => value,
-            .Err(_) => return FakeLineOutcome { keep_open: false, event_sent: next_event_sent },
+            .Err(error) => return .Err(error),
         }
         let event_json: str = event_text[0u64..event_text.len() - 1u64].clone()
         match fake_log_append(log_path, "{\"sent_event\": ${space_json(event_json)}}\n") {
             .Ok(_) => (),
             .Err(error) => {
                 say_err("fake-daemon: cannot write log: ${std.sys.IoKind.message(error.kind)}")
-                return FakeLineOutcome { keep_open: false, event_sent: next_event_sent }
+                return .Ok(FakeLineOutcome { keep_open: false, event_sent: next_event_sent })
             },
         }
-        if !send_text(fd, event_text) {
-            return FakeLineOutcome { keep_open: false, event_sent: next_event_sent }
+        match send_text(fd, event_text) {
+            .Ok(_) => (),
+            .Err(error) => {
+                say_err("fake-daemon: event send failed: ${std.sys.IoKind.message(error.kind)} (${error.path})")
+                return .Ok(FakeLineOutcome { keep_open: false, event_sent: next_event_sent })
+            },
         }
     }
-    FakeLineOutcome { keep_open: true, event_sent: next_event_sent }
+    .Ok(FakeLineOutcome { keep_open: true, event_sent: next_event_sent })
 }
 
 priv struct FakeConn {
@@ -437,7 +445,7 @@ priv fn accept_fake_connections(
     mut slots: Vec<Option<FakeConn>>,
     mut poller: std.sys.Poller,
     listener: std.os.Fd,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+) -> Result<(), std.sys.IoError> needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     loop {
         let accepted: Result<std.os.Fd, std.sys.IoError> = try {
             .Ok(std.sys.Net.accept_nonblocking(listener)?)
@@ -469,9 +477,12 @@ priv fn accept_fake_connections(
                 } catch {
                     std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
                 }
-                if registered is .Err(_) {
-                    std.sys.Net.close_quiet(move fd)
-                    continue
+                match registered {
+                    .Ok(_) => (),
+                    .Err(error) => {
+                        std.sys.Net.close_quiet(move fd)
+                        return .Err(error)
+                    },
                 }
                 let conn: FakeConn = FakeConn { fd, buf: std.bytes.Bytes.new() }
                 if free_slot is .Some(_) {
@@ -491,6 +502,7 @@ priv fn accept_fake_connections(
             },
         }
     }
+    .Ok(())
 }
 
 priv fn process_fake_slot(
@@ -500,13 +512,13 @@ priv fn process_fake_slot(
     log_path: std.path.OsPath,
     event_sent: bool,
     entries: [procheiro_core.Entry],
-) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+) -> Result<bool, procheiro_core.FrameError> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     if slot >= slots.len_linear() {
-        return event_sent
+        return .Ok(event_sent)
     }
     let held = std.mem.replace<Option<FakeConn>>(mut slots[slot], .None)
     let .Some(conn) = held else {
-        return event_sent
+        return .Ok(event_sent)
     }
     let conn = conn
     let received: Result<u64, std.sys.IoError> = try {
@@ -521,14 +533,15 @@ priv fn process_fake_slot(
                 if move old is .Some(stale) {
                     close_fake_conn(move stale, mut poller)
                 }
-                return event_sent
+                return .Ok(event_sent)
             }
+            say_err("fake-daemon: receive failed: ${std.sys.IoKind.message(error.kind)} (${error.path})")
             close_fake_conn(move conn, mut poller)
-            event_sent
+            .Ok(event_sent)
         },
         .Ok(0u64) => {
             close_fake_conn(move conn, mut poller)
-            event_sent
+            .Ok(event_sent)
         },
         .Ok(_) => {
             let current_event_sent: bool = event_sent
@@ -536,13 +549,19 @@ priv fn process_fake_slot(
             while keep_open {
                 match fake_take_line(mut conn.buf) {
                     .Some(line) => {
-                        let outcome: FakeLineOutcome = handle_fake_line(
+                        let outcome: FakeLineOutcome = match handle_fake_line(
                             conn.fd,
                             line.view_of(),
                             log_path,
                             current_event_sent,
                             entries,
-                        )
+                        ) {
+                            .Ok(value) => value,
+                            .Err(error) => {
+                                close_fake_conn(move conn, mut poller)
+                                return .Err(error)
+                            },
+                        }
                         current_event_sent = outcome.event_sent
                         if !outcome.keep_open {
                             keep_open = false
@@ -559,7 +578,7 @@ priv fn process_fake_slot(
             } else {
                 close_fake_conn(move conn, mut poller)
             }
-            current_event_sent
+            .Ok(current_event_sent)
         },
     }
 }
@@ -590,7 +609,7 @@ priv fn fake_close_watcher_quiet(move watcher: std.sys.SignalWatcher) needs { st
     }
 }
 
-priv fn fake_drain_stop(watcher: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
+priv fn fake_drain_stop(watcher: std.sys.SignalWatcher) -> Result<bool, std.sys.IoError> needs { std.sys.Signals } {
     let stop: bool = false
     let running: bool = true
     while running {
@@ -603,10 +622,11 @@ priv fn fake_drain_stop(watcher: std.sys.SignalWatcher) -> bool needs { std.sys.
             .Ok(.Some(signal)) => if signal == std.sys.Signal.Int || signal == std.sys.Signal.Term {
                 stop = true
             },
-            .Ok(.None) | .Err(_) => running = false,
+            .Ok(.None) => running = false,
+            .Err(error) => return .Err(error.clone()),
         }
     }
-    stop
+    .Ok(stop)
 }
 
 priv fn bind_fake_listener(
@@ -855,6 +875,7 @@ priv fn run_fake_daemon(args: [std.bytes.Bytes]) -> u8 needs {
     let events: Vec<std.sys.PollEvent> = Vec.new<std.sys.PollEvent>()
     let running: bool = true
     let event_sent: bool = false
+    let fatal_error: bool = false
     let poll_error: Option<std.sys.IoError> = .None
     while running {
         events.clear()
@@ -867,20 +888,41 @@ priv fn run_fake_daemon(args: [std.bytes.Bytes]) -> u8 needs {
             .Ok(_) => for event in events {
                 let token: u64 = event.token.raw
                 if token == 0u64 {
-                    if fake_drain_stop(watcher) {
-                        running = false
+                    match fake_drain_stop(watcher) {
+                        .Ok(stop) => if stop {
+                            running = false
+                        },
+                        .Err(error) => {
+                            say_err("fake-daemon: stop signal read failed: ${std.sys.IoKind.message(error.kind)} (${error.path})")
+                            fatal_error = true
+                            running = false
+                        },
                     }
                 } else if token == 1u64 {
-                    accept_fake_connections(mut slots, mut poller, listener)
+                    match accept_fake_connections(mut slots, mut poller, listener) {
+                        .Ok(_) => (),
+                        .Err(error) => {
+                            say_err("fake-daemon: cannot watch connection: ${std.sys.IoKind.message(error.kind)} (${error.path})")
+                            fatal_error = true
+                            running = false
+                        },
+                    }
                 } else {
-                    event_sent = process_fake_slot(
+                    match process_fake_slot(
                         token - 2u64,
                         mut slots,
                         mut poller,
                         log_path,
                         event_sent,
                         entries.view_of(),
-                    )
+                    ) {
+                        .Ok(value) => event_sent = value,
+                        .Err(error) => {
+                            say_err("fake-daemon: response frame encoding failed: ${std.text.show(error)}")
+                            fatal_error = true
+                            running = false
+                        },
+                    }
                 }
             },
             .Err(error) => {
@@ -897,7 +939,7 @@ priv fn run_fake_daemon(args: [std.bytes.Bytes]) -> u8 needs {
         }
     }
     match poll_error {
-        .None => 0u8,
+        .None => if fatal_error { 1u8 } else { 0u8 },
         .Some(error) => {
             say_err("fake-daemon: poll failed: ${std.sys.IoKind.message(error.kind)} (${error.path})")
             1u8

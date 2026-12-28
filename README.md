@@ -59,7 +59,7 @@ host's nixpkgs 26.11 revision and Blood v0.0.24 source commit
   legacy live smoke scripts; package and flake-app closures do not include it.
 - `nix build`: the single `procheiro` binary at `result/bin/procheiro`.
 - `nix flake check`: safe headless checks: the root workspace (`procheiro-core`,
-  `procheiro-wayland`, `procheiro-compositor`, `procheiro-dev`; 133 tests)
+  `procheiro-wayland`, `procheiro-compositor`, `procheiro-dev`; 135 tests)
   through `blood check`, `blood test`, and `blood lint`, plus isolated
   `procheiro` and `procheiro-compositor` package checks (256 + 6 tests) via
   `procheiro-dev build --check`, never the live Hyprland or clipboard smokes.

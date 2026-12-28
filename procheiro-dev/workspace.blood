@@ -272,8 +272,13 @@ priv fn render_gallery(
         return 1u8
     }
     defer remove_tree_force(std.path.OsPath.from_str(stage.work))
-    if stop_code(watcher, mut stop) is .Some(code) {
-        return code
+    match stop_code(watcher, mut stop) {
+        .Ok(.Some(code)) => return code,
+        .Ok(.None) => (),
+        .Err(error) => {
+            report_process_error("cannot read stop signal", error)
+            return 1u8
+        },
     }
     let created: Result<(), std.sys.IoError> = try {
         make_dir_all_os(out_dir, 0o777u32)?
@@ -403,8 +408,13 @@ priv fn build_compositor(
         return 1u8
     }
     defer remove_tree_force(std.path.OsPath.from_str(stage.work))
-    if stop_code(watcher, mut stop) is .Some(code) {
-        return code
+    match stop_code(watcher, mut stop) {
+        .Ok(.Some(code)) => return code,
+        .Ok(.None) => (),
+        .Err(error) => {
+            report_process_error("cannot read stop signal", error)
+            return 1u8
+        },
     }
     let built_path: str = std.path.join(stage.work, "procheiro-compositor")
     let cc: str = std.sys.Env.var_non_empty("BLOOD_CC") ?? ""
@@ -471,8 +481,13 @@ priv fn build_normal(
         return 1u8
     }
     defer remove_tree_force(std.path.OsPath.from_str(stage.work))
-    if stop_code(watcher, mut stop) is .Some(code) {
-        return code
+    match stop_code(watcher, mut stop) {
+        .Ok(.Some(code)) => return code,
+        .Ok(.None) => (),
+        .Err(error) => {
+            report_process_error("cannot read stop signal", error)
+            return 1u8
+        },
     }
     let cc: str = std.sys.Env.var_non_empty("BLOOD_CC") ?? ""
     let blood_src: str = std.sys.Env.var_non_empty("BLOOD_SRC") ?? ""
@@ -605,10 +620,12 @@ priv fn cmd_build(args: [std.bytes.Bytes]) -> u8 needs {
     let .Some(repo) = repo_opt else {
         return 2u8
     }
-    let watcher_opt: Option<std.sys.SignalWatcher> = open_stop_watcher()
-    let .Some(watcher) = watcher_opt else {
-        say_err("signal handling unavailable")
-        return 1u8
+    let watcher: std.sys.SignalWatcher = match open_stop_watcher() {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot open signal watcher", error)
+            return 1u8
+        },
     }
     defer close_stop_watcher_quiet(move watcher)
     let stop: StopState = StopState { code: .None }
@@ -649,8 +666,17 @@ priv fn cmd_gallery(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
 } {
     let explicit: Option<std.path.OsPath> = match parse_gallery_out(args) {
         .Ok(value) => value,
-        .Err(_) => {
+        .Err(.Usage) => {
             say_err(gallery_usage().clone())
+            return 2u8
+        },
+        .Err(.Message { message }) => {
+            say_err(message)
+            say_err(gallery_usage().clone())
+            return 2u8
+        },
+        .Err(.Conflict { message }) => {
+            say_err(message)
             return 2u8
         },
     }
@@ -659,10 +685,12 @@ priv fn cmd_gallery(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
         say_err("cannot resolve gallery output directory")
         return 2u8
     }
-    let watcher_opt: Option<std.sys.SignalWatcher> = open_stop_watcher()
-    let .Some(watcher) = watcher_opt else {
-        say_err("signal handling unavailable")
-        return 1u8
+    let watcher: std.sys.SignalWatcher = match open_stop_watcher() {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot open signal watcher", error)
+            return 1u8
+        },
     }
     defer close_stop_watcher_quiet(move watcher)
     let stop: StopState = StopState { code: .None }
@@ -687,10 +715,12 @@ priv fn cmd_check(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     if !require_blood() {
         return 2u8
     }
-    let watcher_opt: Option<std.sys.SignalWatcher> = open_stop_watcher()
-    let .Some(watcher) = watcher_opt else {
-        say_err("signal handling unavailable")
-        return 1u8
+    let watcher: std.sys.SignalWatcher = match open_stop_watcher() {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot open signal watcher", error)
+            return 1u8
+        },
     }
     defer close_stop_watcher_quiet(move watcher)
     let stop: StopState = StopState { code: .None }

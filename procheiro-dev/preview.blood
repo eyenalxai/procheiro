@@ -48,14 +48,16 @@ priv fn wait_picker_trace(
     attempts: u64,
     watcher: std.sys.SignalWatcher,
     mut stop: StopState,
-) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Signals } {
+) -> Result<bool, std.sys.IoError> needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Signals } {
     let i: u64 = 0u64
     while i < attempts {
         if file_contains(err_path, "picker: layer_shell=true") {
-            return true
+            return .Ok(true)
         }
-        if stop_code(watcher, mut stop) is .Some(_) {
-            return false
+        match stop_code(watcher, mut stop) {
+            .Ok(.Some(_)) => return .Ok(false),
+            .Ok(.None) => (),
+            .Err(error) => return .Err(error.clone()),
         }
         if !process_alive(pid) {
             break
@@ -63,7 +65,7 @@ priv fn wait_picker_trace(
         std.time.sleep(std.time.millis(100i64))
         i += 1u64
     }
-    file_contains(err_path, "picker: layer_shell=true")
+    .Ok(file_contains(err_path, "picker: layer_shell=true"))
 }
 
 priv enum SearchPoll {
@@ -72,6 +74,22 @@ priv enum SearchPoll {
     Exited
     TimedOut
     Failed { priv error: JsonCheckError }
+    StopError { priv error: std.sys.IoError }
+}
+
+priv fn preview_stop_failure(
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Option<PreviewFailure> needs { std.sys.Signals } {
+    match stop_code(watcher, mut stop) {
+        .Ok(.None) => .None,
+        .Ok(.Some(code)) => .Some(PreviewFailure { message: "", show_picker_err: false, code }),
+        .Err(error) => .Some(PreviewFailure {
+            message: "cannot read stop signal: ${std.text.show(error)}"
+            show_picker_err: false
+            code: 1u8
+        }),
+    }
 }
 
 priv fn validate_fake_search(log_path: str, query: str) -> Result<(), JsonCheckError> needs { std.sys.Fs } {
@@ -128,15 +146,22 @@ priv fn wait_fake_search(
     watcher: std.sys.SignalWatcher,
     mut stop: StopState,
 ) -> SearchPoll needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Signals } {
+    let last_error: Option<JsonCheckError> = .None
     let i: u64 = 0u64
     while i < attempts {
         match json_log_poll_field_str(log_path, "received.command.search.query", query, 1u64, 0i64) {
             .Ok(_) => return .Found,
-            .Err(JsonCheckError.Timeout { .. }) => (),
-            .Err(error) => return .Failed { error },
+            .Err(error) => match error {
+                JsonCheckError.Io { kind, path } => last_error = .Some(JsonCheckError.Io { kind, path }),
+                JsonCheckError.Parse { message } => last_error = .Some(JsonCheckError.Parse { message }),
+                JsonCheckError.Timeout { .. } => last_error = .None,
+                other => return .Failed { error: other },
+            },
         }
-        if stop_code(watcher, mut stop) is .Some(code) {
-            return .Stopped { code }
+        match stop_code(watcher, mut stop) {
+            .Ok(.Some(code)) => return .Stopped { code },
+            .Ok(.None) => (),
+            .Err(error) => return .StopError { error: error.clone() },
         }
         if !process_alive(pid) {
             return .Exited
@@ -146,13 +171,18 @@ priv fn wait_fake_search(
         }
         i += 1u64
     }
-    if stop_code(watcher, mut stop) is .Some(code) {
-        return .Stopped { code }
+    match stop_code(watcher, mut stop) {
+        .Ok(.Some(code)) => return .Stopped { code },
+        .Ok(.None) => (),
+        .Err(error) => return .StopError { error: error.clone() },
     }
     if !process_alive(pid) {
         return .Exited
     }
-    .TimedOut
+    match last_error {
+        .Some(error) => .Failed { error },
+        .None => .TimedOut,
+    }
 }
 
 priv fn run_with_entries(
@@ -189,9 +219,18 @@ priv fn run_preview_session(
     watcher: std.sys.SignalWatcher,
     mut stop: StopState,
 ) -> Option<PreviewFailure> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Signals } {
-    if !wait_picker_trace(session.picker_pid, session.picker_err, 60u64, watcher, mut stop) {
-        if stop_code(watcher, mut stop) is .Some(code) {
-            return .Some(PreviewFailure { message: "", show_picker_err: false, code })
+    let trace_ready: bool = match wait_picker_trace(session.picker_pid, session.picker_err, 60u64, watcher, mut stop) {
+        .Ok(value) => value,
+        .Err(error) => return .Some(PreviewFailure {
+            message: "cannot read stop signal: ${std.text.show(error)}"
+            show_picker_err: false
+            code: 1u8
+        }),
+    }
+    if !trace_ready {
+        match preview_stop_failure(watcher, mut stop) {
+            .Some(failure) => return .Some(failure),
+            .None => (),
         }
         return .Some(PreviewFailure {
             message: "picker did not open in headless sway"
@@ -199,7 +238,14 @@ priv fn run_preview_session(
             code: 1u8
         })
     }
-    let trace_text: str = read_text_optional(session.picker_err) ?? ""
+    let trace_text: str = match read_text_checked(session.picker_err) {
+        .Ok(value) => value,
+        .Err(error) => return .Some(PreviewFailure {
+            message: "cannot read picker trace ${session.picker_err}: ${text_read_error_message(error)}"
+            show_picker_err: false
+            code: 1u8
+        }),
+    }
     if !text_has_picker_trace(trace_text, session.picker_w, session.picker_h) {
         return .Some(PreviewFailure {
             message: "picker trace did not report font set, motion mode, or ${session.picker_w}x${session.picker_h} logical/physical size"
@@ -227,10 +273,16 @@ priv fn run_preview_session(
             show_picker_err: true
             code: 1u8
         }),
+        .StopError { error } => return .Some(PreviewFailure {
+            message: "cannot read stop signal: ${std.text.show(error)}"
+            show_picker_err: false
+            code: 1u8
+        }),
     }
     std.time.sleep(std.time.millis(500i64))
-    if stop_code(watcher, mut stop) is .Some(code) {
-        return .Some(PreviewFailure { message: "", show_picker_err: false, code })
+    match preview_stop_failure(watcher, mut stop) {
+        .Some(failure) => return .Some(failure),
+        .None => (),
     }
     if !process_alive(session.picker_pid) {
         return .Some(PreviewFailure {
@@ -257,8 +309,9 @@ priv fn run_preview_session(
                 code: 127u8
             }),
         }
-        if stop_code(watcher, mut stop) is .Some(code) {
-            return .Some(PreviewFailure { message: "", show_picker_err: false, code })
+        match preview_stop_failure(watcher, mut stop) {
+            .Some(failure) => return .Some(failure),
+            .None => (),
         }
         if typed_rc != 0u8 {
             return .Some(PreviewFailure {
@@ -292,6 +345,11 @@ priv fn run_preview_session(
                 show_picker_err: true
                 code: 1u8
             }),
+            .StopError { error } => return .Some(PreviewFailure {
+                message: "cannot read stop signal: ${std.text.show(error)}"
+                show_picker_err: false
+                code: 1u8
+            }),
         }
     }
     if session.key is .Some(key_name) {
@@ -304,8 +362,9 @@ priv fn run_preview_session(
                 code: 127u8
             }),
         }
-        if stop_code(watcher, mut stop) is .Some(code) {
-            return .Some(PreviewFailure { message: "", show_picker_err: false, code })
+        match preview_stop_failure(watcher, mut stop) {
+            .Some(failure) => return .Some(failure),
+            .None => (),
         }
         if key_rc != 0u8 {
             return .Some(PreviewFailure {
@@ -315,8 +374,9 @@ priv fn run_preview_session(
             })
         }
         std.time.sleep(std.time.millis(300i64))
-        if stop_code(watcher, mut stop) is .Some(code) {
-            return .Some(PreviewFailure { message: "", show_picker_err: false, code })
+        match preview_stop_failure(watcher, mut stop) {
+            .Some(failure) => return .Some(failure),
+            .None => (),
         }
         if !process_alive(session.picker_pid) {
             return .Some(PreviewFailure {
@@ -336,8 +396,9 @@ priv fn run_preview_session(
             code: 127u8
         }),
     }
-    if stop_code(watcher, mut stop) is .Some(code) {
-        return .Some(PreviewFailure { message: "", show_picker_err: false, code })
+    match preview_stop_failure(watcher, mut stop) {
+        .Some(failure) => return .Some(failure),
+        .None => (),
     }
     if grim_rc != 0u8 {
         return .Some(PreviewFailure {
@@ -353,12 +414,19 @@ priv fn run_preview_session(
             code: 1u8
         })
     }
-    if !file_nonempty(session.capture_path) {
-        return .Some(PreviewFailure {
-            message: "screenshot failed writing ${session.capture_path}"
+    let capture_nonempty: Result<bool, std.sys.IoError> = file_nonempty_checked(session.capture_path)
+    match capture_nonempty {
+        .Ok(true) => (),
+        .Ok(false) => return .Some(PreviewFailure {
+            message: "screenshot file is empty: ${session.capture_path}"
             show_picker_err: false
             code: 1u8
-        })
+        }),
+        .Err(error) => return .Some(PreviewFailure {
+            message: "cannot read screenshot ${session.capture_path}: ${std.text.show(error)}"
+            show_picker_err: false
+            code: 1u8
+        }),
     }
     .None
 }
@@ -471,10 +539,12 @@ priv fn cmd_preview(args: [std.bytes.Bytes]) -> u8 needs {
             },
         }
     }
-    let watcher_opt: Option<std.sys.SignalWatcher> = open_stop_watcher()
-    let .Some(watcher) = watcher_opt else {
-        say_err("signal handling unavailable")
-        return 1u8
+    let watcher: std.sys.SignalWatcher = match open_stop_watcher() {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot open signal watcher", error)
+            return 1u8
+        },
     }
     defer close_stop_watcher_quiet(move watcher)
     let stop: StopState = StopState { code: .None }
@@ -629,10 +699,24 @@ priv fn cmd_preview(args: [std.bytes.Bytes]) -> u8 needs {
             return 1u8
         },
     }
-    if !wait_for_socket(socket_path, 50u64, 100i64, watcher, mut stop) {
+    let fake_socket_ready: Result<bool, std.sys.IoError> = wait_for_socket(socket_path, 50u64, 100i64, watcher, mut stop)
+    let fake_ready: bool = match fake_socket_ready {
+        .Ok(value) => value,
+        .Err(error) => {
+            terminate_child_cleanup("fake daemon", move fake_child, watcher, mut stop, 2_000_000_000u64)
+            report_process_error("cannot wait for fake daemon socket", error)
+            return 1u8
+        },
+    }
+    if !fake_ready {
         terminate_child_cleanup("fake daemon", move fake_child, watcher, mut stop, 2_000_000_000u64)
-        if stop_code(watcher, mut stop) is .Some(code) {
-            return code
+        match stop_code(watcher, mut stop) {
+            .Ok(.Some(code)) => return code,
+            .Ok(.None) => (),
+            .Err(error) => {
+                report_process_error("cannot read stop signal", error)
+                return 1u8
+            },
         }
         print_log_file(fake_out)
         say_err("fake daemon socket missing")
@@ -656,10 +740,19 @@ priv fn cmd_preview(args: [std.bytes.Bytes]) -> u8 needs {
     let sway_ready: bool = false
     let attempt: u64 = 0u64
     while attempt < 50u64 && !sway_ready {
-        if stop_code(watcher, mut stop) is .Some(code) {
-            terminate_child_cleanup("headless sway", move sway_child, watcher, mut stop, 2_000_000_000u64)
-            terminate_child_cleanup("fake daemon", move fake_child, watcher, mut stop, 2_000_000_000u64)
-            return code
+        match stop_code(watcher, mut stop) {
+            .Ok(.Some(code)) => {
+                terminate_child_cleanup("headless sway", move sway_child, watcher, mut stop, 2_000_000_000u64)
+                terminate_child_cleanup("fake daemon", move fake_child, watcher, mut stop, 2_000_000_000u64)
+                return code
+            },
+            .Ok(.None) => (),
+            .Err(error) => {
+                terminate_child_cleanup("headless sway", move sway_child, watcher, mut stop, 2_000_000_000u64)
+                terminate_child_cleanup("fake daemon", move fake_child, watcher, mut stop, 2_000_000_000u64)
+                report_process_error("cannot read stop signal", error)
+                return 1u8
+            },
         }
         let listed: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try std.sys.Fs.list(run)
         match listed {
@@ -687,8 +780,13 @@ priv fn cmd_preview(args: [std.bytes.Bytes]) -> u8 needs {
     if !sway_ready {
         terminate_child_cleanup("headless sway", move sway_child, watcher, mut stop, 2_000_000_000u64)
         terminate_child_cleanup("fake daemon", move fake_child, watcher, mut stop, 2_000_000_000u64)
-        if stop_code(watcher, mut stop) is .Some(code) {
-            return code
+        match stop_code(watcher, mut stop) {
+            .Ok(.Some(code)) => return code,
+            .Ok(.None) => (),
+            .Err(error) => {
+                report_process_error("cannot read stop signal", error)
+                return 1u8
+            },
         }
         print_log_file(sway_log)
         say_err("headless sway did not create a wayland socket")
@@ -739,8 +837,13 @@ priv fn cmd_preview(args: [std.bytes.Bytes]) -> u8 needs {
     }
     let failure: Option<PreviewFailure> = run_preview_session(session, watcher, mut stop)
     cleanup_preview_children(move picker_child, move fake_child, move sway_child, watcher, mut stop)
-    if stop_code(watcher, mut stop) is .Some(code) {
-        return code
+    match stop_code(watcher, mut stop) {
+        .Ok(.Some(code)) => return code,
+        .Ok(.None) => (),
+        .Err(error) => {
+            report_process_error("cannot read stop signal", error)
+            return 1u8
+        },
     }
     match failure {
         .None => {

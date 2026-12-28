@@ -4,8 +4,8 @@ test "watched process runner captures status and streams" {
     provide { std.sys.Host } {
         provide { std.sys.Signals.Test } {
             let watcher = match open_stop_watcher() {
-                .Some(value) => value,
-                .None => {
+                .Ok(value) => value,
+                .Err(_) => {
                     assert false
                     return
                 },
@@ -27,8 +27,8 @@ test "watched process failures preserve IoError kind and path" {
     provide { std.sys.Host } {
         provide { std.sys.Signals.Test } {
             let watcher = match open_stop_watcher() {
-                .Some(value) => value,
-                .None => {
+                .Ok(value) => value,
+                .Err(_) => {
                     assert false
                     return
                 },
@@ -69,8 +69,8 @@ test "terminate_child sends SIGTERM and waits for a graceful exit" {
             let td = std.r#test.TempDir.with_prefix("procterm")?
             defer std.r#test.TempDir.close_quiet(move td)
             let watcher = match open_stop_watcher() {
-                .Some(value) => value,
-                .None => {
+                .Ok(value) => value,
+                .Err(_) => {
                     assert false
                     return
                 },
@@ -105,8 +105,8 @@ test "terminate_child aborts a child that ignores SIGTERM after timeout" {
             let td = std.r#test.TempDir.with_prefix("proctermkill")?
             defer std.r#test.TempDir.close_quiet(move td)
             let watcher = match open_stop_watcher() {
-                .Some(value) => value,
-                .None => {
+                .Ok(value) => value,
+                .Err(_) => {
                     assert false
                     return
                 },
@@ -140,8 +140,8 @@ test "wait_child timeout aborts child and returns 124" {
             let td = std.r#test.TempDir.with_prefix("procwait")?
             defer std.r#test.TempDir.close_quiet(move td)
             let watcher = match open_stop_watcher() {
-                .Some(value) => value,
-                .None => {
+                .Ok(value) => value,
+                .Err(_) => {
                     assert false
                     return
                 },
@@ -156,6 +156,35 @@ test "wait_child timeout aborts child and returns 124" {
             let code: u8 = wait_child(move child, watcher, mut stop, 100_000_000u64)?
             assert code == 124u8
             assert !process_alive(pid)
+        }
+    }
+}
+
+test "terminate_child returns stop code after aborting child" {
+    provide { std.sys.Host } {
+        provide { std.sys.Signals.Test } {
+            let td = std.r#test.TempDir.with_prefix("proctermstop")?
+            defer std.r#test.TempDir.close_quiet(move td)
+            let watcher = match open_stop_watcher() {
+                .Ok(value) => value,
+                .Err(_) => {
+                    assert false
+                    return
+                },
+            }
+            defer close_stop_watcher_quiet(move watcher)
+            let stop = StopState {}
+            let root: str = std.r#test.TempDir.path(td)
+            let log_a: str = std.path.join(root, "a.log")
+            let log_b: str = std.path.join(root, "b.log")
+            let cmd = make_command("/bin/sh", ["-c", "sleep 30"])
+            let child = spawn_redirect(cmd, log_a, .Merged, log_b)?
+            let pid: u32 = child.pid()
+            std.sys.Signals.Test.inject(std.sys.Signal.Term)
+            let code: u8 = terminate_child(move child, watcher, mut stop, 2_000_000_000u64)?
+            assert code == 143u8
+            assert !process_alive(pid)
+            assert stop.code == .Some(143u8)
         }
     }
 }

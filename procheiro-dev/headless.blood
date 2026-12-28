@@ -5,18 +5,18 @@ namespace procheiro_dev
 priv const SCRIPTED_TINY_PNG_B64: str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="
 
 
-priv fn files_equal(a: str, b: str) -> bool needs { std.sys.Fs } {
+priv fn files_equal(a: str, b: str) -> Result<bool, std.sys.IoError> needs { std.sys.Fs } {
     let left: Vec<u8> = try {
         std.sys.Fs.read(a)?
     } catch {
-        std.sys.IoError { .. } => return false,
+        std.sys.IoError { kind, path } => return .Err(std.sys.io(kind, path)),
     }
     let right: Vec<u8> = try {
         std.sys.Fs.read(b)?
     } catch {
-        std.sys.IoError { .. } => return false,
+        std.sys.IoError { kind, path } => return .Err(std.sys.io(kind, path)),
     }
-    std.bytes.eq(left.view_of(), right.view_of())
+    .Ok(std.bytes.eq(left.view_of(), right.view_of()))
 }
 
 priv fn mime_of_length(total: u64) -> str {
@@ -102,10 +102,28 @@ priv fn scripted_execute(
             stop_code: .None
         },
     }
-    if !wait_for_socket(socket_path, 50u64, 50i64, watcher, mut stop) {
+    let socket_ready: Result<bool, std.sys.IoError> = wait_for_socket(socket_path, 50u64, 50i64, watcher, mut stop)
+    let ready: bool = match socket_ready {
+        .Ok(value) => value,
+        .Err(error) => {
+            terminate_child_cleanup("fake compositor", move child, watcher, mut stop, 2_000_000_000u64)
+            return ScriptedRun {
+                rc: 1u8
+                failure: .Some("cannot wait for fake compositor socket for ${scenario}: ${std.text.show(error)}")
+                stop_code: .None
+            }
+        },
+    }
+    if !ready {
         terminate_child_cleanup("fake compositor", move child, watcher, mut stop, 2_000_000_000u64)
-        if stop_code(watcher, mut stop) is .Some(code) {
-            return ScriptedRun { rc: code, failure: .None, stop_code: .Some(code) }
+        match stop_code(watcher, mut stop) {
+            .Ok(.Some(code)) => return ScriptedRun { rc: code, failure: .None, stop_code: .Some(code) },
+            .Ok(.None) => (),
+            .Err(error) => return ScriptedRun {
+                rc: 1u8
+                failure: .Some("cannot read stop signal for ${scenario}: ${std.text.show(error)}")
+                stop_code: .None
+            },
         }
         return ScriptedRun {
             rc: 127u8
@@ -121,18 +139,21 @@ priv fn scripted_execute(
     let result: Result<RunResult, std.sys.IoError> = run_captured_watched(harness_cmd, watcher, mut stop)
     terminate_child_cleanup("fake compositor", move child, watcher, mut stop, 2_000_000_000u64)
     remove_path_best_effort(socket_path)
-    let interrupted: Option<u8> = stop_code(watcher, mut stop)
-    if interrupted is .Some(code) {
-        ScriptedRun { rc: code, failure: .None, stop_code: .Some(code) }
-    } else {
-        match result {
+    match stop_code(watcher, mut stop) {
+        .Ok(.Some(code)) => ScriptedRun { rc: code, failure: .None, stop_code: .Some(code) },
+        .Ok(.None) => match result {
             .Ok(value) => ScriptedRun { rc: value.code, failure: .None, stop_code: .None },
             .Err(error) => ScriptedRun {
                 rc: 127u8
                 failure: .Some("harness command failed for ${scenario}: ${std.text.show(error)}")
                 stop_code: .None
             },
-        }
+        },
+        .Err(error) => ScriptedRun {
+            rc: 1u8
+            failure: .Some("cannot read stop signal for ${scenario}: ${std.text.show(error)}")
+            stop_code: .None
+        },
     }
 }
 
@@ -237,8 +258,10 @@ priv fn run_scripted_harness(
         if run.rc != 0u8 {
             return scripted_fail(tmp, "dynamic seat ${proto} client exit ${run.rc}")
         }
-        if !files_equal(out_path, dynamic_expected) {
-            return scripted_fail(tmp, "dynamic seat ${proto} payload")
+        match files_equal(out_path, dynamic_expected) {
+            .Ok(true) => (),
+            .Ok(false) => return scripted_fail(tmp, "dynamic seat ${proto} payload"),
+            .Err(error) => return scripted_fail(tmp, "dynamic seat ${proto} file read failed: ${std.text.show(error)}"),
         }
         let srv_text: str = read_text_optional(srv_log) ?? ""
         if !srv_text.contains("seat_bind seat=1") {
@@ -360,8 +383,10 @@ priv fn run_scripted_harness(
         if run.rc != 0u8 {
             return scripted_fail(tmp, "MIME 256 ${proto} client exit ${run.rc}")
         }
-        if !files_equal(out_path, boundary_expected) {
-            return scripted_fail(tmp, "MIME 256 ${proto} payload")
+        match files_equal(out_path, boundary_expected) {
+            .Ok(true) => (),
+            .Ok(false) => return scripted_fail(tmp, "MIME 256 ${proto} payload"),
+            .Err(error) => return scripted_fail(tmp, "MIME 256 ${proto} file read failed: ${std.text.show(error)}"),
         }
         let srv_text: str = read_text_optional(srv_log) ?? ""
         if !srv_text.contains("boundary_mime_len=256") {
@@ -587,14 +612,18 @@ priv fn run_sway_roundtrip(
     if !file_contains(r_log, "captured mime=${mime}") {
         return .Some("${name} captured mime")
     }
-    if !files_equal(out_path, expected_file) {
-        return .Some("${name} captured bytes differ")
+    match files_equal(out_path, expected_file) {
+        .Ok(true) => (),
+        .Ok(false) => return .Some("${name} captured bytes differ"),
+        .Err(error) => return .Some("${name} captured bytes read failed: ${std.text.show(error)}"),
     }
     if p_rc != 0u8 {
         return .Some("${name} wl-paste exit ${p_rc}")
     }
-    if !files_equal(pasted_path, expected_file) {
-        return .Some("${name} wl-paste bytes differ")
+    match files_equal(pasted_path, expected_file) {
+        .Ok(true) => (),
+        .Ok(false) => return .Some("${name} wl-paste bytes differ"),
+        .Err(error) => return .Some("${name} wl-paste bytes read failed: ${std.text.show(error)}"),
     }
     if !file_contains(w_log, "self-echo suppressed") {
         return .Some("${name} self-echo suppression")
@@ -993,10 +1022,24 @@ priv fn run_sway_harness(
         },
     }
     let socket_path: str = std.path.join(dirs.run, "wayland-1")
-    if !wait_for_socket(socket_path, 50u64, 100i64, watcher, mut stop) {
+    let socket_ready: Result<bool, std.sys.IoError> = wait_for_socket(socket_path, 50u64, 100i64, watcher, mut stop)
+    let ready: bool = match socket_ready {
+        .Ok(value) => value,
+        .Err(error) => {
+            terminate_child_cleanup("headless sway", move sway_child, watcher, mut stop, 2_000_000_000u64)
+            report_process_error("cannot wait for headless sway socket", error)
+            return 1u8
+        },
+    }
+    if !ready {
         terminate_child_cleanup("headless sway", move sway_child, watcher, mut stop, 2_000_000_000u64)
-        if stop_code(watcher, mut stop) is .Some(code) {
-            return code
+        match stop_code(watcher, mut stop) {
+            .Ok(.Some(code)) => return code,
+            .Ok(.None) => (),
+            .Err(error) => {
+                report_process_error("cannot read stop signal", error)
+                return 1u8
+            },
         }
         print_log_file(sway_log)
         say_err("headless sway did not create wayland-1")
@@ -1004,8 +1047,13 @@ priv fn run_sway_harness(
     }
     let failure: Option<str> = run_sway_cases(tmp, harness_bin, dirs, watcher, mut stop)
     terminate_child_cleanup("headless sway", move sway_child, watcher, mut stop, 2_000_000_000u64)
-    if stop_code(watcher, mut stop) is .Some(code) {
-        return code
+    match stop_code(watcher, mut stop) {
+        .Ok(.Some(code)) => return code,
+        .Ok(.None) => (),
+        .Err(error) => {
+            report_process_error("cannot read stop signal", error)
+            return 1u8
+        },
     }
     match failure {
         .None => {
@@ -1031,14 +1079,23 @@ priv fn cmd_headless(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
         say_err("headless accepts no arguments")
         return 2u8
     }
-    let watcher_opt: Option<std.sys.SignalWatcher> = open_stop_watcher()
-    let .Some(watcher) = watcher_opt else {
-        say_err("signal handling unavailable")
-        return 1u8
+    let watcher: std.sys.SignalWatcher = match open_stop_watcher() {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot open signal watcher", error)
+            return 1u8
+        },
     }
     defer close_stop_watcher_quiet(move watcher)
     let stop: StopState = StopState { code: .None }
-    let env_bin: str = std.sys.Env.var_non_empty("HARNESS_BIN") ?? (std.sys.Env.var_non_empty("PROCHEIRO_BIN") ?? "")
+    let harness_bin_env: str = std.sys.Env.var_non_empty("HARNESS_BIN") ?? ""
+    let proc_bin_env_opt: Option<str> = std.sys.Env.var_non_empty("PROCHEIRO_BIN")
+    let env_bin: str = if harness_bin_env.is_empty() {
+        proc_bin_env_opt ?? ""
+    } else {
+        harness_bin_env.clone()
+    }
+    let env_var: str = if harness_bin_env.is_empty() { "PROCHEIRO_BIN" } else { "HARNESS_BIN" }
     let bin_base: str = live_temp_base()
     let bin_work: str = match make_temp_dir(bin_base, "procheiro-headless-bin.") {
         .Ok(value) => value,
@@ -1072,7 +1129,7 @@ priv fn cmd_headless(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
         target
     } else {
         if !is_executable_file(env_bin) {
-            say_err("PROCHEIRO_BIN is not executable: ${env_bin}")
+            say_err("${env_var} is not executable: ${env_bin}")
             return 2u8
         }
         env_bin

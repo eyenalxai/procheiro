@@ -212,7 +212,11 @@ priv fn json_log_poll_field_str(
             } else {
                 last_error = .None
             },
-            .Err(error) => last_error = .Some(error),
+            .Err(error) => match error {
+                JsonCheckError.Io { kind, path: failed } => last_error = .Some(JsonCheckError.Io { kind, path: failed }),
+                JsonCheckError.Parse { message } => last_error = .Some(JsonCheckError.Parse { message }),
+                other => return .Err(other),
+            },
         }
         attempt += 1u64
         if attempt < attempts {
