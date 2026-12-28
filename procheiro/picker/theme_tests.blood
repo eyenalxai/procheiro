@@ -57,14 +57,16 @@ priv fn assert_rendered_pairs(p: Palette) {
     assert_text_surfaces(p, p.accent)
     assert_text_surfaces(p, p.danger)
     assert_text_surfaces(p, p.success)
-    // Focus is input/caret/control glyph text on base, raised, and selected.
+    // Focus is input/caret/control glyph text on base, raised, selected, and pressed.
     assert ratio(p.focus, p.base) >= 4.5
     assert ratio(p.focus, p.raised) >= 4.5
     assert ratio(p.focus, p.selected) >= 4.5
+    assert ratio(p.focus, p.pressed) >= 4.5
     // Focus markers on those same surfaces meet the 3:1 mark floor.
     assert ratio(p.focus, p.base) >= 3.0
     assert ratio(p.focus, p.raised) >= 3.0
     assert ratio(p.focus, p.selected) >= 3.0
+    assert ratio(p.focus, p.pressed) >= 3.0
     // State marks on raised, selected, hover, and pressed surfaces.
     assert ratio(p.accent, p.raised) >= 3.0
     assert ratio(p.accent, p.selected) >= 3.0

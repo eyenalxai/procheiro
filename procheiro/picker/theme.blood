@@ -530,14 +530,14 @@ pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
         origin: .Omarchy
     }
     let surfaces: [Rgba; 6] = [draft.base, draft.surface, draft.raised, draft.selected, draft.hover, draft.pressed]
-    let focus_surfaces: [Rgba; 6] = [draft.base, draft.raised, draft.selected, draft.base, draft.raised, draft.selected]
+    let focus_surfaces: [Rgba; 6] = [draft.base, draft.raised, draft.selected, draft.pressed, draft.base, draft.raised]
     let text_direction: RepairDirection = if light { .Down } else { .Up }
     let .Some(text_fixed) = repair_oklch(text_ok, surfaces, 6u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
     let .Some(muted_fixed) = repair_oklch(muted_ok, surfaces, 6u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
     let .Some(accent_fixed) = repair_oklch(accent_ok, surfaces, 6u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
     let .Some(danger_fixed) = repair_oklch(danger_ok, surfaces, 6u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
     let .Some(success_fixed) = repair_oklch(success_ok, surfaces, 6u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
-    let .Some(focus_fixed) = repair_oklch(focus_ok, focus_surfaces, 3u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
+    let .Some(focus_fixed) = repair_oklch(focus_ok, focus_surfaces, 4u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
 
     let out = Palette {
         base: draft.base
@@ -575,7 +575,7 @@ pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
 /// Rendered-pair contract (PROCH-42, PROCH-53):
 /// - text, muted, accent, danger, and success on base, surface, raised, selected,
 ///   hover, and pressed >= 4.5:1
-/// - focus glyph/input text on base, raised, and selected >= 4.5:1
+/// - focus glyph/input text on base, raised, selected, and pressed >= 4.5:1
 /// - focus and state markers on rendered surfaces >= 3:1
 /// - all surfaces opaque
 pub fn Palette.contrast_ok(p: Palette) -> bool {
@@ -591,14 +591,16 @@ pub fn Palette.contrast_ok(p: Palette) -> bool {
             if contrast_ratio(fg, bg) < CONTRAST_TEXT_MIN { return false }
         }
     }
-    // Focus glyph/input text rendered on base, raised, and selected surfaces.
+    // Focus glyph/input text rendered on base, raised, selected, and pressed surfaces.
     if contrast_ratio(p.focus, p.base) < CONTRAST_TEXT_MIN { return false }
     if contrast_ratio(p.focus, p.raised) < CONTRAST_TEXT_MIN { return false }
     if contrast_ratio(p.focus, p.selected) < CONTRAST_TEXT_MIN { return false }
+    if contrast_ratio(p.focus, p.pressed) < CONTRAST_TEXT_MIN { return false }
     // Focus and state markers meet the 3:1 non-text floor where painted.
     if contrast_ratio(p.focus, p.base) < CONTRAST_MARK_MIN { return false }
     if contrast_ratio(p.focus, p.raised) < CONTRAST_MARK_MIN { return false }
     if contrast_ratio(p.focus, p.selected) < CONTRAST_MARK_MIN { return false }
+    if contrast_ratio(p.focus, p.pressed) < CONTRAST_MARK_MIN { return false }
     if contrast_ratio(p.accent, p.raised) < CONTRAST_MARK_MIN { return false }
     if contrast_ratio(p.accent, p.selected) < CONTRAST_MARK_MIN { return false }
     if contrast_ratio(p.accent, p.hover) < CONTRAST_MARK_MIN { return false }

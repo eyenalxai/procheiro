@@ -1355,17 +1355,20 @@ priv fn on_escape(mut s: PickerState) -> bool {
     false
 }
 
+priv fn restore_search_focus(mut s: PickerState, mut cmds: ui.Cmds<Msg>) {
+    s.focus_target = .Search
+    cmds.focus(search_id())
+}
+
 pub fn on_picker(mut s: PickerState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     if msg is .Press(id) {
         s.pressed = .Some(id)
-        s.focus_target = .Search
-        cmds.focus(search_id())
+        restore_search_focus(mut s, mut cmds)
         return cmds
     }
     if msg is .PressCancel {
         s.pressed = .None
-        s.focus_target = .Search
-        cmds.focus(search_id())
+        restore_search_focus(mut s, mut cmds)
         return cmds
     }
     // Focus echoes caused by the press refocus must not cancel the held-press visual;
@@ -1380,14 +1383,13 @@ pub fn on_picker(mut s: PickerState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> 
                 s.key_events += 1u64
                 select_slot(mut s, row)
             }
-            if !(s.focus_target is .Search) { cmds.focus(search_id()) }
+            if !(s.focus_target is .Search) { restore_search_focus(mut s, mut cmds) }
         }
         .Filter(f) => {
             let restore = !(s.focus_target is .Search)
             on_filter(mut s, f)
             if restore || !(s.focus_target is .Search) {
-                s.focus_target = .Search
-                cmds.focus(search_id())
+                restore_search_focus(mut s, mut cmds)
             }
         }
         .Up => on_move(mut s, -1i64, "up"),
@@ -1428,8 +1430,7 @@ pub fn on_picker(mut s: PickerState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> 
             let restore_focus = collapsed_sheet && !(s.focus_target is .Search)
             on_toggle_preview(mut s)
             if restore_focus {
-                s.focus_target = .Search
-                cmds.focus(search_id())
+                restore_search_focus(mut s, mut cmds)
             }
         }
         .ToggleFilterSheet => {
@@ -1437,15 +1438,14 @@ pub fn on_picker(mut s: PickerState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> 
             on_toggle_filter_sheet(mut s)
             s.normalize_focus()
             if restore || !(s.focus_target is .Search) {
-                s.focus_target = .Search
-                cmds.focus(search_id())
+                restore_search_focus(mut s, mut cmds)
             }
         }
         .Pin => on_pin(mut s),
         .Delete => on_delete(mut s),
         .Confirm => on_confirm(mut s),
         .Esc => {
-            if on_escape(mut s) { cmds.focus(search_id()) }
+            if on_escape(mut s) { restore_search_focus(mut s, mut cmds) }
         }
         .FocusEnter(target) => s.focus_target = target,
         FocusLeave(target) => if s.focus_target == target { s.focus_target = .Unfocused },
@@ -1454,13 +1454,12 @@ pub fn on_picker(mut s: PickerState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> 
             on_toggle_help(mut s)
             s.normalize_focus()
             if restore || !(s.focus_target is .Search) {
-                s.focus_target = .Search
-                cmds.focus(search_id())
+                restore_search_focus(mut s, mut cmds)
             }
         }
         .ClearSearch => {
             s.clear_search()
-            cmds.focus(search_id())
+            restore_search_focus(mut s, mut cmds)
         }
     }
     cmds

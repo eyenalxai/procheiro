@@ -8,7 +8,6 @@ namespace procheiro
 
 /// Bounded panel spring: 0.17 s critically damped, truncated at 180 ms.
 pub const PANEL_SPRING: motion.Spring = motion.Spring { duration: 0.17, bounce: 0.0 }
-pub const PANEL_TOKEN: motion.Token = motion.Token { enter: PANEL_SPRING, exit: PANEL_SPRING }
 pub const PANEL_HORIZON_NS: u64 = 180_000_000u64
 pub const PANEL_SCALE_FROM: f32 = 0.98
 pub const PANEL_RISE: f32 = 6.0
@@ -30,7 +29,6 @@ pub const FILTER_IN_SPRING: motion.Spring = motion.SNAP.enter
 /// Row removal: SWIFT exit 0.15 s and REFLOW 0.40 s enter / 0.32 s exit,
 /// settled at the 400 ms reflow horizon.
 pub const ROW_EXIT_SPRING: motion.Spring = motion.SWIFT.exit
-pub const ROW_REFLOW_TOKEN: motion.Token = motion.REFLOW
 pub const ROW_REFLOW_ENTER_SPRING: motion.Spring = motion.REFLOW.enter
 pub const ROW_REFLOW_EXIT_SPRING: motion.Spring = motion.REFLOW.exit
 pub const ROW_EXIT_HORIZON_NS: u64 = 150_000_000u64
@@ -292,13 +290,12 @@ struct MiscMeta {
 /// couple animation to input. The private `std.cell` fields below are therefore
 /// the single, module-confined interior-mutability boundary for frame runtime
 /// tracks/timers. Update/lifecycle fields above (`panel_phase`, `removed_row`,
-/// `preview_ghost`, sequence counters, repeat suppression) stay plain values
-/// mutated only by explicit `mut` receivers. Keep this boundary private to
-/// `motion.blood`.
+/// sequence counters, repeat suppression) stay plain values mutated only by
+/// explicit `mut` receivers. Keep this boundary private to `motion.blood`.
 pub struct PickerMotion {
     pub panel_phase: PanelPhase
     pub removed_row: Option<RemovedRow>
-    pub preview_ghost: Option<PreviewGhost>
+    priv preview_ghost: std.cell.Cell<Option<PreviewGhost>>
     priv removal_seq: u64
     priv ghost_seq: u64
     priv suppress_ghost_next: bool
@@ -323,7 +320,7 @@ pub fn PickerMotion.new() -> PickerMotion {
     PickerMotion {
         panel_phase: .Settled
         removed_row: .None
-        preview_ghost: .None
+        preview_ghost: std.cell.Cell.new(Option<PreviewGhost>.None)
         removal_seq: 0u64
         ghost_seq: 0u64
         suppress_ghost_next: false
@@ -729,12 +726,12 @@ pub fn PickerMotion.capture_preview_ghost(
     m.ghost_seq += 1u64
     let token = m.ghost_seq
     let owned: Option<ui.ImageId> = if !image_id.is_none() { Option<ui.ImageId>.Some(image_id) } else { Option<ui.ImageId>.None }
-    m.preview_ghost = .Some(PreviewGhost {
+    m.preview_ghost.set(.Some(PreviewGhost {
         token
         image_id
         image_w
         image_h
-    })
+    }))
     m.ghost_run.set(GhostRun.Pending { token: .Some(token), image: owned })
     if old_image == owned { .None } else { old_image }
 }
@@ -746,7 +743,7 @@ pub fn PickerMotion.clear_preview_ghost(mut m: PickerMotion) -> Option<ui.ImageI
         .Pending { image: .Some(id), .. } | .Active { image: .Some(id), .. } => Option<ui.ImageId>.Some(id),
         .Idle | .Pending { image: .None, .. } | .Active { image: .None, .. } | .Done { .. } => Option<ui.ImageId>.None,
     }
-    m.preview_ghost = .None
+    m.preview_ghost.set(Option<PreviewGhost>.None)
     m.ghost_run.set(GhostRun.Idle)
     let opacity = m.ghost_opacity.get()
     opacity.snap(0.0)
@@ -754,8 +751,12 @@ pub fn PickerMotion.clear_preview_ghost(mut m: PickerMotion) -> Option<ui.ImageI
     owned
 }
 
+pub fn PickerMotion.live_preview_ghost(m: PickerMotion) -> Option<PreviewGhost> {
+    m.preview_ghost.get()
+}
+
 pub fn PickerMotion.preview_ghost_token(m: PickerMotion) -> Option<u64> {
-    let .Some(g) = m.preview_ghost else { return Option<u64>.None }
+    let .Some(g) = m.preview_ghost.get() else { return Option<u64>.None }
     match m.ghost_run.get() {
         .Pending { token, .. } | .Active { token, .. } => match token {
             .Some(t) => if t == g.token { Option<u64>.Some(t) } else { Option<u64>.None },
@@ -797,6 +798,7 @@ pub fn PickerMotion.preview_ghost_pose(
             };
             expire_ghost_image(m, owned)
             m.ghost_run.set(GhostRun.Idle)
+            m.preview_ghost.set(Option<PreviewGhost>.None)
             opacity.snap(0.0)
             m.ghost_opacity.set(opacity)
             return PreviewGhostPose { show: false, opacity: 0.0, active: false }
@@ -805,6 +807,7 @@ pub fn PickerMotion.preview_ghost_pose(
     let token_opt: Option<u64> = .Some(token_value)
     match run {
         .Done { token: done } if done == token_opt => {
+            m.preview_ghost.set(Option<PreviewGhost>.None)
             return PreviewGhostPose { show: false, opacity: 0.0, active: false }
         },
         .Active { token: active_token, start_ns, image: _ } if active_token == token_opt => {
@@ -816,6 +819,7 @@ pub fn PickerMotion.preview_ghost_pose(
                 }
                 expire_ghost_image(m, owned)
                 m.ghost_run.set(GhostRun.Done { token: token_opt })
+                m.preview_ghost.set(Option<PreviewGhost>.None)
                 opacity.snap(0.0)
                 m.ghost_opacity.set(opacity)
                 return PreviewGhostPose { show: false, opacity: 0.0, active: false }
@@ -825,6 +829,7 @@ pub fn PickerMotion.preview_ghost_pose(
             if pref is .Instant {
                 expire_ghost_image(m, owned)
                 m.ghost_run.set(GhostRun.Done { token: token_opt })
+                m.preview_ghost.set(Option<PreviewGhost>.None)
                 opacity.snap(0.0)
                 m.ghost_opacity.set(opacity)
                 return PreviewGhostPose { show: false, opacity: 0.0, active: false }
@@ -898,6 +903,7 @@ pub fn PickerMotion.preview_ghost_pose(
         }
         expire_ghost_image(m, owned)
         m.ghost_run.set(GhostRun.Done { token: token_opt })
+        m.preview_ghost.set(Option<PreviewGhost>.None)
         opacity.snap(0.0)
         m.ghost_opacity.set(opacity)
         return PreviewGhostPose { show: false, opacity: 0.0, active: false }

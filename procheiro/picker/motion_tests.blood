@@ -1183,7 +1183,6 @@ test "settled motion tokens use the specified durations and zero bounce" {
     assert ROW_EXIT_SPRING == motion.SWIFT.exit
     assert ROW_REFLOW_ENTER_SPRING == motion.REFLOW.enter
     assert ROW_REFLOW_EXIT_SPRING == motion.REFLOW.exit
-    assert ROW_REFLOW_TOKEN == motion.REFLOW
     assert ROW_REFLOW_ENTER_SPRING.duration == 0.4
     assert ROW_REFLOW_ENTER_SPRING.bounce == 0.0
     assert ROW_REFLOW_EXIT_SPRING.duration == 0.32
@@ -1448,10 +1447,10 @@ test "image-to-image preview ghost waits for loading then fades under incoming r
     assert s.selected_id() == .Some(11u64)
     assert s.preview_presentation() is .ImageLoading
     assert w.slab.v.decl.find(motion_preview_ghost_id()) is .None
-    assert s.motion.preview_ghost is .Some(_)
+    assert s.motion.live_preview_ghost() is .Some(_)
     let _ = motion_tick(mut w, mut s, mut sh, 500_000_000u64)
     assert s.take_stale_images().len() == 0u64
-    assert s.motion.preview_ghost is .Some(_)
+    assert s.motion.live_preview_ghost() is .Some(_)
 
     let _ = s.mark_preview_fetching()
     s.apply_preview(procheiro_core.PreviewInfo {
@@ -1467,7 +1466,7 @@ test "image-to-image preview ghost waits for loading then fades under incoming r
     assert s.preview_presentation() is .ImageReady
     // The loading minimum still holds the stage; the ghost waits unseen and owned.
     assert w.slab.v.decl.find(motion_preview_ghost_id()) is .None
-    assert s.motion.preview_ghost is .Some(_)
+    assert s.motion.live_preview_ghost() is .Some(_)
     let _ = motion_tick(mut w, mut s, mut sh, 820_000_000u64)
     let ghost = motion_preview_ghost_id()
     let reveal = motion_preview_stage_id().child("image_reveal").index(11u64)
@@ -1488,6 +1487,7 @@ test "image-to-image preview ghost waits for loading then fades under incoming r
     assert s.take_stale_images().len() == 0u64
     let _ = motion_tick(mut w, mut s, mut sh, 980_000_000u64)
     assert w.slab.v.decl.find(ghost) is .None
+    assert s.motion.live_preview_ghost() is .None
     let stale = s.take_stale_images()
     assert stale.len() == 1u64
     assert stale[0u64] == old_image
@@ -1521,12 +1521,12 @@ test "deleting an image during its loading hold clears the outgoing ghost and re
     ui.dispatch_with(mut w, mut s, Msg.Select(1u64), draw_picker, on_picker)
     w.invalidate()
     let _ = motion_step(mut w, s, mut sh)
-    assert s.motion.preview_ghost is .Some(_)
+    assert s.motion.live_preview_ghost() is .Some(_)
 
     s.apply_delete_result(11u64, true)
     w.invalidate()
     let _ = motion_step(mut w, s, mut sh)
-    assert s.motion.preview_ghost is .None
+    assert s.motion.live_preview_ghost() is .None
     let stale = s.take_stale_images()
     let released = false
     for image in stale { if image == old_image { released = true } }

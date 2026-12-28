@@ -1328,12 +1328,13 @@ test "rows are single-line measured targets with middle truncation and one label
         let title = picker_text_of(w, picker_row_title_id(entry_id)) ?? ""
         assert !title.contains("...")
         let pinned = row == 4u64
-        let reserved = LIST_PLATE_PADDING * 2.0 + ROW_PADDING_LEFT + ROW_PADDING_RIGHT + (if pinned { PIN_SLOT_WIDTH + ROW_CONTENT_GAP } else { 0.0 })
+        let reserved = LIST_PLATE_PADDING * 2.0 + ROW_PADDING_LEFT + ROW_PADDING_RIGHT + PIN_SLOT_WIDTH + ROW_CONTENT_GAP
         let max_width = list_width - reserved
         assert picker_text_width(title, TYPE_UI_SIZE, ui.FACE_MEDIUM) <= max_width + 0.01
         assert !picker_has_node(w, picker_row_title_id(entry_id).child("kind"))
         assert !picker_has_node(w, picker_row_title_id(entry_id).child("detail"))
         let pin_id = picker_row_pin_id(entry_id)
+        let pin_slot_id = picker_row_id(entry_id).child("content").child("pin_slot")
         if pinned {
             assert picker_text_of(w, pin_id) is .Some("★")
             assert !title.contains("★")
@@ -1343,8 +1344,12 @@ test "rows are single-line measured targets with middle truncation and one label
             assert pin_rect.w == PIN_SLOT_WIDTH
             let spoken = w.a11y.speak(pin_id)
             assert spoken.starts_with("Pinned")
+            assert w.slab.v.decl.find(pin_slot_id) is .None
         } else {
             assert w.slab.v.decl.find(pin_id) is .None
+            let slot_rect = picker_rect_of(w, pin_slot_id)
+            assert slot_rect.w == PIN_SLOT_WIDTH
+            assert slot_rect.x >= picker_rect_of(w, picker_row_title_id(entry_id)).x + picker_rect_of(w, picker_row_title_id(entry_id)).w - 0.01
         }
         if row == 0u64 {
             assert title.starts_with("A plain title that is long")

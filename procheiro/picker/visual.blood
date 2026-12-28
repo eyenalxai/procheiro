@@ -51,12 +51,9 @@ pub const FOOTER_GAP: f32 = 8.0
 pub const FOOTER_PADDING_X: f32 = 16.0
 pub const ROW_CONTENT_GAP: f32 = 8.0
 pub const ROW_TITLE_HEIGHT: f32 = 18.0
-pub const ROW_DETAIL_HEIGHT: f32 = 16.0
 pub const META_LINE_HEIGHT: f32 = 16.0
-pub const KIND_SLOT_WIDTH: f32 = 34.0
 pub const SHEET_PADDING: f32 = 4.0
 pub const PREVIEW_GAP: f32 = 8.0
-pub const EMPTY_STATE_PADDING: f32 = 14.0
 
 /// Reserved leading/trailing geometry for every row: state shapes never shift content.
 /// Surface padding (12) + list plate inset (4) aligns titles with search and preview text.
