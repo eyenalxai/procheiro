@@ -57,6 +57,18 @@ pub const MANAGER_DESTROY: u32 = 2u32
 pub const DEVICE_SET_SELECTION: u32 = 0u32
 pub const DEVICE_DESTROY: u32 = 1u32
 pub const DEVICE_SET_PRIMARY_SELECTION: u32 = 2u32
+pub const DEVICE_DATA_OFFER: u32 = 0u32
+pub const DEVICE_SELECTION: u32 = 1u32
+pub const DEVICE_FINISHED: u32 = 2u32
+pub const DEVICE_PRIMARY_SELECTION: u32 = 3u32
+
+/// Request/event opcodes for `wl_seat` (version 2).
+pub const SEAT_GET_POINTER: u32 = 0u32
+pub const SEAT_GET_KEYBOARD: u32 = 1u32
+pub const SEAT_GET_TOUCH: u32 = 2u32
+pub const SEAT_RELEASE: u32 = 3u32
+pub const SEAT_CAPABILITIES: u32 = 0u32
+pub const SEAT_NAME: u32 = 1u32
 
 /// Request/event opcodes for `*_data_control_source_v1`.
 pub const SOURCE_OFFER: u32 = 0u32

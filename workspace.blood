@@ -3,7 +3,7 @@
 /// for the Wayland data-control client, so it builds in an isolated workspace
 /// with local Blood packages; run `procheiro/verify.sh` or `procheiro/build.sh`.
 Workspace {
-    members: ["procheiro-core", "procheiro-wayland"]
+    members: ["procheiro-core", "procheiro-wayland", "procheiro-compositor"]
     grants: [
         Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
     ]

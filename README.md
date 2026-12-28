@@ -54,9 +54,10 @@ host's nixpkgs 26.11 revision and Blood v0.0.24 source commit
 - `nix develop`: a dev shell with Blood 0.0.24, the pinned Blood source and
   package cache, a generated compiler wrapper with wgpu-native v29 headers and
   libraries plus the UI headers/libraries, and `sway`, `wtype`, `grim`,
-  `python3`, `wl-clipboard`, `wayland-scanner`, and `pkg-config`.
+  `python3`, and `wl-clipboard`.
 - `nix build`: the single `procheiro` binary at `result/bin/procheiro`.
-- `nix flake check`: safe headless checks for `procheiro-core` and `procheiro`
+- `nix flake check`: safe headless checks for `procheiro-core` (including
+  `procheiro-wayland` and `procheiro-compositor`) and `procheiro`
   (`blood check`, `blood test`, `blood lint`), never the live Hyprland or
   clipboard smokes.
 - `nix run .#`: the built `procheiro` binary.
@@ -65,8 +66,8 @@ The pinned toolchain uses Clang 21.1.8 (Blood requires Clang 16+; `pkg/ui`
 requires Clang 19+), `wgpu-native` 29.0.1.1, and NixOS 26.11 nixpkgs. The single
 binary links `libwayland-client` directly and the UI stack through wgpu-native,
 so every mode (picker, CLI, and `serve`) needs those desktop libraries at
-runtime. Regenerate checked-in protocol bindings only when protocols change
-with `procheiro/harness/regen_wayland_bindings.sh` (requires `wayland-scanner`).
+runtime. The checked-in protocol XML files remain protocol data; runtime
+interface tables live in `procheiro-wayland`.
 
 For non-Nix environments the scripts accept explicit `BLOOD_SRC` (a Blood
 v0.0.24 source checkout with `pkg/{ui,abi,color,gpu,motion,toml}`) and
@@ -77,22 +78,26 @@ headers and libraries.
 
 ### Local Blood source and isolated workspace
 
-The root `workspace.blood` contains `procheiro-core` and `procheiro-wayland`.
+The root `workspace.blood` contains `procheiro-core`, `procheiro-wayland`, and
+`procheiro-compositor`.
 Blood 0.0.24 resolves its UI packages as local workspace members, so
 `procheiro/build.sh` (used by
 `procheiro/verify.sh`, the live smoke harnesses, and acceptance) assembles a
 temporary workspace from:
 
-- `procheiro-core/`, `procheiro-wayland/`, `procheiro/`, and `package.lock`
-  from this repo;
+- `procheiro-core/`, `procheiro-wayland/`, `procheiro-compositor/`,
+  `procheiro/`, and `package.lock` from this repo;
 - the pinned Blood 0.0.24 source's `pkg/abi`, `pkg/color`, `pkg/gpu`,
   `pkg/motion`, `pkg/ui`, `pkg/toml`, and optional `pkg/verify` (read from
   `BLOOD_SRC`, supplied by `nix develop`).
 
+`build.sh --compositor` stages only `procheiro-wayland` and
+`procheiro-compositor` and does not need `BLOOD_SRC` or the UI packages.
 The temporary workspace is created under `${PROCHEIRO_BUILD_TMP:-${TMPDIR:-/tmp}}`
 and removed on exit. The root workspace commands (`blood check`, `blood test`,
-`blood lint`) cover `procheiro-core` and `procheiro-wayland`; use
-`procheiro/verify.sh` or `procheiro/build.sh` for the single binary.
+`blood lint`) cover `procheiro-core`, `procheiro-wayland`, and
+`procheiro-compositor`; use `procheiro/verify.sh` or `procheiro/build.sh` for
+the single binary.
 
 ### Hyprland session
 
@@ -135,12 +140,13 @@ nix run .#preview -- -o bin/picker-preview.png --type git
 ```
 
 `blood check`, `blood test`, and `blood lint` at the repository root cover
-`procheiro-core` and `procheiro-wayland`; `verify.sh check` runs those and the
-isolated `procheiro` package checks, without opening a window or touching the
-clipboard.
+`procheiro-core`, `procheiro-wayland`, and `procheiro-compositor`;
+`verify.sh check` runs those and the isolated `procheiro` package checks,
+without opening a window or touching the clipboard.
 `procheiro/build.sh` remains the isolated-workspace builder used by the flake
-and scripts: `--check` runs package checks only, `--verify` adds a build, and
-`--gallery` renders the gallery. `verify.sh build` passes arguments to
+and scripts: `--check` runs package checks only, `--verify` adds a build,
+`--gallery` renders the gallery, and `--compositor` builds the scripted
+compositor package. `verify.sh build` passes arguments to
 `build.sh`, writes `bin/procheiro` by default (`-o OUT` overrides the path), and
 links both the UI/wgpu-native stack and the Blood FFI Wayland data-control client.
 
