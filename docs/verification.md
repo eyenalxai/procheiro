@@ -27,11 +27,11 @@ Observed on NixOS 26.11 (Blood 0.0.24, Clang 21.1.8, nixpkgs rev
 
 - `nix flake check` -> both `checks.x86_64-linux.core` and
   `checks.x86_64-linux.procheiro` built and passed in the sandbox: core 83
-  passed, package 222 passed, `0 lint findings`.
+  passed, package 248 passed, `0 lint findings`.
 - `nix build` -> built `procheiro 0.3.0`; `nix run .# -- --version` printed
   `procheiro 0.3.0`.
 - `./procheiro/verify.sh` (default `check`) -> core `ok: check`, 83/83 tests,
-  `0 lint findings`; package `ok: check`, 222/222 tests, `0 lint findings`;
+  `0 lint findings`; package `ok: check`, 248/248 tests, `0 lint findings`;
   `verify ok: core and procheiro checks`.
 - `./procheiro/verify.sh gallery -o /tmp/...` -> 25 manifest captures at their
   requested logical sizes and scales: 17 baseline `720x480` Scale1x PNGs
@@ -57,10 +57,11 @@ Observed on NixOS 26.11 (Blood 0.0.24, Clang 21.1.8, nixpkgs rev
   longer temp roots.
 
 Contract tests in the package cover responsive layout modes and resize state,
-all 25 manifest copy-inventory states, zero borders, rendered-pair contrast and
-theme fallback, Geist/built-in fonts, full/reduced/instant motion ticks and
-interruption, idle zero active ticks, warm-frame zero allocations, and image
-decode resize/coalescing/stale outcomes.
+all 25 manifest copy-inventory states, zero borders with the one registered card
+shadow, state cue/no-bar grammar, focus retention and keyboard ownership,
+rendered-pair contrast and theme fallback, Geist/built-in fonts,
+full/reduced/instant motion ticks and interruption, idle zero active ticks,
+warm-frame zero allocations, and image decode resize/coalescing/stale outcomes.
 
 ## End-to-end acceptance
 
@@ -93,7 +94,7 @@ before starting any server or temporary work.
 
 ## Auto-start lifecycle verification
 
-Automated Blood tests (222 total in the single package) cover reuse without
+Automated Blood tests (248 total in the single package) cover reuse without
 spawn, detached spawn with bounded Status polling, concurrent fresh starts
 converging on one server, early lock-loss race tolerance, bounded failure
 reasons from early exit/stderr, timeout without hanging, human notice vs JSON
@@ -277,13 +278,15 @@ Observed with NixOS 26.11 (Blood 0.0.24, Clang 21.1.8) in the dev shell:
   creates no layer on Hyprland.
 - `./procheiro/verify.sh preview -o /tmp/proch-picker-preview.png --type git`
   -> `headless picker preview: ...` and a `720x480` PNG showing the filtered
-  picker with the fake daemon preview; the startup trace reports `font_set`,
-  `motion=full`, `rendered_pairs=ok`, and requested logical/physical size. It
-  runs Sway with `WLR_BACKENDS=headless`, `WLR_RENDERER=pixman`,
-  `WLR_HEADLESS_OUTPUTS=1`, scale 1, and `WLR_LIBINPUT_NO_DEVICES=1`, waits for
-  the initial search request and the post-typing search request, and leaves no
-  `sway` or fake-daemon process running. `--size 320x280` produced a `320x280`
-  PNG; invalid or mismatched size options exited 2 with usage.
+  picker with the fake daemon preview on a contrasting slate backdrop (so the
+  transparent card margin and exterior shadow are visible); the startup trace
+  reports `font_set`, `motion=full`, `rendered_pairs=ok`, and requested
+  logical/physical size. It runs Sway with `WLR_BACKENDS=headless`,
+  `WLR_RENDERER=pixman`, `WLR_HEADLESS_OUTPUTS=1`, scale 1, and
+  `WLR_LIBINPUT_NO_DEVICES=1`, waits for the initial search request and the
+  post-typing search request, and leaves no `sway` or fake-daemon process
+  running. `--size 320x280` produced a `320x280` PNG; invalid or mismatched
+  size options exited 2 with usage.
 - `./procheiro/verify.sh headless` passed both the scripted compositor harness
   and the headless Wayland harness.
 - Hyprland layers/clients were unchanged during both preview paths; the live

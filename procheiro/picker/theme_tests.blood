@@ -57,21 +57,12 @@ priv fn assert_rendered_pairs(p: Palette) {
     assert_text_surfaces(p, p.accent)
     assert_text_surfaces(p, p.danger)
     assert_text_surfaces(p, p.success)
-    // Focus is input/caret/control glyph text on base, raised, and selected.
+    // Focus ink renders on base, raised, selected, and pressed; the 4.5:1 floor
+    // also covers the 3:1 non-text marker floor for focus/accent.
     assert ratio(p.focus, p.base) >= 4.5
     assert ratio(p.focus, p.raised) >= 4.5
     assert ratio(p.focus, p.selected) >= 4.5
-    // Focus markers on those same surfaces meet the 3:1 mark floor.
-    assert ratio(p.focus, p.base) >= 3.0
-    assert ratio(p.focus, p.raised) >= 3.0
-    assert ratio(p.focus, p.selected) >= 3.0
-    // State marks on raised, selected, hover, and pressed surfaces.
-    assert ratio(p.accent, p.raised) >= 3.0
-    assert ratio(p.accent, p.selected) >= 3.0
-    assert ratio(p.accent, p.hover) >= 3.0
-    assert ratio(p.accent, p.pressed) >= 3.0
-    // On-accent renders as active chip text on the accent fill.
-    assert ratio(p.on_accent, p.accent) >= 4.5
+    assert ratio(p.focus, p.pressed) >= 4.5
     assert p.base.alpha == 1.0
     assert p.surface.alpha == 1.0
     assert p.raised.alpha == 1.0
@@ -95,8 +86,6 @@ priv fn assert_palettes_equal(a: Palette, b: Palette) {
     assert a.pressed.alpha == b.pressed.alpha
     assert a.accent.packed() == b.accent.packed()
     assert a.accent.alpha == b.accent.alpha
-    assert a.on_accent.packed() == b.on_accent.packed()
-    assert a.on_accent.alpha == b.on_accent.alpha
     assert a.focus.packed() == b.focus.packed()
     assert a.focus.alpha == b.focus.alpha
     assert a.text.packed() == b.text.packed()
@@ -118,14 +107,14 @@ test "built-in dark and light palettes match the exact ladder and rendered-pair 
     assert dark.base.packed() == 0x12151bu32
     assert dark.surface.packed() == 0x1f232bu32
     assert dark.raised.packed() == 0x2d323cu32
-    assert dark.selected.packed() == 0x2d323cu32
+    assert dark.selected.packed() == 0x2f3748u32
+    assert dark.selected.packed() != dark.raised.packed()
     assert dark.hover.packed() == 0x262a33u32
     assert dark.pressed.packed() == 0x343943u32
     assert dark.text.packed() == 0xe4e8efu32
     assert dark.muted.packed() == 0xa4abb9u32
     assert dark.focus.packed() == 0xf0f2f4u32
     assert dark.accent.packed() == 0x73aef8u32
-    assert dark.on_accent.packed() == 0x0e141du32
     assert dark.danger.packed() == 0xfb817au32
     assert dark.success.packed() == 0x7cd591u32
 
@@ -135,14 +124,14 @@ test "built-in dark and light palettes match the exact ladder and rendered-pair 
     assert light.base.packed() == 0xf9fafdu32
     assert light.surface.packed() == 0xe8ebf1u32
     assert light.raised.packed() == 0xd5d9e1u32
-    assert light.selected.packed() == 0xd5d9e1u32
+    assert light.selected.packed() == 0xd0d9eau32
+    assert light.selected.packed() != light.raised.packed()
     assert light.hover.packed() == 0xdee1e8u32
     assert light.pressed.packed() == 0xccd1dau32
     assert light.text.packed() == 0x1c1f27u32
     assert light.muted.packed() == 0x4f5562u32
     assert light.focus.packed() == 0x0e0f13u32
     assert light.accent.packed() == 0x1b589eu32
-    assert light.on_accent.packed() == 0xf8fafdu32
     assert light.danger.packed() == 0xa51e24u32
     assert light.success.packed() == 0x006129u32
 
@@ -173,6 +162,22 @@ test "rendered-pair validation rejects failing success contrast" {
     assert !procheiro.Palette.contrast_ok(p)
 }
 
+test "rendered-pair validation rejects selected equal to another surface role" {
+    let base = procheiro.Palette.fallback()
+    let same_base = procheiro.Palette { selected: base.base, ..base }
+    let same_surface = procheiro.Palette { selected: base.surface, ..base }
+    let same_raised = procheiro.Palette { selected: base.raised, ..base }
+    let same_hover = procheiro.Palette { selected: base.hover, ..base }
+    let same_pressed = procheiro.Palette { selected: base.pressed, ..base }
+    let same_focus = procheiro.Palette { selected: base.focus, ..base }
+    assert !procheiro.Palette.contrast_ok(same_base)
+    assert !procheiro.Palette.contrast_ok(same_surface)
+    assert !procheiro.Palette.contrast_ok(same_raised)
+    assert !procheiro.Palette.contrast_ok(same_hover)
+    assert !procheiro.Palette.contrast_ok(same_pressed)
+    assert !procheiro.Palette.contrast_ok(same_focus)
+}
+
 test "Omarchy dark tokens anchor roles and derive a validated OKLCH ladder" {
     let p = procheiro.Palette.from_omarchy(sample_colors(), sample_shell())
     assert p.origin is .Omarchy
@@ -187,7 +192,8 @@ test "Omarchy dark tokens anchor roles and derive a validated OKLCH ladder" {
     let (_, anchor_danger_h) = oklch_of(Rgba { red: 0xf7u8, green: 0x76u8, blue: 0x8eu8, alpha: 1.0 })
     assert hue_distance(danger_h, anchor_danger_h) < 10.0
     assert p.muted.packed() != 0x414868u32
-    assert p.selected.packed() == p.raised.packed()
+    assert p.selected.packed() != p.raised.packed()
+    assert p.selected.packed() != p.pressed.packed()
     let (base_l, _) = oklch_of(p.base)
     let (surface_l, _) = oklch_of(p.surface)
     let (raised_l, _) = oklch_of(p.raised)
@@ -209,7 +215,8 @@ test "Omarchy light polarity darkens upward and passes rendered floors" {
     let (_, danger_h) = oklch_of(p.danger)
     let (_, anchor_danger_h) = oklch_of(Rgba { red: 0xb3u8, green: 0x26u8, blue: 0x1eu8, alpha: 1.0 })
     assert hue_distance(danger_h, anchor_danger_h) < 10.0
-    assert p.selected.packed() == p.raised.packed()
+    assert p.selected.packed() != p.raised.packed()
+    assert p.selected.packed() != p.pressed.packed()
     let (base_l, _) = oklch_of(p.base)
     let (surface_l, _) = oklch_of(p.surface)
     let (raised_l, _) = oklch_of(p.raised)

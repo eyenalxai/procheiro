@@ -47,7 +47,7 @@ priv fn budget_warm_paint_loop(mut w: ui.Scene<Msg>, mut s: PickerState, mut sh:
 test "idle picker has zero active ticks and no unfinished animation" {
     let s = budget_populated()
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
     let _ = budget_step(mut w, s, mut sh)
     // Run selection and filter motion to completion.
@@ -81,7 +81,7 @@ test "idle panel after settle produces idle ticks with zero allocations" {
     let s = budget_populated()
     s.motion.begin_entrance()
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
     let _ = budget_step(mut w, s, mut sh)
     assert s.motion.mark_entrance_started()
@@ -100,7 +100,7 @@ test "idle panel after settle produces idle ticks with zero allocations" {
 test "warm draw frames allocate nothing for a populated picker with wrapped preview" {
     let s = budget_populated()
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
     let _ = budget_step(mut w, s, mut sh)
     let _ = budget_draw_at(mut w, mut s, mut sh, 16_666_667u64)
@@ -114,7 +114,7 @@ test "warm draw frames allocate nothing for a populated picker with wrapped prev
 test "warm engine paint frames allocate nothing after motion starts" {
     let s = budget_populated()
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
-    let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
     let _ = budget_step(mut w, s, mut sh)
     // Start a Paint-only filter fill transition and warm its track.

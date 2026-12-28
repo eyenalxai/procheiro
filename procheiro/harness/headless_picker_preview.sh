@@ -231,6 +231,7 @@ cat > "$WORK/sway.conf" <<EOF
 output HEADLESS-1 {
   mode ${OUTPUT_W}x${OUTPUT_H}
   scale 1
+  bg #4a5568 solid_color
 }
 EOF
 

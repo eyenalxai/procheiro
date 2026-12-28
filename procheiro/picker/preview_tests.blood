@@ -92,19 +92,19 @@ test "preview media box reserves padded pane space and caps at 640x480 across si
 test "picker preview box tracks side stacked collapsed sheet and large viewports" {
     let s = PickerState.new(Palette.fallback())
     let initial = s.preview_box()
-    assert initial.width == 344u32
-    assert initial.height == 272u32
+    assert initial.width == 316u32
+    assert initial.height == 244u32
 
     let _ = s.resize(360.0, 600.0)
     assert s.layout.preview_mode is .Stacked
     let stacked = s.preview_box()
-    assert stacked.width == 304u32
-    assert stacked.height == 136u32
+    assert stacked.width == 276u32
+    assert stacked.height == 148u32
 
     let _ = s.resize(1024.0, 768.0)
     assert s.layout.preview_mode is .Side
     let large = s.preview_box()
-    assert large.width == 592u32
+    assert large.width == 572u32
     assert large.height == 480u32
 
     let _ = s.resize(1600.0, 900.0)
@@ -115,18 +115,18 @@ test "picker preview box tracks side stacked collapsed sheet and large viewports
     let _ = s.resize(480.0, 320.0)
     assert s.layout.preview_mode is .Collapsed
     let collapsed = s.preview_box()
-    assert collapsed.width == 416u32
-    assert collapsed.height == 192u32
+    assert collapsed.width == 388u32
+    assert collapsed.height == 164u32
     s.preview_sheet_open = true
     assert s.preview_sheet_active()
     let sheet = s.preview_box()
-    assert sheet.width == 416u32
-    assert sheet.height == 192u32
+    assert sheet.width == 388u32
+    assert sheet.height == 164u32
 
     let _ = s.resize(300.0, 260.0)
     let small_sheet = s.preview_box()
-    assert small_sheet.width == 244u32
-    assert small_sheet.height == 132u32
+    assert small_sheet.width == 216u32
+    assert small_sheet.height == 104u32
 }
 
 test "preview measure caps near 65 characters and breaks long unbroken tokens" {

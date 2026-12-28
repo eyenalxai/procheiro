@@ -36,7 +36,6 @@ pub struct Palette {
     pub hover: Rgba
     pub pressed: Rgba
     pub accent: Rgba
-    pub on_accent: Rgba
     pub focus: Rgba
     pub text: Rgba
     pub muted: Rgba
@@ -50,36 +49,36 @@ pub struct Palette {
 // are documented as |Lc| >= 75 (90 preferred) for text and >= 30 for marks;
 // validation stays on the WCAG floors with no extra measurement dependency.
 priv const CONTRAST_TEXT_MIN: f32 = 4.5
-priv const CONTRAST_MARK_MIN: f32 = 3.0
 priv const SURFACE_STEP: f32 = 0.06
 priv const HOVER_STEP: f32 = 0.09
 priv const RAISED_STEP: f32 = 0.12
+priv const SELECTED_STEP: f32 = 0.135
 priv const PRESSED_STEP: f32 = 0.15
 priv const LADDER_MIN_STEP: f32 = 0.045
 
 priv const DARK_BASE_RGB: u32 = 0x12151bu32
 priv const DARK_SURFACE_RGB: u32 = 0x1f232bu32
 priv const DARK_RAISED_RGB: u32 = 0x2d323cu32
+priv const DARK_SELECTED_RGB: u32 = 0x2f3748u32
 priv const DARK_HOVER_RGB: u32 = 0x262a33u32
 priv const DARK_PRESSED_RGB: u32 = 0x343943u32
 priv const DARK_TEXT_RGB: u32 = 0xe4e8efu32
 priv const DARK_MUTED_RGB: u32 = 0xa4abb9u32
 priv const DARK_FOCUS_RGB: u32 = 0xf0f2f4u32
 priv const DARK_ACCENT_RGB: u32 = 0x73aef8u32
-priv const DARK_ON_ACCENT_RGB: u32 = 0x0e141du32
 priv const DARK_DANGER_RGB: u32 = 0xfb817au32
 priv const DARK_SUCCESS_RGB: u32 = 0x7cd591u32
 
 priv const LIGHT_BASE_RGB: u32 = 0xf9fafdu32
 priv const LIGHT_SURFACE_RGB: u32 = 0xe8ebf1u32
 priv const LIGHT_RAISED_RGB: u32 = 0xd5d9e1u32
+priv const LIGHT_SELECTED_RGB: u32 = 0xd0d9eau32
 priv const LIGHT_HOVER_RGB: u32 = 0xdee1e8u32
 priv const LIGHT_PRESSED_RGB: u32 = 0xccd1dau32
 priv const LIGHT_TEXT_RGB: u32 = 0x1c1f27u32
 priv const LIGHT_MUTED_RGB: u32 = 0x4f5562u32
 priv const LIGHT_FOCUS_RGB: u32 = 0x0e0f13u32
 priv const LIGHT_ACCENT_RGB: u32 = 0x1b589eu32
-priv const LIGHT_ON_ACCENT_RGB: u32 = 0xf8fafdu32
 priv const LIGHT_DANGER_RGB: u32 = 0xa51e24u32
 priv const LIGHT_SUCCESS_RGB: u32 = 0x006129u32
 
@@ -229,11 +228,10 @@ priv fn fallback_palette(polarity: PalettePolarity) -> Palette {
             base: Rgba.from_rgb(LIGHT_BASE_RGB)
             surface: Rgba.from_rgb(LIGHT_SURFACE_RGB)
             raised: Rgba.from_rgb(LIGHT_RAISED_RGB)
-            selected: Rgba.from_rgb(LIGHT_RAISED_RGB)
+            selected: Rgba.from_rgb(LIGHT_SELECTED_RGB)
             hover: Rgba.from_rgb(LIGHT_HOVER_RGB)
             pressed: Rgba.from_rgb(LIGHT_PRESSED_RGB)
             accent: Rgba.from_rgb(LIGHT_ACCENT_RGB)
-            on_accent: Rgba.from_rgb(LIGHT_ON_ACCENT_RGB)
             focus: Rgba.from_rgb(LIGHT_FOCUS_RGB)
             text: Rgba.from_rgb(LIGHT_TEXT_RGB)
             muted: Rgba.from_rgb(LIGHT_MUTED_RGB)
@@ -246,11 +244,10 @@ priv fn fallback_palette(polarity: PalettePolarity) -> Palette {
             base: Rgba.from_rgb(DARK_BASE_RGB)
             surface: Rgba.from_rgb(DARK_SURFACE_RGB)
             raised: Rgba.from_rgb(DARK_RAISED_RGB)
-            selected: Rgba.from_rgb(DARK_RAISED_RGB)
+            selected: Rgba.from_rgb(DARK_SELECTED_RGB)
             hover: Rgba.from_rgb(DARK_HOVER_RGB)
             pressed: Rgba.from_rgb(DARK_PRESSED_RGB)
             accent: Rgba.from_rgb(DARK_ACCENT_RGB)
-            on_accent: Rgba.from_rgb(DARK_ON_ACCENT_RGB)
             focus: Rgba.from_rgb(DARK_FOCUS_RGB)
             text: Rgba.from_rgb(DARK_TEXT_RGB)
             muted: Rgba.from_rgb(DARK_MUTED_RGB)
@@ -387,9 +384,9 @@ priv fn anchor_color(
     .Some(Rgba.from_rgb(rgb, parse_alpha(shell, alpha_key, 1.0)))
 }
 
-priv fn pair_passes(fg: Rgba, bgs: [Rgba; 5], count: u64, min_ratio: f32) -> bool {
-    for i in 0..count {
-        if contrast_ratio(fg, bgs[i]) < min_ratio { return false }
+priv fn pair_passes(fg: Rgba, bgs: [Rgba], min_ratio: f32) -> bool {
+    for bg in bgs {
+        if contrast_ratio(fg, bg) < min_ratio { return false }
     }
     true
 }
@@ -405,12 +402,11 @@ priv enum RepairDirection {
 /// direction can satisfy the floor.
 priv fn repair_oklch(
     ok: Oklch,
-    bgs: [Rgba; 5],
-    count: u64,
+    bgs: [Rgba],
     min_ratio: f32,
     direction: RepairDirection,
 ) -> Option<Oklch> {
-    if pair_passes(oklch_to_rgba(ok), bgs, count, min_ratio) { return .Some(ok) }
+    if pair_passes(oklch_to_rgba(ok), bgs, min_ratio) { return .Some(ok) }
     let preferred = match direction {
         .Up => 1.0,
         .Down => -1.0,
@@ -420,7 +416,7 @@ priv fn repair_oklch(
         for step in 1..=100u64 {
             let l = std.f32.clamp(ok.l + step_direction * step.to_f32() * 0.01, 0.0, 1.0)
             let candidate = Oklch { l, c: ok.c, h: ok.h }
-            if pair_passes(oklch_to_rgba(candidate), bgs, count, min_ratio) { return .Some(candidate) }
+            if pair_passes(oklch_to_rgba(candidate), bgs, min_ratio) { return .Some(candidate) }
             if (step_direction > 0.0 && l >= 1.0) || (step_direction < 0.0 && l <= 0.0) { break }
         }
     }
@@ -470,9 +466,11 @@ pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
     let surface_l = base_ok.l + direction * SURFACE_STEP
     let hover_l = base_ok.l + direction * HOVER_STEP
     let raised_l = base_ok.l + direction * RAISED_STEP
+    let selected_l = base_ok.l + direction * SELECTED_STEP
     let pressed_l = base_ok.l + direction * PRESSED_STEP
     if surface_l < 0.0 || surface_l > 1.0 || hover_l < 0.0 || hover_l > 1.0
-        || raised_l < 0.0 || raised_l > 1.0 || pressed_l < 0.0 || pressed_l > 1.0
+        || raised_l < 0.0 || raised_l > 1.0 || selected_l < 0.0 || selected_l > 1.0
+        || pressed_l < 0.0 || pressed_l > 1.0
     {
         return fallback
     }
@@ -485,6 +483,13 @@ pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
 
     let text_ok = text_effective.to_oklch()
     let accent_ok = accent_effective.to_oklch()
+    // Selection is its own solid role: a quieter step than pressed, tinted on the
+    // accent hue so selected and keyboard-focused rows never collapse to one fill.
+    let selected = oklch_to_rgba(Oklch {
+        l: selected_l
+        c: std.f32.max(base_ok.c * 1.6, 0.04)
+        h: accent_ok.h
+    })
     let danger_ok = danger_effective.to_oklch()
     let muted_ok = Oklch {
         l: text_ok.l + (base_ok.l - text_ok.l) * 0.28
@@ -505,21 +510,15 @@ pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
         c: 0.125
         h: 150.0
     }
-    let on_accent_ok = Oklch {
-        l: if accent_ok.l >= 0.6 { 0.19 } else { 0.98 }
-        c: std.f32.min(accent_ok.c * 0.15, 0.022)
-        h: accent_ok.h
-    }
 
     let draft = Palette {
         base
         surface
         raised
-        selected: raised
+        selected
         hover
         pressed
         accent: accent_effective
-        on_accent: oklch_to_rgba(on_accent_ok)
         focus: oklch_to_rgba(focus_ok)
         text: text_effective
         muted: oklch_to_rgba(muted_ok)
@@ -528,25 +527,24 @@ pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
         polarity
         origin: .Omarchy
     }
-    let surfaces: [Rgba; 5] = [draft.base, draft.surface, draft.raised, draft.hover, draft.pressed]
-    let focus_surfaces: [Rgba; 5] = [draft.base, draft.raised, draft.selected, draft.base, draft.raised]
+    let surfaces: [Rgba; 6] = [draft.base, draft.surface, draft.raised, draft.selected, draft.hover, draft.pressed]
+    let focus_surfaces: [Rgba; 4] = [draft.base, draft.raised, draft.selected, draft.pressed]
     let text_direction: RepairDirection = if light { .Down } else { .Up }
-    let .Some(text_fixed) = repair_oklch(text_ok, surfaces, 5u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
-    let .Some(muted_fixed) = repair_oklch(muted_ok, surfaces, 5u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
-    let .Some(accent_fixed) = repair_oklch(accent_ok, surfaces, 5u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
-    let .Some(danger_fixed) = repair_oklch(danger_ok, surfaces, 5u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
-    let .Some(success_fixed) = repair_oklch(success_ok, surfaces, 5u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
-    let .Some(focus_fixed) = repair_oklch(focus_ok, focus_surfaces, 3u64, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
+    let .Some(text_fixed) = repair_oklch(text_ok, surfaces, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
+    let .Some(muted_fixed) = repair_oklch(muted_ok, surfaces, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
+    let .Some(accent_fixed) = repair_oklch(accent_ok, surfaces, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
+    let .Some(danger_fixed) = repair_oklch(danger_ok, surfaces, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
+    let .Some(success_fixed) = repair_oklch(success_ok, surfaces, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
+    let .Some(focus_fixed) = repair_oklch(focus_ok, focus_surfaces, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
 
     let out = Palette {
         base: draft.base
         surface: draft.surface
         raised: draft.raised
-        selected: draft.raised
+        selected: draft.selected
         hover: draft.hover
         pressed: draft.pressed
         accent: oklch_to_rgba(accent_fixed)
-        on_accent: draft.on_accent
         focus: oklch_to_rgba(focus_fixed)
         text: oklch_to_rgba(text_fixed)
         muted: oklch_to_rgba(muted_fixed)
@@ -555,10 +553,6 @@ pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
         polarity
         origin: .Omarchy
     }
-    let accent_bg: [Rgba; 5] = [out.accent, out.accent, out.accent, out.accent, out.accent]
-    let on_accent_direction: RepairDirection = if accent_ok.l < 0.5 { .Up } else { .Down }
-    let .Some(on_accent_fixed) = repair_oklch(on_accent_ok, accent_bg, 1u64, CONTRAST_TEXT_MIN, on_accent_direction) else { return fallback }
-    let out = Palette { on_accent: oklch_to_rgba(on_accent_fixed), ..out }
 
     let base_l = out.base.to_oklch().l
     let surface_l_out = out.surface.to_oklch().l
@@ -576,12 +570,12 @@ pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
     out
 }
 
-/// Rendered-pair contract (PROCH-42):
-/// - text, muted, accent, danger, and success on base, surface, raised, hover, and
-///   pressed >= 4.5:1
-/// - focus glyph/input text on base, raised, and selected >= 4.5:1
-/// - focus and state markers on rendered surfaces >= 3:1
-/// - on_accent text on accent >= 4.5:1
+/// Rendered-pair contract (PROCH-42, PROCH-53):
+/// - text, muted, accent, danger, and success on base, surface, raised, selected,
+///   hover, and pressed >= 4.5:1 (also clears the 3:1 non-text marker floor for
+///   focus/accent shapes)
+/// - focus glyph/input text on base, raised, selected, and pressed >= 4.5:1
+/// - selected is distinct from every other surface/text state role
 /// - all surfaces opaque
 pub fn Palette.contrast_ok(p: Palette) -> bool {
     if p.base.alpha < 0.999 { return false }
@@ -590,25 +584,25 @@ pub fn Palette.contrast_ok(p: Palette) -> bool {
     if p.selected.alpha < 0.999 { return false }
     if p.hover.alpha < 0.999 { return false }
     if p.pressed.alpha < 0.999 { return false }
-    let text_surfaces: [Rgba; 5] = [p.base, p.surface, p.raised, p.hover, p.pressed]
+    // Selected is its own surface role, never equal to the other state surfaces.
+    let selected = p.selected.packed()
+    if selected == p.base.packed() || selected == p.surface.packed()
+        || selected == p.raised.packed() || selected == p.hover.packed()
+        || selected == p.pressed.packed() || selected == p.focus.packed() {
+        return false
+    }
+    let text_surfaces: [Rgba; 6] = [p.base, p.surface, p.raised, p.selected, p.hover, p.pressed]
     for fg in [p.text, p.muted, p.accent, p.danger, p.success] {
         for bg in text_surfaces {
             if contrast_ratio(fg, bg) < CONTRAST_TEXT_MIN { return false }
         }
     }
-    // Focus glyph/input text rendered on base, raised, and selected surfaces.
+    // Focus ink/glyphs render on base, raised, selected, and pressed; the 4.5:1
+    // text floor covers both focus ink and the 3:1 marker floor for focus/accent.
     if contrast_ratio(p.focus, p.base) < CONTRAST_TEXT_MIN { return false }
     if contrast_ratio(p.focus, p.raised) < CONTRAST_TEXT_MIN { return false }
     if contrast_ratio(p.focus, p.selected) < CONTRAST_TEXT_MIN { return false }
-    // Focus and state markers meet the 3:1 non-text floor where painted.
-    if contrast_ratio(p.focus, p.base) < CONTRAST_MARK_MIN { return false }
-    if contrast_ratio(p.focus, p.raised) < CONTRAST_MARK_MIN { return false }
-    if contrast_ratio(p.focus, p.selected) < CONTRAST_MARK_MIN { return false }
-    if contrast_ratio(p.accent, p.raised) < CONTRAST_MARK_MIN { return false }
-    if contrast_ratio(p.accent, p.selected) < CONTRAST_MARK_MIN { return false }
-    if contrast_ratio(p.accent, p.hover) < CONTRAST_MARK_MIN { return false }
-    if contrast_ratio(p.accent, p.pressed) < CONTRAST_MARK_MIN { return false }
-    if contrast_ratio(p.on_accent, p.accent) < CONTRAST_TEXT_MIN { return false }
+    if contrast_ratio(p.focus, p.pressed) < CONTRAST_TEXT_MIN { return false }
     true
 }
 

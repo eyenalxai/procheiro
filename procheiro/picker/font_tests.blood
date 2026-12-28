@@ -114,7 +114,7 @@ test "picker type tokens apply the 14/13/12 scale for Geist and built-in sets" {
     assert count.line_height == 16.0
     assert count.face == 19u8
     let preview = preview_font(geist)
-    assert preview.effective_pt() == 12.0
+    assert preview.effective_pt() == 13.0
     assert preview.line_height == 0.0
     assert preview.face == 19u8
     assert count.align == ui.TextAlign.Right
@@ -141,7 +141,7 @@ test "picker type tokens apply the 14/13/12 scale for Geist and built-in sets" {
     assert b_count.line_height == 16.0
     assert b_count.face == ui.FACE_MONO
     let b_preview = preview_font(builtin)
-    assert b_preview.effective_pt() == 12.0
+    assert b_preview.effective_pt() == 13.0
     assert b_preview.line_height == 0.0
     assert b_preview.face == ui.FACE_MONO
     assert b_count.align == ui.TextAlign.Right

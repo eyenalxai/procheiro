@@ -124,15 +124,15 @@ priv fn picker_image_info() -> procheiro_core.ImageInfo {
 }
 
 priv fn picker_preview_pmeta_id() -> ui.Id {
-    ui.key("root").child("body").child("preview").child("pmeta")
+    ui.key("window").child("root").child("body").child("preview").child("pmeta")
 }
 
 priv fn picker_preview_id() -> ui.Id {
-    ui.key("root").child("body").child("preview")
+    ui.key("window").child("root").child("body").child("preview")
 }
 
 test "the search field id is the full root path" {
-    assert procheiro.search_id() == ui.key("root").child("searchbar").child("search")
+    assert procheiro.search_id() == ui.key("window").child("root").child("searchbar").child("search")
 }
 
 test "focusing the search field after the first frame enables typing" {
@@ -163,7 +163,7 @@ test "a fresh picker fits the 720x480 layout and snaps under instant motion" {
     assert w.slab.v.decl.styles.len() > 0u64
     assert w.motion.items.len() == 0u64
     assert !w.wants_frame()
-    assert picker_style_of(w, ui.key("root")).scale == 1.0
+    assert picker_style_of(w, ui.key("window").child("root")).scale == 1.0
     for st in w.slab.v.decl.styles {
         match st.transition {
             .Inherit | .Snap => (),
@@ -519,11 +519,11 @@ test "picker connect error categories map to display text at the boundary" {
 }
 
 priv fn picker_listpane_id() -> ui.Id {
-    ui.key("root").child("body").child("listpane")
+    ui.key("window").child("root").child("body").child("listpane")
 }
 
 priv fn picker_row_slot_id(entry_id: u64) -> ui.Id {
-    ui.Id.index(ui.key("root").child("body").child("listpane").child("rows"), entry_id)
+    ui.Id.index(ui.key("window").child("root").child("body").child("listpane").child("rows"), entry_id)
 }
 
 priv fn picker_row_id(entry_id: u64) -> ui.Id {
@@ -531,16 +531,20 @@ priv fn picker_row_id(entry_id: u64) -> ui.Id {
 }
 
 priv fn picker_row_title_id(entry_id: u64) -> ui.Id {
-    picker_row_id(entry_id).child("title")
+    picker_row_id(entry_id).child("content").child("title")
 }
 
 priv fn picker_row_pin_id(entry_id: u64) -> ui.Id {
-    picker_row_id(entry_id).child("pin")
+    picker_row_id(entry_id).child("content").child("pin")
+}
+
+priv fn picker_row_check_id(entry_id: u64) -> ui.Id {
+    picker_row_id(entry_id).child("selected_check_layer").child("selected_check")
 }
 
 
 priv fn picker_chip_id(filter: FilterKind) -> ui.Id {
-    ui.key("root").child("filters").child(FilterKind.key(filter))
+    ui.key("window").child("root").child("filters").child(FilterKind.key(filter))
 }
 
 priv fn picker_chip_label_id(filter: FilterKind) -> ui.Id {
@@ -548,39 +552,42 @@ priv fn picker_chip_label_id(filter: FilterKind) -> ui.Id {
 }
 
 priv fn picker_trigger_id() -> ui.Id {
-    ui.key("root").child("filters").child("filter_trigger")
+    ui.key("window").child("root").child("filters").child("filter_trigger")
 }
 
 priv fn picker_trigger_label_id() -> ui.Id {
     picker_trigger_id().child("label_row").child("label")
 }
 
-priv fn picker_search_marker_id() -> ui.Id {
-    ui.key("root").child("searchbar").child("search_focus_mark")
-}
-
 priv fn picker_count_id() -> ui.Id {
-    ui.key("root").child("searchbar").child("count")
+    ui.key("window").child("root").child("searchbar").child("count")
 }
 
 
 priv fn picker_preview_text_id() -> ui.Id {
-    ui.key("root").child("body").child("preview").child("preview_stage").child("preview_scroll").child("preview_text")
+    ui.key("window").child("root").child("body").child("preview").child("preview_stage").child("preview_scroll").child("preview_text")
 }
 
 
 priv fn picker_footer_status_id() -> ui.Id {
-    ui.key("root").child("footer").child("status")
+    ui.key("window").child("root").child("footer").child("status")
 }
 
 priv fn picker_footer_hints_id() -> ui.Id {
-    ui.key("root").child("footer").child("hints")
+    ui.key("window").child("root").child("footer").child("hints")
 }
 
 priv fn picker_style_of(w: ui.Scene<Msg>, id: ui.Id) -> ui.Style {
     let .Some(ix) = w.slab.v.decl.find(id) else { return ui.Style.plain() }
     let slot = w.slab.v.decl.style[ix.to_u64()]
     w.slab.v.decl.styles[slot.to_u64()]
+}
+
+priv fn picker_shown_bg(w: ui.Scene<Msg>, id: ui.Id) -> Option<ui.Color> {
+    for i in 0..w.slab.shown.id.len() {
+        if w.slab.shown.id[i] == id { return w.slab.shown.style[i].bg }
+    }
+    .None
 }
 
 priv fn picker_rect_of(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
@@ -626,6 +633,26 @@ priv fn color_is(c: Option<ui.Color>, want: ui.Color) -> bool {
     }
 }
 
+priv fn picker_count_shapes(w: ui.Scene<Msg>, id: ui.Id, fill: ui.Color, size: f32) -> u64 {
+    let node = w.slab.v.decl.find(id) ?? ui.NO_NODE
+    let count = 0u64
+    for paint in w.slab.v.decl.paints {
+        if paint.node == node && paint.mark.fill == fill && paint.mark.at.w == size && paint.mark.at.h == size {
+            assert paint.mark.radius == size * 0.5
+            assert paint.mark.border_w == 0.0
+            count += 1u64
+        }
+    }
+    count
+}
+
+priv fn picker_has_node(w: ui.Scene<Msg>, id: ui.Id) -> bool {
+    match w.slab.v.decl.find(id) {
+        .Some(_) => true,
+        .None => false,
+    }
+}
+
 /// Assertion helper with one final assert; callers use it for palette token colors.
 priv fn assert_palette_color(c: ui.Color, pal: Palette) {
     if c == pal.base.ui() { return }
@@ -635,7 +662,6 @@ priv fn assert_palette_color(c: ui.Color, pal: Palette) {
     if c == pal.hover.ui() { return }
     if c == pal.pressed.ui() { return }
     if c == pal.accent.ui() { return }
-    if c == pal.on_accent.ui() { return }
     if c == pal.focus.ui() { return }
     if c == pal.text.ui() { return }
     if c == pal.muted.ui() { return }
@@ -679,22 +705,26 @@ test "picker physical trace size uses reported pixels and falls back to display 
     assert fallback_bad.h == 480u32
 }
 
-test "default populated frame has zero border strokes outlines edge shadows and gradients" {
+test "default populated frame has zero borders and only the registered card shadow" {
     let state = boot(sample_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Instant)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     assert w.slab.v.decl.styles.len() > 0u64
+    let shadow_styles = 0u64
     for st in w.slab.v.decl.styles {
         assert st.border_w == 0.0
         match st.border {
             .Some(_) => assert false,
             .None => (),
         }
-        assert st.shadow_blur == 0.0
-        assert st.shadow_dy == 0.0
-        assert st.shadow_alpha == 0.0
+        if st.shadow_alpha > 0.0 || st.shadow_blur > 0.0 || st.shadow_dy > 0.0 {
+            shadow_styles += 1u64
+            assert st.shadow_blur == CARD_SHADOW_BLUR
+            assert st.shadow_dy == CARD_SHADOW_DY
+            assert st.shadow_alpha == CARD_SHADOW_ALPHA_DARK
+        }
         assert st.glass is ui.Glass.Flat
         assert st.glass_rim is .None
         match st.gradient {
@@ -702,15 +732,21 @@ test "default populated frame has zero border strokes outlines edge shadows and 
             .None => (),
         }
     }
+    assert shadow_styles == 1u64
+    assert picker_style_of(w, ui.key("window").child("root")).shadow_alpha == CARD_SHADOW_ALPHA_DARK
+    let shadow_quads = 0u64
     for q in sh.core.fb.quads {
         let border = std.simd.f16x4.to_array(q.border)
         let shadow = std.simd.f16x4.to_array(q.shadow)
         assert border[0u64].to_f32() == 0.0
-        assert shadow[0u64].to_f32() == 0.0
-        assert shadow[1u64].to_f32() == 0.0
-        assert shadow[2u64].to_f32() == 0.0
-        assert shadow[3u64].to_f32() == 0.0
+        if shadow[0u64].to_f32() != 0.0 || shadow[1u64].to_f32() != 0.0 || shadow[3u64].to_f32() != 0.0 {
+            shadow_quads += 1u64
+            assert shadow[0u64].to_f32() == CARD_SHADOW_BLUR
+            assert shadow[1u64].to_f32() == CARD_SHADOW_DY
+            assert shadow[2u64].to_f32() == 0.0
+        }
     }
+    assert shadow_quads == 1u64
 
     let state2 = boot(sample_entries())
     let sh2 = ui.Window.headless(ui.tokens.Theme.Dark)
@@ -727,7 +763,7 @@ test "default populated frame has zero border strokes outlines edge shadows and 
     }
 }
 
-test "selection uses reserved accent bar and neutral non-changing text" {
+test "selection uses a reserved accent check shape and neutral non-changing text" {
     let state = boot(sample_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
@@ -742,15 +778,13 @@ test "selection uses reserved accent bar and neutral non-changing text" {
     let unselected_style = picker_style_of(w, unselected_row)
     assert selected_style.bg == .Some(pal.selected.ui())
     assert unselected_style.bg is .None
-    assert selected_style.pad.left == ROW_PADDING_LEFT
-    assert unselected_style.pad.left == ROW_PADDING_LEFT
-    assert selected_style.pad.right == ROW_PADDING_RIGHT
-    assert unselected_style.pad.right == ROW_PADDING_RIGHT
+    assert !selected_style.pad.specified
+    assert !unselected_style.pad.specified
     assert selected_style.radius == RADIUS_CONTROL
     assert unselected_style.radius == RADIUS_CONTROL
     assert selected_style.hover_bg == .Some(pal.selected.ui())
     assert unselected_style.hover_bg == .Some(pal.hover.ui())
-    assert selected_style.pressed_bg == .Some(pal.selected.ui())
+    assert selected_style.pressed_bg == .Some(pal.pressed.ui())
     assert unselected_style.pressed_bg == .Some(pal.pressed.ui())
 
     let selected_title = picker_style_of(w, picker_row_title_id(1u64))
@@ -762,24 +796,24 @@ test "selection uses reserved accent bar and neutral non-changing text" {
     assert color_is(pin_style.color, pal.muted.ui())
     assert pin_style.font == meta_font(state.fonts)
 
+    match w.slab.v.decl.find(picker_row_check_id(1u64)) {
+        .Some(_) => (),
+        .None => assert false,
+    }
+    match w.slab.v.decl.find(picker_row_check_id(2u64)) {
+        .Some(_) => assert false,
+        .None => (),
+    }
     let listpane_node = w.slab.v.decl.find(picker_listpane_id()) ?? ui.NO_NODE
-    let selection_marks = 0u64
     for paint in w.slab.v.decl.paints {
         if paint.node == listpane_node {
-            selection_marks += 1u64
-            assert paint.mark.fill == pal.accent.ui()
-            assert paint.mark.at.w == MARKER_WIDTH
-            assert paint.mark.at.h == MARKER_HEIGHT
-            assert paint.mark.at.x == SELECTION_BAR_X
-            assert paint.mark.at.y == MARKER_Y
-            assert paint.mark.radius == MARKER_RADIUS
-            assert paint.mark.border_w == 0.0
+            assert false
         }
     }
-    assert selection_marks == 1u64
+    assert state.motion.needs_frame() == false
 }
 
-test "search focus shows raised fill and neutral focus marker" {
+test "search focus shows raised fill and neutral focus ink" {
     let state = boot(sample_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
@@ -788,23 +822,21 @@ test "search focus shows raised fill and neutral focus marker" {
     let pal = Palette.fallback()
     assert state.focus_target == FocusTarget.Search
     let focused_style = picker_style_of(w, search_id())
-    let focused_marker = picker_style_of(w, picker_search_marker_id())
     assert focused_style.bg == .Some(pal.raised.ui())
     assert focused_style.color == .Some(pal.focus.ui())
     assert focused_style.caret_ink == .Some(pal.focus.ui())
     assert focused_style.hover_bg == .Some(pal.raised.ui())
     assert focused_style.pressed_bg == .Some(pal.raised.ui())
-    assert focused_marker.bg == .Some(pal.focus.ui())
-    assert focused_marker.corners is .Capsule
-    assert focused_marker.bg != .Some(pal.accent.ui())
     assert focused_style.color != .Some(pal.accent.ui())
-    let focused_rect = picker_rect_of(w, picker_search_marker_id())
-    assert focused_rect.w == MARKER_WIDTH
-    assert focused_rect.h == MARKER_HEIGHT
+    assert focused_style.pad.left == SEARCH_PADDING_X
+    match w.slab.v.decl.find(ui.key("window").child("root").child("searchbar").child("search_focus_mark")) {
+        .Some(_) => assert false,
+        .None => (),
+    }
     assert state.selected == 0u64
 }
 
-test "keyboard focus shows a non-color focus marker on every interactive control" {
+test "keyboard focus shows a neutral focus dot and selected check on every interactive control" {
     let state = boot(sample_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
@@ -814,7 +846,7 @@ test "keyboard focus shows a non-color focus marker on every interactive control
     w.input_with(mut state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
 
-    // Tab to the active All filter chip.
+    // Tab to the active All filter chip: raised fill, focus ink, focus dot, accent check.
     w.input_with(mut state, plain(.Tab), draw_picker, on_picker)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     assert state.focus_target == FocusTarget.Chip(FilterKind.All)
@@ -823,92 +855,56 @@ test "keyboard focus shows a non-color focus marker on every interactive control
     let active_label_style = picker_style_of(w, picker_chip_label_id(.All))
     assert active_chip_style.bg == .Some(pal.raised.ui())
     assert active_label_style.color == .Some(pal.focus.ui())
-    let chip_node = w.slab.v.decl.find(picker_chip_id(.All)) ?? ui.NO_NODE
-    let chip_focus_marks = 0u64
-    let chip_active_marks = 0u64
+    assert picker_count_shapes(w, picker_chip_id(.All), pal.focus.ui(), CONTROL_FOCUS_DOT_SIZE) == 1u64
+    let active_check = picker_chip_id(.All).child("active_check_layer").child("active_check")
+    assert picker_has_node(w, active_check)
+    assert picker_text_of(w, active_check) is .Some("✓")
+    assert picker_style_of(w, active_check).font.effective_pt() == CHECK_MARK_SIZE
+    assert w.a11y.node(active_check) is .None
+    assert w.a11y.speak(active_check) == ""
+    assert w.a11y.speak(picker_chip_id(.All)).contains("selected")
     for paint in w.slab.v.decl.paints {
-        if paint.node == chip_node {
-            if paint.mark.fill == pal.focus.ui() {
-                chip_focus_marks += 1u64
-                assert paint.mark.at.x == CONTROL_FOCUS_MARKER_X
-                assert paint.mark.at.y == MARKER_Y
-                assert paint.mark.at.w == MARKER_WIDTH
-                assert paint.mark.at.h == MARKER_HEIGHT
-                assert paint.mark.radius == MARKER_RADIUS
-            }
-            if paint.mark.fill == pal.accent.ui() {
-                chip_active_marks += 1u64
-            }
-        }
+        assert !(paint.mark.at.h >= 12.0 && paint.mark.at.w < paint.mark.at.h * 0.5)
     }
-    assert chip_focus_marks == 1u64
-    assert chip_active_marks == 1u64
 
-    // Tab to the inactive Pinned chip.
+    // Tab to the inactive Pinned chip: raised fill, focus dot, no active check.
     w.input_with(mut state, plain(.Tab), draw_picker, on_picker)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     assert state.focus_target == FocusTarget.Chip(FilterKind.Pinned)
     assert w.focused() == picker_chip_id(.Pinned)
-    let idle_chip_style = picker_style_of(w, picker_chip_id(.Pinned))
-    let idle_label_style = picker_style_of(w, picker_chip_label_id(.Pinned))
-    assert idle_chip_style.bg == .Some(pal.raised.ui())
-    assert idle_label_style.color == .Some(pal.focus.ui())
-    let pinned_node = w.slab.v.decl.find(picker_chip_id(.Pinned)) ?? ui.NO_NODE
-    let pinned_focus_marks = 0u64
-    for paint in w.slab.v.decl.paints {
-        if paint.node == pinned_node && paint.mark.fill == pal.focus.ui() {
-            pinned_focus_marks += 1u64
-        }
-    }
-    assert pinned_focus_marks == 1u64
-    let all_chip_rest = picker_style_of(w, picker_chip_id(.All))
-    assert all_chip_rest.bg == .Some(pal.accent.ui())
+    let pinned_chip_style = picker_style_of(w, picker_chip_id(.Pinned))
+    let pinned_label_style = picker_style_of(w, picker_chip_label_id(.Pinned))
+    assert pinned_chip_style.bg == .Some(pal.raised.ui())
+    assert pinned_label_style.color == .Some(pal.focus.ui())
+    assert picker_count_shapes(w, picker_chip_id(.Pinned), pal.focus.ui(), CONTROL_FOCUS_DOT_SIZE) == 1u64
+    assert !picker_has_node(w, picker_chip_id(.Pinned).child("active_check_layer"))
+    assert picker_style_of(w, picker_chip_id(.All)).bg == .Some(pal.selected.ui())
+    assert picker_style_of(w, picker_chip_label_id(.All)).color == .Some(pal.text.ui())
 
     // Tab through the remaining chips to the selected row.
     for _ in 0..5u64 {
         w.input_with(mut state, plain(.Tab), draw_picker, on_picker)
         let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     }
-    assert state.focus_target == FocusTarget.Row(0u64)
-    assert w.focused() == picker_row_id(1u64)
+    assert state.focus_target == FocusTarget.Row(1u64)
+    assert w.focused() == picker_row_slot_id(1u64)
     let selected_focus_style = picker_style_of(w, picker_row_id(1u64))
     assert selected_focus_style.bg == .Some(pal.selected.ui())
-    assert picker_style_of(w, picker_row_title_id(1u64)).color == .Some(pal.text.ui())
-    let listpane_node = w.slab.v.decl.find(picker_listpane_id()) ?? ui.NO_NODE
-    let row_focus_marks = 0u64
-    let row_selection_marks = 0u64
-    for paint in w.slab.v.decl.paints {
-        if paint.node == listpane_node {
-            if paint.mark.fill == pal.focus.ui() {
-                row_focus_marks += 1u64
-                assert paint.mark.at.x == FOCUS_BAR_X
-                assert paint.mark.at.y == MARKER_Y
-                assert paint.mark.at.w == MARKER_WIDTH
-                assert paint.mark.at.h == MARKER_HEIGHT
-            }
-            if paint.mark.fill == pal.accent.ui() {
-                row_selection_marks += 1u64
-            }
-        }
-    }
-    assert row_focus_marks == 1u64
-    assert row_selection_marks == 1u64
+    assert picker_style_of(w, picker_row_title_id(1u64)).color == .Some(pal.focus.ui())
+    assert picker_count_shapes(w, picker_row_id(1u64), pal.focus.ui(), ROW_FOCUS_DOT_SIZE) == 1u64
+    assert picker_has_node(w, picker_row_check_id(1u64))
 
-    // Tab to the unselected row: raised fill, focus marker, and focus-tone text.
+    // Tab to the unselected row: raised fill, focus dot and ink; selection stays checked.
     w.input_with(mut state, plain(.Tab), draw_picker, on_picker)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    assert state.focus_target == FocusTarget.Row(1u64)
-    assert w.focused() == picker_row_id(2u64)
+    assert state.focus_target == FocusTarget.Row(2u64)
+    assert w.focused() == picker_row_slot_id(2u64)
     assert picker_style_of(w, picker_row_id(2u64)).bg == .Some(pal.raised.ui())
     assert picker_style_of(w, picker_row_title_id(2u64)).color == .Some(pal.focus.ui())
     assert picker_style_of(w, picker_row_title_id(1u64)).color == .Some(pal.text.ui())
-    let row1_focus_marks = 0u64
-    for paint in w.slab.v.decl.paints {
-        if paint.node == listpane_node && paint.mark.fill == pal.focus.ui() {
-            row1_focus_marks += 1u64
-        }
-    }
-    assert row1_focus_marks == 1u64
+    assert picker_count_shapes(w, picker_row_id(2u64), pal.focus.ui(), ROW_FOCUS_DOT_SIZE) == 1u64
+    assert picker_has_node(w, picker_row_check_id(1u64))
+    assert !picker_has_node(w, picker_row_check_id(2u64))
 
     // Trigger fallback layout shows the same focus treatment.
     let trigger_state = boot(sample_entries())
@@ -917,6 +913,8 @@ test "keyboard focus shows a non-color focus marker on every interactive control
     let trigger_w = ui.Scene.open<Msg>(1024u64, 300.0, 260.0)
     trigger_w.prefer(.Instant)
     let _ = trigger_w.step_with(trigger_state, mut trigger_sh, ui.OutlineText {}, draw_picker)
+    assert picker_style_of(trigger_w, picker_trigger_id()).bg == .Some(pal.selected.ui())
+    assert trigger_w.a11y.speak(picker_trigger_id()).contains("selected")
     trigger_w.input_with(mut trigger_state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
     let _ = trigger_w.step_with(trigger_state, mut trigger_sh, ui.OutlineText {}, draw_picker)
     trigger_w.input_with(mut trigger_state, plain(.Tab), draw_picker, on_picker)
@@ -925,20 +923,11 @@ test "keyboard focus shows a non-color focus marker on every interactive control
     assert trigger_w.focused() == picker_trigger_id()
     assert picker_style_of(trigger_w, picker_trigger_id()).bg == .Some(pal.raised.ui())
     assert picker_style_of(trigger_w, picker_trigger_label_id()).color == .Some(pal.focus.ui())
-    let trigger_node = trigger_w.slab.v.decl.find(picker_trigger_id()) ?? ui.NO_NODE
-    let trigger_focus_marks = 0u64
-    for paint in trigger_w.slab.v.decl.paints {
-        if paint.node == trigger_node && paint.mark.fill == pal.focus.ui() {
-            trigger_focus_marks += 1u64
-            assert paint.mark.at.x == CONTROL_FOCUS_MARKER_X
-            assert paint.mark.at.y == MARKER_Y
-            assert paint.mark.at.w == MARKER_WIDTH
-        }
-    }
-    assert trigger_focus_marks == 1u64
+    assert picker_count_shapes(trigger_w, picker_trigger_id(), pal.focus.ui(), CONTROL_FOCUS_DOT_SIZE) == 1u64
+    assert picker_has_node(trigger_w, picker_trigger_id().child("active_check_layer").child("active_check"))
 }
 
-test "hover and pressed states add reserved non-color shape cues without geometry shifts" {
+test "hover and pressed states use dots and fills without bars or geometry shifts" {
     let state = boot(sample_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
@@ -946,73 +935,44 @@ test "hover and pressed states add reserved non-color shape cues without geometr
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     let pal = Palette.fallback()
 
-    // Selected row: moving over and pressing keeps the selected fill and geometry, and
-    // paints the reserved neutral hover/pressed cue capsule in the trailing slot.
+    // Selected row: hover keeps the selected fill and check; press swaps to the
+    // pressed fill without geometry shift or a bar.
     let row0 = picker_row_id(1u64)
-    let row0_node = w.slab.v.decl.find(row0) ?? ui.NO_NODE
     let row0_rect = picker_rect_of(w, row0)
-    let before_bg = picker_style_of(w, row0).bg
-    w.input_with(mut state, ui.Input.Move { x: row0_rect.x + row0_rect.w * 0.5, y: row0_rect.y + row0_rect.h * 0.5 }, draw_picker, on_picker)
+    let row0_center_x = row0_rect.x + row0_rect.w * 0.5
+    let row0_center_y = row0_rect.y + row0_rect.h * 0.5
+    w.input_with(mut state, ui.Input.Move { x: row0_center_x, y: row0_center_y }, draw_picker, on_picker)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     assert state.selected == 0u64
     assert picker_rect_of(w, row0) == row0_rect
-    let row_cues = 0u64
-    for paint in w.slab.v.decl.paints {
-        if paint.node == row0_node && paint.mark.fill == pal.text.ui() {
-            row_cues += 1u64
-            assert paint.mark.at.w == STATE_CUE_WIDTH
-            assert paint.mark.at.h == STATE_CUE_HEIGHT
-            assert paint.mark.at.y == STATE_CUE_Y
-            assert paint.mark.radius == STATE_CUE_RADIUS
-            assert paint.mark.border_w == 0.0
-        }
-    }
-    assert row_cues == 1u64
-    w.input_with(mut state, ui.Input.Down { x: row0_rect.x + row0_rect.w * 0.5, y: row0_rect.y + row0_rect.h * 0.5 }, draw_picker, on_picker)
+    assert picker_style_of(w, row0).bg == .Some(pal.selected.ui())
+    assert picker_count_shapes(w, row0, pal.text.ui(), ROW_HOVER_DOT_SIZE) == 0u64
+    assert picker_has_node(w, picker_row_check_id(1u64))
+    w.input_with(mut state, ui.Input.Down { x: row0_center_x, y: row0_center_y }, draw_picker, on_picker)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    assert picker_style_of(w, row0).bg == before_bg
-    let pressed_row_cues = 0u64
-    for paint in w.slab.v.decl.paints {
-        if paint.node == row0_node && paint.mark.fill == pal.text.ui() {
-            pressed_row_cues += 1u64
-        }
-    }
-    assert pressed_row_cues == 1u64
+    assert picker_style_of(w, row0).bg == .Some(pal.pressed.ui())
     assert picker_rect_of(w, row0) == row0_rect
+    assert picker_has_node(w, picker_row_check_id(1u64))
+    assert w.focused() == search_id()
     w.input_with(mut state, ui.Input.Cancel, draw_picker, on_picker)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert picker_style_of(w, row0).bg == .Some(pal.selected.ui())
 
-    // Chip hover and press paint the reserved cue inside the left padding without
-    // moving the chip or its label.
-    let chip = picker_chip_id(.All)
-    let chip_node = w.slab.v.decl.find(chip) ?? ui.NO_NODE
+    // Inactive chip hover and press use a dot, fill step, and press scale; label layout stays put.
+    let chip = picker_chip_id(.Pinned)
     let chip_rect = picker_rect_of(w, chip)
-    let chip_label_rect = picker_rect_of(w, picker_chip_label_id(.All))
-    w.input_with(mut state, ui.Input.Move { x: chip_rect.x + chip_rect.w * 0.5, y: chip_rect.y + chip_rect.h * 0.5 }, draw_picker, on_picker)
+    let chip_label_rect = picker_rect_of(w, picker_chip_label_id(.Pinned))
+    let cx = chip_rect.x + chip_rect.w * 0.5
+    let cy = chip_rect.y + chip_rect.h * 0.5
+    w.input_with(mut state, ui.Input.Move { x: cx, y: cy }, draw_picker, on_picker)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    let chip_cues = 0u64
-    for paint in w.slab.v.decl.paints {
-        if paint.node == chip_node && paint.mark.fill == pal.text.ui() {
-            chip_cues += 1u64
-            assert paint.mark.at.x == CONTROL_CUE_X
-            assert paint.mark.at.y == STATE_CUE_Y
-            assert paint.mark.at.w == STATE_CUE_WIDTH
-            assert paint.mark.at.h == STATE_CUE_HEIGHT
-            assert paint.mark.radius == STATE_CUE_RADIUS
-        }
-    }
-    assert chip_cues == 1u64
+    assert picker_style_of(w, chip).bg == .Some(pal.hover.ui())
+    assert picker_count_shapes(w, chip, pal.text.ui(), CONTROL_HOVER_DOT_SIZE) == 1u64
     assert picker_rect_of(w, chip) == chip_rect
-    assert picker_rect_of(w, picker_chip_label_id(.All)) == chip_label_rect
-    w.input_with(mut state, ui.Input.Down { x: chip_rect.x + chip_rect.w * 0.5, y: chip_rect.y + chip_rect.h * 0.5 }, draw_picker, on_picker)
+    assert picker_rect_of(w, picker_chip_label_id(.Pinned)) == chip_label_rect
+    w.input_with(mut state, ui.Input.Down { x: cx, y: cy }, draw_picker, on_picker)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    let pressed_chip_cues = 0u64
-    for paint in w.slab.v.decl.paints {
-        if paint.node == chip_node && paint.mark.fill == pal.text.ui() {
-            pressed_chip_cues += 1u64
-        }
-    }
-    assert pressed_chip_cues == 1u64
+    assert picker_style_of(w, chip).bg == .Some(pal.pressed.ui())
     assert picker_style_of(w, chip).scale == PRESS_SCALE
     let pressed_rect = picker_rect_of(w, chip)
     assert pressed_rect.w <= chip_rect.w
@@ -1022,23 +982,44 @@ test "hover and pressed states add reserved non-color shape cues without geometr
     assert picker_style_of(w, chip).scale == 1.0
     assert picker_rect_of(w, chip) == chip_rect
 
-    // Hovering an unselected row uses the solid hover step and never takes selection.
+    // Active chip hover uses the pressed step and keeps its accent check.
+    let active = picker_chip_id(.All)
+    let active_rect = picker_rect_of(w, active)
+    let ax = active_rect.x + active_rect.w * 0.5
+    let ay = active_rect.y + active_rect.h * 0.5
+    w.input_with(mut state, ui.Input.Move { x: ax, y: ay }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert picker_style_of(w, active).bg == .Some(pal.pressed.ui())
+    assert picker_count_shapes(w, active, pal.text.ui(), CONTROL_HOVER_DOT_SIZE) == 0u64
+    assert picker_has_node(w, active.child("active_check_layer").child("active_check"))
+    w.input_with(mut state, ui.Input.Down { x: ax, y: ay }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert picker_style_of(w, active).scale == PRESS_SCALE
+    w.input_with(mut state, ui.Input.Cancel, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+
+    // Hovering an unselected row uses the solid hover step, a dot, and never takes selection.
     let row1 = picker_row_id(2u64)
-    let row1_node = w.slab.v.decl.find(row1) ?? ui.NO_NODE
     let row1_rect = picker_rect_of(w, row1)
-    w.input_with(mut state, ui.Input.Move { x: row1_rect.x + row1_rect.w * 0.5, y: row1_rect.y + row1_rect.h * 0.5 }, draw_picker, on_picker)
+    let rx = row1_rect.x + row1_rect.w * 0.5
+    let ry = row1_rect.y + row1_rect.h * 0.5
+    w.input_with(mut state, ui.Input.Move { x: rx, y: ry }, draw_picker, on_picker)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     assert state.selected == 0u64
-    assert picker_style_of(w, row1).hover_bg == .Some(pal.hover.ui())
-    let row1_cues = 0u64
-    for paint in w.slab.v.decl.paints {
-        if paint.node == row1_node && paint.mark.fill == pal.text.ui() {
-            row1_cues += 1u64
-        }
-    }
-    assert row1_cues == 1u64
+    assert picker_style_of(w, row1).bg == .Some(pal.hover.ui())
+    assert picker_shown_bg(w, row1) == .Some(pal.hover.ui())
+    assert picker_count_shapes(w, row1, pal.text.ui(), ROW_HOVER_DOT_SIZE) == 1u64
+    assert picker_rect_of(w, row1) == row1_rect
+    w.input_with(mut state, ui.Input.Down { x: rx, y: ry }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert picker_style_of(w, row1).bg == .Some(pal.pressed.ui())
+    assert picker_count_shapes(w, row1, pal.text.ui(), ROW_HOVER_DOT_SIZE) == 0u64
+    assert picker_rect_of(w, row1) == row1_rect
+    assert w.focused() == search_id()
+    w.input_with(mut state, ui.Input.Cancel, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
 
-    // Trigger fallback has the same reserved cue.
+    // Trigger fallback has the same dot, check, and press scale.
     let trigger_state = boot(sample_entries())
     let _ = trigger_state.resize(300.0, 260.0)
     let trigger_sh = ui.Window.headless(ui.tokens.Theme.Dark)
@@ -1046,64 +1027,59 @@ test "hover and pressed states add reserved non-color shape cues without geometr
     trigger_w.prefer(.Instant)
     let _ = trigger_w.step_with(trigger_state, mut trigger_sh, ui.OutlineText {}, draw_picker)
     let trigger = picker_trigger_id()
-    let trigger_node = trigger_w.slab.v.decl.find(trigger) ?? ui.NO_NODE
     let trigger_rect = picker_rect_of(trigger_w, trigger)
-    trigger_w.input_with(mut trigger_state, ui.Input.Move { x: trigger_rect.x + trigger_rect.w * 0.5, y: trigger_rect.y + trigger_rect.h * 0.5 }, draw_picker, on_picker)
+    let tx = trigger_rect.x + trigger_rect.w * 0.5
+    let ty = trigger_rect.y + trigger_rect.h * 0.5
+    trigger_w.input_with(mut trigger_state, ui.Input.Move { x: tx, y: ty }, draw_picker, on_picker)
     let _ = trigger_w.step_with(trigger_state, mut trigger_sh, ui.OutlineText {}, draw_picker)
-    let trigger_cues = 0u64
-    for paint in trigger_w.slab.v.decl.paints {
-        if paint.node == trigger_node && paint.mark.fill == pal.text.ui() {
-            trigger_cues += 1u64
-            assert paint.mark.at.x == CONTROL_CUE_X
-            assert paint.mark.at.y == STATE_CUE_Y
-        }
-    }
-    assert trigger_cues == 1u64
+    assert picker_count_shapes(trigger_w, trigger, pal.text.ui(), CONTROL_HOVER_DOT_SIZE) == 0u64
+    assert picker_style_of(trigger_w, trigger).bg == .Some(pal.pressed.ui())
+    assert picker_has_node(trigger_w, trigger.child("active_check_layer").child("active_check"))
+    trigger_w.input_with(mut trigger_state, ui.Input.Down { x: tx, y: ty }, draw_picker, on_picker)
+    let _ = trigger_w.step_with(trigger_state, mut trigger_sh, ui.OutlineText {}, draw_picker)
+    assert picker_style_of(trigger_w, trigger).scale == PRESS_SCALE
+    trigger_w.input_with(mut trigger_state, ui.Input.Cancel, draw_picker, on_picker)
+    let _ = trigger_w.step_with(trigger_state, mut trigger_sh, ui.OutlineText {}, draw_picker)
+    assert picker_style_of(trigger_w, trigger).scale == 1.0
 }
 
-test "accent appears only on selection and the active filter indicator" {
+test "accent appears only as selection and active filter check ink" {
     let state = boot(sample_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Instant)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     let pal = Palette.fallback()
-    let active_chip = picker_chip_id(.All)
     let n = w.slab.v.decl.len()
+    let row_check = picker_row_check_id(1u64)
+    let active_check = picker_chip_id(.All).child("active_check_layer").child("active_check")
+    let accent_nodes = 0u64
     for i in 0..n {
         let id = w.slab.v.decl.id[i]
         let slot = w.slab.v.decl.style[i]
         let st = w.slab.v.decl.styles[slot.to_u64()]
-        assert st.color != .Some(pal.accent.ui())
+        if st.color == .Some(pal.accent.ui()) {
+            assert id == row_check || id == active_check
+            accent_nodes += 1u64
+        }
         assert st.hover_color != .Some(pal.accent.ui())
         assert st.pressed_color != .Some(pal.accent.ui())
         assert st.caret_ink != .Some(pal.accent.ui())
-        if st.bg == .Some(pal.accent.ui()) {
-            assert id == active_chip
-        }
-        if st.hover_bg == .Some(pal.accent.ui()) {
-            assert id == active_chip
-        }
-        if st.pressed_bg == .Some(pal.accent.ui()) {
-            assert id == active_chip
-        }
+        assert st.bg != .Some(pal.accent.ui())
+        assert st.hover_bg != .Some(pal.accent.ui())
+        assert st.pressed_bg != .Some(pal.accent.ui())
     }
-    let selected_row_marker = w.slab.v.decl.find(picker_listpane_id()) ?? ui.NO_NODE
-    let accent_marks = 0u64
-    let selection_marks = 0u64
+    assert accent_nodes >= 2u64
+    assert picker_has_node(w, row_check)
+    assert picker_has_node(w, active_check)
     for paint in w.slab.v.decl.paints {
-        if paint.mark.fill == pal.accent.ui() {
-            accent_marks += 1u64
-            if paint.node == selected_row_marker { selection_marks += 1u64 }
-        }
+        assert paint.mark.fill != pal.accent.ui()
     }
-    assert accent_marks == 1u64
-    assert selection_marks == 1u64
     assert pal.success.packed() != pal.danger.packed()
     assert pal.success.packed() != pal.accent.packed()
 }
 
-test "active filter chip shows a visible contrasting non-color marker" {
+test "active filter chip shows a contrasting non-color check on the selected step" {
     let state = boot(sample_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
@@ -1111,33 +1087,19 @@ test "active filter chip shows a visible contrasting non-color marker" {
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     let pal = Palette.fallback()
     let chip = picker_chip_id(.All)
-    let chip_node = w.slab.v.decl.find(chip) ?? ui.NO_NODE
-    assert picker_style_of(w, chip).bg == .Some(pal.accent.ui())
-    assert pal.on_accent.packed() != pal.accent.packed()
-    assert ui.tokens.contrast_ratio(pal.on_accent.packed(), pal.accent.packed()) >= 4.5
-    let rest_markers = 0u64
-    for paint in w.slab.v.decl.paints {
-        if paint.node == chip_node && paint.mark.fill == pal.on_accent.ui() {
-            rest_markers += 1u64
-            assert paint.mark.at.w == MARKER_WIDTH
-            assert paint.mark.at.h == ACTIVE_MARKER_HEIGHT
-            assert paint.mark.at.y == ACTIVE_MARKER_Y
-            assert paint.mark.radius == MARKER_RADIUS
-        }
-    }
-    assert rest_markers == 1u64
-    // Hover keeps a visible contrasting accent marker on the solid hover step.
+    assert picker_style_of(w, chip).bg == .Some(pal.selected.ui())
+    assert picker_style_of(w, picker_chip_label_id(.All)).color == .Some(pal.text.ui())
+    assert pal.text.packed() != pal.selected.packed()
+    assert ui.tokens.contrast_ratio(pal.text.packed(), pal.selected.packed()) >= 4.5
+    assert ui.tokens.contrast_ratio(pal.accent.packed(), pal.selected.packed()) >= 3.0
+    assert picker_has_node(w, chip.child("active_check_layer").child("active_check"))
+    // Hover keeps the check and moves to the pressed step.
     let chip_rect = picker_rect_of(w, chip)
     w.input_with(mut state, ui.Input.Move { x: chip_rect.x + chip_rect.w * 0.5, y: chip_rect.y + chip_rect.h * 0.5 }, draw_picker, on_picker)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    assert ui.tokens.contrast_ratio(pal.accent.packed(), pal.hover.packed()) >= 4.5
-    let hover_markers = 0u64
-    for paint in w.slab.v.decl.paints {
-        if paint.node == chip_node && paint.mark.fill == pal.accent.ui() {
-            hover_markers += 1u64
-        }
-    }
-    assert hover_markers == 1u64
+    assert picker_style_of(w, chip).bg == .Some(pal.pressed.ui())
+    assert picker_has_node(w, chip.child("active_check_layer").child("active_check"))
+    assert picker_count_shapes(w, chip, pal.focus.ui(), CONTROL_FOCUS_DOT_SIZE) == 0u64
 }
 
 test "result count uses the Geist Mono token" {
@@ -1164,7 +1126,10 @@ test "footer status keeps neutral muted styling and full copy" {
     let pal = Palette.fallback()
     assert picker_text_of(w, picker_footer_status_id()) is .Some("Copied")
     assert picker_style_of(w, picker_footer_status_id()).color == .Some(pal.muted.ui())
-    assert picker_style_of(w, picker_footer_status_id()).font == meta_font_right(PickerFonts.builtin())
+    assert picker_style_of(w, picker_footer_status_id()).font == meta_font(PickerFonts.builtin())
+    let status_rect = picker_rect_of(w, picker_footer_status_id())
+    let search_rect = picker_rect_of(w, search_id())
+    assert status_rect.x == search_rect.x + FOOTER_PADDING_X
     assert w.slab.v.decl.find(picker_footer_hints_id()) is .None
 }
 
@@ -1217,14 +1182,27 @@ test "picker styles stay on palette types radii and motion tokens for both font 
             .None => (),
         }
         assert st.border_w == 0.0
-        assert st.shadow_alpha == 0.0
-        assert st.shadow_blur == 0.0
+        assert st.glass is ui.Glass.Flat
+        match st.gradient {
+            .Some(_) => assert false,
+            .None => (),
+        }
+        if st.shadow_alpha > 0.0 || st.shadow_blur > 0.0 || st.shadow_dy > 0.0 {
+            assert st.shadow_blur == CARD_SHADOW_BLUR
+            assert st.shadow_dy == CARD_SHADOW_DY
+            assert st.shadow_alpha == CARD_SHADOW_ALPHA_DARK
+        }
     }
 
-    assert picker_style_of(w, ui.key("root")).radius == RADIUS_WINDOW
+    assert picker_style_of(w, ui.key("window").child("root")).radius == RADIUS_WINDOW
+    assert picker_style_of(w, ui.key("window").child("root")).shadow_alpha == CARD_SHADOW_ALPHA_DARK
+    assert picker_style_of(w, ui.key("window").child("root")).pad.left == 0.0
+    assert picker_style_of(w, picker_listpane_id()).radius == RADIUS_PLATE
+    assert picker_style_of(w, picker_listpane_id()).pad.left == LIST_PLATE_PADDING
     assert picker_style_of(w, search_id()).radius == RADIUS_PLATE
-    assert picker_style_of(w, ui.key("root").child("body").child("preview")).radius == RADIUS_PLATE
-    assert picker_style_of(w, ui.key("root").child("body").child("preview")).pad.left == PREVIEW_PADDING
+    assert picker_style_of(w, search_id()).pad.left == SEARCH_PADDING_X
+    assert picker_style_of(w, ui.key("window").child("root").child("body").child("preview")).radius == RADIUS_PLATE
+    assert picker_style_of(w, ui.key("window").child("root").child("body").child("preview")).pad.left == PREVIEW_PADDING
     assert picker_style_of(w, picker_row_id(1u64)).radius == RADIUS_CONTROL
     assert picker_style_of(w, picker_chip_id(.All)).radius == RADIUS_CONTROL
     assert picker_style_of(w, picker_chip_id(.Pinned)).radius == RADIUS_CONTROL
@@ -1232,7 +1210,7 @@ test "picker styles stay on palette types radii and motion tokens for both font 
     let search_font_of = picker_style_of(w, search_id()).font
     assert search_font_of == search_font(geist)
     assert picker_style_of(w, picker_row_title_id(1u64)).font == ui_medium_font(geist)
-    assert picker_style_of(w, ui.key("root").child("body").child("preview").child("pmeta")).font == meta_font(geist)
+    assert picker_style_of(w, ui.key("window").child("root").child("body").child("preview").child("pmeta")).font == meta_font(geist)
     let preview_style = picker_style_of(w, picker_preview_text_id())
     assert preview_style.font == preview_font(geist)
     assert preview_style.font.line_height == 0.0
@@ -1247,7 +1225,7 @@ test "picker styles stay on palette types radii and motion tokens for both font 
     let builtin = PickerFonts.builtin()
     assert picker_style_of(w_builtin, search_id()).font == search_font(builtin)
     assert picker_style_of(w_builtin, picker_row_title_id(1u64)).font == ui_medium_font(builtin)
-    assert picker_style_of(w_builtin, ui.key("root").child("body").child("preview").child("pmeta")).font == meta_font(builtin)
+    assert picker_style_of(w_builtin, ui.key("window").child("root").child("body").child("preview").child("pmeta")).font == meta_font(builtin)
     assert picker_style_of(w_builtin, picker_preview_text_id()).font == preview_font(builtin)
     assert picker_style_of(w_builtin, picker_count_id()).font == count_font(builtin)
     for st in w_builtin.slab.v.decl.styles {
@@ -1272,7 +1250,8 @@ test "picker styles stay on palette types radii and motion tokens for both font 
             .Curve(spring) => assert spring.bounce == 0.0,
         }
     }
-    assert picker_style_of(w_light, ui.key("root")).bg == .Some(light_pal.base.ui())
+    assert picker_style_of(w_light, ui.key("window").child("root")).bg == .Some(light_pal.base.ui())
+    assert picker_style_of(w_light, ui.key("window").child("root")).shadow_alpha == CARD_SHADOW_ALPHA_LIGHT
     assert picker_style_of(w_light, search_id()).bg == .Some(light_pal.raised.ui())
     assert picker_style_of(w_light, search_id()).color == .Some(light_pal.focus.ui())
     assert picker_style_of(w_light, picker_row_id(1u64)).bg == .Some(light_pal.selected.ui())
@@ -1288,7 +1267,7 @@ test "filter sheet chips use the nested radius rule" {
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     ui.dispatch_with(mut w, mut state, Msg.ToggleFilterSheet, draw_picker, on_picker)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    let sheet = ui.key("root").child("body").child("filter_sheet")
+    let sheet = ui.key("window").child("root").child("body").child("filter_sheet")
     let sheet_chip = sheet.child("chip_all")
     assert picker_style_of(w, sheet).radius == RADIUS_PLATE
     assert picker_style_of(w, sheet).pad.left == SHEET_PADDING
@@ -1305,9 +1284,9 @@ test "search bar uses Search placeholder, a fixed Geist Mono count slot, and act
     w.prefer(.Instant)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     assert picker_text_of(w, search_id()) is .Some("Search")
-    assert w.slab.v.decl.find(ui.key("root").child("searchbar").child("glyph")) is .None
-    let count_id = ui.key("root").child("searchbar").child("count")
-    let mode_id = ui.key("root").child("filters").child("mode")
+    assert w.slab.v.decl.find(ui.key("window").child("root").child("searchbar").child("glyph")) is .None
+    let count_id = ui.key("window").child("root").child("searchbar").child("count")
+    let mode_id = ui.key("window").child("root").child("filters").child("mode")
     assert picker_text_of(w, count_id) is .None
     assert picker_style_of(w, count_id).font == count_font(PickerFonts.geist())
     assert picker_text_of(w, mode_id) is .None
@@ -1351,16 +1330,19 @@ test "rows are single-line measured targets with middle truncation and one label
         let entry_id = row + 1u64
         let row_id = picker_row_id(entry_id)
         let row_rect = picker_rect_of(w, row_id)
-        assert row_rect.h == PICKER_ROW_HEIGHT
+        let target_rect = picker_rect_of(w, picker_row_slot_id(entry_id))
+        assert target_rect.h == PICKER_ROW_HEIGHT
+        assert row_rect.h == PICKER_ROW_SURFACE_HEIGHT
         let title = picker_text_of(w, picker_row_title_id(entry_id)) ?? ""
         assert !title.contains("...")
         let pinned = row == 4u64
-        let reserved = ROW_PADDING_LEFT + ROW_PADDING_RIGHT + (if pinned { PIN_SLOT_WIDTH + ROW_CONTENT_GAP } else { 0.0 })
+        let reserved = LIST_PLATE_PADDING * 2.0 + ROW_PADDING_LEFT + ROW_PADDING_RIGHT + PIN_SLOT_WIDTH + ROW_CONTENT_GAP
         let max_width = list_width - reserved
         assert picker_text_width(title, TYPE_UI_SIZE, ui.FACE_MEDIUM) <= max_width + 0.01
-        assert w.slab.v.decl.find(id_row_kind(entry_id)) is .None
-        assert w.slab.v.decl.find(id_row_detail(entry_id)) is .None
+        assert !picker_has_node(w, picker_row_title_id(entry_id).child("kind"))
+        assert !picker_has_node(w, picker_row_title_id(entry_id).child("detail"))
         let pin_id = picker_row_pin_id(entry_id)
+        let pin_slot_id = picker_row_id(entry_id).child("content").child("pin_slot")
         if pinned {
             assert picker_text_of(w, pin_id) is .Some("★")
             assert !title.contains("★")
@@ -1370,8 +1352,12 @@ test "rows are single-line measured targets with middle truncation and one label
             assert pin_rect.w == PIN_SLOT_WIDTH
             let spoken = w.a11y.speak(pin_id)
             assert spoken.starts_with("Pinned")
+            assert w.slab.v.decl.find(pin_slot_id) is .None
         } else {
             assert w.slab.v.decl.find(pin_id) is .None
+            let slot_rect = picker_rect_of(w, pin_slot_id)
+            assert slot_rect.w == PIN_SLOT_WIDTH
+            assert slot_rect.x >= picker_rect_of(w, picker_row_title_id(entry_id)).x + picker_rect_of(w, picker_row_title_id(entry_id)).w - 0.01
         }
         if row == 0u64 {
             assert title.starts_with("A plain title that is long")
@@ -1398,14 +1384,6 @@ test "rows are single-line measured targets with middle truncation and one label
     assert selected_title == unselected_title
 }
 
-priv fn id_row_kind(entry_id: u64) -> ui.Id {
-    picker_row_id(entry_id).child("kind")
-}
-
-priv fn id_row_detail(entry_id: u64) -> ui.Id {
-    picker_row_id(entry_id).child("detail")
-}
-
 test "preview has no header, keeps one reserved metadata line, and shows URLs once" {
     let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
     entries.push(picker_meta_entry(1u64, .Text, "git status --short", true, .Some("foot"), .None, 18u64))
@@ -1420,7 +1398,7 @@ test "preview has no header, keeps one reserved metadata line, and shows URLs on
     assert meta_rect.h == META_LINE_HEIGHT
     assert meta_rect.y + meta_rect.h <= preview_rect.y + preview_rect.h - PREVIEW_PADDING + 0.01
     assert meta_rect.y + meta_rect.h >= preview_rect.y + preview_rect.h - PREVIEW_PADDING - 0.01
-    let header = ui.key("root").child("body").child("preview").child("phead")
+    let header = ui.key("window").child("root").child("body").child("preview").child("phead")
     assert w.slab.v.decl.find(header) is .None
     for ix in 0..w.slab.v.decl.len() {
         let .Some(text) = picker_text_of(w, w.slab.v.decl.id[ix]) else { continue }
@@ -1441,7 +1419,7 @@ test "preview has no header, keeps one reserved metadata line, and shows URLs on
     w2.prefer(.Instant)
     let _ = w2.step_with(url_state, mut sh2, ui.OutlineText {}, draw_picker)
     assert picker_text_of(w2, picker_preview_text_id()) is .Some("https://example.com/docs/picker")
-    let preview_node = ui.key("root").child("body").child("preview")
+    let preview_node = ui.key("window").child("root").child("body").child("preview")
     assert w2.slab.v.decl.find(preview_node.child("url_title")) is .None
     assert w2.slab.v.decl.find(preview_node.child("url_note")) is .None
     for ix in 0..w2.slab.v.decl.len() {
@@ -1502,12 +1480,12 @@ test "text previews wrap at the settled measure break tokens scroll and avoid fa
     let w = ui.Scene.open<Msg>(512u64, 1024.0, 768.0)
     w.prefer(.Instant)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    let preview_scroll_id = ui.key("root").child("body").child("preview").child("preview_stage").child("preview_scroll")
+    let preview_scroll_id = ui.key("window").child("root").child("body").child("preview").child("preview_stage").child("preview_scroll")
     let preview_text_id = preview_scroll_id.child("preview_text")
     let scroll_rect = picker_rect_of(w, preview_scroll_id)
     let text_rect = picker_rect_of(w, preview_text_id)
     let inner_width = preview_content_width(state.layout.preview_width)
-    assert inner_width == 592.0
+    assert inner_width == 572.0
     assert scroll_rect.h > 0.0
     assert text_rect.w > 0.0
     assert text_rect.w <= inner_width
@@ -1557,7 +1535,7 @@ test "image preview reserves the responsive box without upscaling and keeps meta
     let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Instant)
     let _ = w.step_with(ready, mut sh, ui.OutlineText {}, draw_picker)
-    let thumb = ui.key("root").child("body").child("preview").child("preview_stage").child("image_reveal").index(10u64).child("thumb")
+    let thumb = ui.key("window").child("root").child("body").child("preview").child("preview_stage").child("image_reveal").index(10u64).child("thumb")
     let thumb_rect = picker_rect_of(w, thumb)
     let preview_rect = picker_rect_of(w, picker_preview_id())
     assert thumb_rect.w == 160.0
@@ -1580,10 +1558,13 @@ test "image preview reserves the responsive box without upscaling and keeps meta
     let w2 = ui.Scene.open<Msg>(512u64, 1024.0, 768.0)
     w2.prefer(.Instant)
     let _ = w2.step_with(loading, mut sh2, ui.OutlineText {}, draw_picker)
-    let loading_id = ui.key("root").child("body").child("preview").child("thumb_loading")
-    let loading_rect = picker_rect_of(w2, loading_id)
-    assert loading_rect.w == 592.0
-    assert loading_rect.h == 480.0
+    let loading_id = ui.key("window").child("root").child("body").child("preview").child("thumb_state").child("thumb_loading")
+    let loading_box_id = ui.key("window").child("root").child("body").child("preview").child("thumb_state")
+    let loading_rect = picker_rect_of(w2, loading_box_id)
+    let expect_box = loading.preview_box()
+    assert loading_rect.w == expect_box.width.to_f32()
+    assert loading_rect.h == expect_box.height.to_f32()
+    assert picker_text_of(w2, loading_id) == .Some(PREVIEW_LOADING_IMAGE)
     let preview_rect2 = picker_rect_of(w2, picker_preview_id())
     let meta_rect2 = picker_rect_of(w2, picker_preview_pmeta_id())
     assert meta_rect2.h == META_LINE_HEIGHT
@@ -1591,7 +1572,7 @@ test "image preview reserves the responsive box without upscaling and keeps meta
     assert meta_rect2.y + meta_rect2.h >= preview_rect2.y + preview_rect2.h - PREVIEW_PADDING - 0.01
 }
 
-test "image preview states use Loading image... and Image preview unavailable with one metadata line" {
+test "image preview states use Loading image… and Image preview unavailable with one metadata line" {
     let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
     entries.push(picker_meta_entry(10u64, .Image, "screenshot.png", true, .Some("grim"), .Some(picker_image_info()), 25u64))
     let state = boot(move entries)
@@ -1599,13 +1580,14 @@ test "image preview states use Loading image... and Image preview unavailable wi
     let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Instant)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    let thumb_loading = ui.key("root").child("body").child("preview").child("thumb_loading")
-    let thumb_error = ui.key("root").child("body").child("preview").child("thumb_error")
-    let thumb = ui.key("root").child("body").child("preview").child("preview_stage").child("image_reveal").index(10u64).child("thumb")
-    assert picker_text_of(w, thumb_loading) is .Some("Loading image...")
+    let thumb_state = ui.key("window").child("root").child("body").child("preview").child("thumb_state")
+    let thumb_loading = thumb_state.child("thumb_loading")
+    let thumb_error = thumb_state.child("thumb_error")
+    let thumb = ui.key("window").child("root").child("body").child("preview").child("preview_stage").child("image_reveal").index(10u64).child("thumb")
+    assert picker_text_of(w, thumb_loading) is .Some("Loading image…")
     assert picker_text_of(w, picker_preview_pmeta_id()) is .Some("grim · 160×100 · 25 B")
-    assert w.slab.v.decl.find(ui.key("root").child("body").child("preview").child("imgtitle")) is .None
-    assert w.slab.v.decl.find(ui.key("root").child("body").child("preview").child("imgdetail")) is .None
+    assert !picker_has_node(w, ui.key("window").child("root").child("body").child("preview").child("imgtitle"))
+    assert !picker_has_node(w, ui.key("window").child("root").child("body").child("preview").child("imgdetail"))
 
     let _ = state.mark_preview_fetching()
     state.apply_preview(procheiro_core.PreviewInfo {
@@ -1617,7 +1599,7 @@ test "image preview states use Loading image... and Image preview unavailable wi
     assert state.mark_decode_started(1u64)
     w.invalidate()
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    assert picker_text_of(w, thumb_loading) is .Some("Loading image...")
+    assert picker_text_of(w, thumb_loading) is .Some("Loading image…")
 
     let decode_failed = state.accept_decode_outcome(procheiro.DecodeOutcome { job_id: 1u64, entry_id: 10u64, image: .None })
     assert decode_failed is .Failed
@@ -1654,8 +1636,8 @@ test "empty daemon and regex error states render settled copy once with a blank 
     let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Instant)
     let _ = w.step_with(empty, mut sh, ui.OutlineText {}, draw_picker)
-    let title_id = ui.key("root").child("body").child("listpane").child("emptylist").child("empty_title")
-    let action_id = ui.key("root").child("body").child("listpane").child("emptylist").child("empty_action")
+    let title_id = ui.key("window").child("root").child("body").child("listpane").child("emptylist").child("empty_title")
+    let action_id = ui.key("window").child("root").child("body").child("listpane").child("emptylist").child("empty_action")
     assert picker_text_of(w, title_id) is .Some("Nothing copied yet")
     assert picker_text_of(w, action_id) is .Some("Copy something to start")
     assert w.slab.v.decl.find(picker_preview_pmeta_id()) is .None
@@ -1670,7 +1652,7 @@ test "empty daemon and regex error states render settled copy once with a blank 
     assert picker_text_of(w2, title_id) is .Some("Daemon unavailable")
     assert picker_text_of(w2, action_id) is .Some("Run procheiro doctor")
     assert w2.slab.v.decl.find(picker_preview_pmeta_id()) is .None
-    let footer_status = ui.key("root").child("footer").child("status")
+    let footer_status = ui.key("window").child("root").child("footer").child("status")
     assert picker_text_of(w2, footer_status) is .None
     assert picker_count_text_occurrences(w2, "Daemon connection lost") == 0u64
 
@@ -1682,7 +1664,7 @@ test "empty daemon and regex error states render settled copy once with a blank 
     let w3 = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w3.prefer(.Instant)
     let _ = w3.step_with(regex_state, mut sh3, ui.OutlineText {}, draw_picker)
-    let mode_id = ui.key("root").child("filters").child("mode")
+    let mode_id = ui.key("window").child("root").child("filters").child("mode")
     assert picker_text_of(w3, mode_id) is .Some("! unclosed character class")
     assert color_is(picker_style_of(w3, mode_id).color, Palette.fallback().danger.ui())
     assert picker_count_text_occurrences(w3, "unclosed character class") == 1u64
@@ -1697,7 +1679,7 @@ test "footer status appears only after state changes with settled two-word copy"
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Instant)
-    let status_id = ui.key("root").child("footer").child("status")
+    let status_id = ui.key("window").child("root").child("footer").child("status")
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     assert picker_text_of(w, status_id) is .None
     assert state.status_text() == ""
@@ -1725,4 +1707,574 @@ test "footer status appears only after state changes with settled two-word copy"
     state.apply_copy_result(true)
     assert state.status_text() == "Copied"
     assert state.run_state is .Closing
+}
+
+test "pointer press keeps the search field focused and stable through release" {
+    let state = boot(sample_entries())
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    w.input_with(mut state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    let pal = Palette.fallback()
+    assert w.focused() == search_id()
+
+    // Pressing a filter chip keeps the search field focused and styled before release.
+    let chip = picker_chip_id(.Pinned)
+    let chip_rect = picker_rect_of(w, chip)
+    let cx = chip_rect.x + chip_rect.w * 0.5
+    let cy = chip_rect.y + chip_rect.h * 0.5
+    w.input_with(mut state, ui.Input.Move { x: cx, y: cy }, draw_picker, on_picker)
+    w.input_with(mut state, ui.Input.Down { x: cx, y: cy }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    match state.pressed {
+        .Some(id) => assert id == chip,
+        .None => assert false,
+    }
+    assert state.focus_target == FocusTarget.Search
+    assert w.focused() == search_id()
+    assert picker_style_of(w, search_id()).bg == .Some(pal.raised.ui())
+    assert picker_style_of(w, search_id()).color == .Some(pal.focus.ui())
+    w.input_with(mut state, ui.Input.Up { x: cx, y: cy }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.filter is .Pinned
+    assert state.focus_target == FocusTarget.Search
+    assert w.focused() == search_id()
+    w.input_with(mut state, plain(.Char { ch: 103u32 }), draw_picker, on_picker)
+    assert state.query == "g"
+
+    // Pressing a visible history row keeps the same search focus and typing state through release.
+    let selected_row_entry = state.selected_id() ?? 0u64
+    let row_rect = picker_rect_of(w, picker_row_slot_id(selected_row_entry))
+    let rx = row_rect.x + row_rect.w * 0.5
+    let ry = row_rect.y + row_rect.h * 0.5
+    w.input_with(mut state, ui.Input.Move { x: rx, y: ry }, draw_picker, on_picker)
+    w.input_with(mut state, ui.Input.Down { x: rx, y: ry }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    match state.pressed {
+        .Some(_) => (),
+        .None => assert false,
+    }
+    assert state.focus_target == FocusTarget.Search
+    assert w.focused() == search_id()
+    assert picker_style_of(w, search_id()).bg == .Some(pal.raised.ui())
+    assert picker_style_of(w, search_id()).color == .Some(pal.focus.ui())
+    w.input_with(mut state, ui.Input.Up { x: rx, y: ry }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.focus_target == FocusTarget.Search
+    assert w.focused() == search_id()
+}
+
+test "history rows are inset and spaced inside a surface list plate without bar marks" {
+    let state = boot(sample_entries())
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    let pal = Palette.fallback()
+    let plate = picker_listpane_id()
+    assert picker_style_of(w, plate).bg == .Some(pal.surface.ui())
+    assert picker_style_of(w, plate).radius == 12.0
+    assert picker_style_of(w, plate).pad.left == 4.0
+    assert picker_style_of(w, plate).pad.top == 4.0
+
+    let first_rect = picker_rect_of(w, picker_row_id(1u64))
+    let second_rect = picker_rect_of(w, picker_row_id(2u64))
+    assert first_rect.h == 36.0
+    assert second_rect.y - (first_rect.y + first_rect.h) >= 4.0 - 0.01
+    assert first_rect.x >= picker_rect_of(w, plate).x + 4.0 - 0.01
+    // Search text, row title, and preview content share the same 16 pt leading line.
+    let search_rect = picker_rect_of(w, search_id())
+    let title_rect = picker_rect_of(w, picker_row_title_id(1u64))
+    assert title_rect.x == search_rect.x + SEARCH_PADDING_X
+
+    let bars = 0u64
+    for paint in w.slab.v.decl.paints {
+        if paint.mark.at.h >= 12.0 && paint.mark.at.w < paint.mark.at.h * 0.5 {
+            bars += 1u64
+        }
+    }
+    assert bars == 0u64
+    assert picker_style_of(w, picker_row_id(1u64)).bg == .Some(pal.selected.ui())
+    let check_id = picker_row_check_id(1u64)
+    match w.slab.v.decl.find(check_id) {
+        .Some(_) => (),
+        .None => assert false,
+    }
+    // The check is a decorative text glyph, excluded from the semantic tree.
+    assert picker_text_of(w, check_id) is .Some("✓")
+    assert picker_style_of(w, check_id).font.effective_pt() == CHECK_MARK_SIZE
+    assert w.a11y.node(check_id) is .None
+    assert w.a11y.speak(check_id) == ""
+    assert w.a11y.speak(picker_row_slot_id(1u64)).contains("selected")
+    assert !w.a11y.speak(picker_row_slot_id(2u64)).contains("selected")
+}
+
+test "keyboard Enter activates focused controls and open sheets isolate list shortcuts" {
+    let state = boot(sample_entries())
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    w.input_with(mut state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+
+    // Focused chip activates its own action on Enter, never the global copy/close.
+    w.input_with(mut state, plain(.Tab), draw_picker, on_picker)
+    w.input_with(mut state, plain(.Tab), draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.focus_target == FocusTarget.Chip(FilterKind.Pinned)
+    w.input_with(mut state, plain(.Enter), draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.filter is FilterKind.Pinned
+    assert state.run_state is .Running
+    assert state.pending_actions.is_empty()
+    assert state.focus_target == FocusTarget.Search
+    assert w.focused() == search_id()
+
+    // Activating a chip returns focus to search, including the already-active chip.
+    w.input_with(mut state, plain(.Tab), draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.focus_target == FocusTarget.Chip(FilterKind.All)
+    w.input_with(mut state, plain(.Enter), draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.filter is FilterKind.All
+    assert state.focus_target == FocusTarget.Search
+    assert w.focused() == search_id()
+    w.input_with(mut state, plain(.Tab), draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.focus_target == FocusTarget.Chip(FilterKind.All)
+    w.input_with(mut state, plain(.Enter), draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.filter is FilterKind.All
+    assert state.focus_target == FocusTarget.Search
+    assert w.focused() == search_id()
+
+    // Focused row selects on Enter without copying or closing.
+    let row_state = boot(sample_entries())
+    let row_sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let row_w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    row_w.prefer(.Instant)
+    let _ = row_w.step_with(row_state, mut row_sh, ui.OutlineText {}, draw_picker)
+    row_w.input_with(mut row_state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
+    let _ = row_w.step_with(row_state, mut row_sh, ui.OutlineText {}, draw_picker)
+    for _ in 0..7u64 {
+        row_w.input_with(mut row_state, plain(.Tab), draw_picker, on_picker)
+        let _ = row_w.step_with(row_state, mut row_sh, ui.OutlineText {}, draw_picker)
+    }
+    assert row_state.focus_target == FocusTarget.Row(1u64)
+    row_w.input_with(mut row_state, plain(.Enter), draw_picker, on_picker)
+    let _ = row_w.step_with(row_state, mut row_sh, ui.OutlineText {}, draw_picker)
+    assert row_state.run_state is .Running
+    assert row_state.pending_actions.is_empty()
+    assert row_state.last_action is .Some("select")
+    assert row_state.focus_target == FocusTarget.Search
+
+    // Shortcuts sheet swallows Enter/Delete list actions while open.
+    let help_state = boot(sample_entries())
+    let help_sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let help_w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    help_w.prefer(.Instant)
+    let _ = help_w.step_with(help_state, mut help_sh, ui.OutlineText {}, draw_picker)
+    help_w.input_with(mut help_state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
+    let _ = help_w.step_with(help_state, mut help_sh, ui.OutlineText {}, draw_picker)
+    help_w.input_with(mut help_state, plain(.F { n: 1u8 }), draw_picker, on_picker)
+    assert help_state.help_open
+    help_w.input_with(mut help_state, plain(.Enter), draw_picker, on_picker)
+    help_w.input_with(mut help_state, plain(.Delete), draw_picker, on_picker)
+    ui.dispatch_with(mut help_w, mut help_state, Msg.DownRepeat, draw_picker, on_picker)
+    ui.dispatch_with(mut help_w, mut help_state, Msg.HomeRepeat, draw_picker, on_picker)
+    assert help_state.pending_actions.is_empty()
+    assert help_state.run_state is .Running
+    assert help_state.selected == 0u64
+    help_w.input_with(mut help_state, plain(.Escape), draw_picker, on_picker)
+    assert !help_state.help_open
+
+    // Filter sheet swallows list navigation/copy while open.
+    let sheet_state = boot(sample_entries())
+    let _ = sheet_state.resize(300.0, 260.0)
+    let sheet_sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let sheet_w = ui.Scene.open<Msg>(1024u64, 300.0, 260.0)
+    sheet_w.prefer(.Instant)
+    let _ = sheet_w.step_with(sheet_state, mut sheet_sh, ui.OutlineText {}, draw_picker)
+    ui.dispatch_with(mut sheet_w, mut sheet_state, Msg.ToggleFilterSheet, draw_picker, on_picker)
+    assert sheet_state.filter_sheet_open
+    let _ = sheet_w.step_with(sheet_state, mut sheet_sh, ui.OutlineText {}, draw_picker)
+    sheet_w.input_with(mut sheet_state, plain(.Down), draw_picker, on_picker)
+    sheet_w.input_with(mut sheet_state, plain(.Enter), draw_picker, on_picker)
+    ui.dispatch_with(mut sheet_w, mut sheet_state, Msg.DownRepeat, draw_picker, on_picker)
+    ui.dispatch_with(mut sheet_w, mut sheet_state, Msg.EndRepeat, draw_picker, on_picker)
+    assert sheet_state.selected == 0u64
+    assert sheet_state.pending_actions.is_empty()
+    assert sheet_state.run_state is .Running
+    sheet_w.input_with(mut sheet_state, plain(.Escape), draw_picker, on_picker)
+    assert !sheet_state.filter_sheet_open
+}
+
+test "Clear search action shows visible focus and activates on Enter" {
+    let state = PickerState.new(Palette.fallback())
+    state.query = "zzz"
+    state.pending_search = .None
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    let clear_id = ui.key("window").child("root").child("body").child("listpane").child("emptylist").child("empty_action")
+    let pal = Palette.fallback()
+    w.input_with(mut state, ui.Input.Focus { id: clear_id }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.focus_target == FocusTarget.Action(.ClearSearch)
+    assert w.focused() == clear_id
+    let clear_style = picker_style_of(w, clear_id)
+    assert clear_style.bg == .Some(pal.focus.ui())
+    assert clear_style.color == .Some(pal.base.ui())
+    assert clear_style.transition == .Snap
+    assert clear_style.pad.left == BUTTON_PADDING_LEFT
+    assert clear_style.pad.right == BUTTON_PADDING_RIGHT
+    w.input_with(mut state, plain(.Enter), draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.query == ""
+    assert state.last_action is .Some("clear")
+    assert state.focus_target == FocusTarget.Search
+    assert w.focused() == search_id()
+}
+
+test "pointer drag-out and cancel preserve search focus and typing" {
+    let state = boot(sample_entries())
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    w.input_with(mut state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    let row = picker_rect_of(w, picker_row_slot_id(1u64))
+    let cx = row.x + row.w * 0.5
+    let cy = row.y + row.h * 0.5
+    w.input_with(mut state, ui.Input.Move { x: cx, y: cy }, draw_picker, on_picker)
+    w.input_with(mut state, ui.Input.Down { x: cx, y: cy }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.pressed is .Some(_)
+    w.input_with(mut state, ui.Input.Move { x: 2.0, y: 2.0 }, draw_picker, on_picker)
+    w.input_with(mut state, ui.Input.Up { x: 2.0, y: 2.0 }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.pressed is .None
+    assert state.selected == 0u64
+    assert state.focus_target == FocusTarget.Search
+    assert w.focused() == search_id()
+    w.input_with(mut state, plain(.Char { ch: 103u32 }), draw_picker, on_picker)
+    assert state.query == "g"
+
+    // Cancel while held also returns to a typing-ready search field.
+    w.input_with(mut state, ui.Input.Down { x: cx, y: cy }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.pressed is .Some(_)
+    w.input_with(mut state, ui.Input.Cancel, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.pressed is .None
+    assert state.focus_target == FocusTarget.Search
+    assert w.focused() == search_id()
+    w.input_with(mut state, plain(.Char { ch: 105u32 }), draw_picker, on_picker)
+    assert state.query == "gi"
+}
+
+test "failure footer status uses the danger role" {
+    let state = boot(sample_entries())
+    state.status = .Some(STATUS_COPY_FAILED)
+    assert state.status_failed()
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    let pal = Palette.fallback()
+    assert picker_style_of(w, picker_footer_status_id()).color == .Some(pal.danger.ui())
+}
+
+test "key repeat drives navigation and search editing but not control activation or global shortcuts" {
+    // Normal keydowns pass through to routing; only navigation keys repeat.
+    let fresh = KeyRepeatContext.Fresh
+    let control = KeyRepeatContext.Control
+    let search = KeyRepeatContext.Search
+    let none = ui.Mods {}
+    let ctrl_mods = ui.Mods { cmd: true }
+    let shift_mods = ui.Mods { shift: true }
+    assert key_repeat_reply(.Down, fresh, none) is .Pass
+    for key in [ui.KeyIn.Down, ui.KeyIn.Up, ui.KeyIn.PageDown, ui.KeyIn.PageUp, ui.KeyIn.Home, ui.KeyIn.End] {
+        assert key_repeat_reply(key, control, none) is .Send(_)
+    }
+    for key in [ui.KeyIn.Down, ui.KeyIn.Up, ui.KeyIn.PageDown, ui.KeyIn.PageUp] {
+        assert key_repeat_reply(key, search, none) is .Send(_)
+    }
+    // Repeated submit, toggle, and tab keys are consumed, never re-activated.
+    for key in [ui.KeyIn.Enter, ui.KeyIn.Tab, ui.KeyIn.Escape, ui.KeyIn.F { n: 1u8 }] {
+        assert key_repeat_reply(key, control, none) is .Take
+        assert key_repeat_reply(key, search, none) is .Take
+    }
+    // Modifier chords and shifted step keys never repeat as navigation or text actions.
+    assert key_repeat_reply(.Down, control, ctrl_mods) is .Take
+    assert key_repeat_reply(.Down, control, shift_mods) is .Take
+    assert key_repeat_reply(.Down, search, shift_mods) is .Take
+    assert key_repeat_reply(.Left, search, ctrl_mods) is .Take
+    assert key_repeat_reply(.Char { ch: 47u32 }, search, ctrl_mods) is .Take
+    assert key_repeat_reply(.Space, control, none) is .Take
+    assert key_repeat_reply(.Delete, control, none) is .Take
+    assert key_repeat_reply(.Char { ch: 112u32 }, control, none) is .Take
+    // Repeated text editing keys stay with the search field while a sheet owns
+    // keys; fresh no-sheet Delete queues selected-entry deletion in draw_search_bar
+    // and its repeat is consumed there before the field sees it.
+    assert key_repeat_reply(.Home, search, none) is .Pass
+    assert key_repeat_reply(.End, search, none) is .Pass
+    assert key_repeat_reply(.Backspace, search, none) is .Pass
+    assert key_repeat_reply(.Space, search, none) is .Pass
+    assert key_repeat_reply(.Left, search, none) is .Pass
+    assert key_repeat_reply(.Right, search, none) is .Pass
+    assert key_repeat_reply(.Delete, search, none) is .Pass
+    assert key_repeat_reply(.Char { ch: 103u32 }, search, none) is .Pass
+    assert key_repeat_reply(.Char { ch: 71u32 }, search, shift_mods) is .Pass
+    assert key_repeat_reply(.Left, search, shift_mods) is .Pass
+    assert key_repeat_reply(.Backspace, search, shift_mods) is .Pass
+}
+
+test "collapsed preview sheet refocuses search and ignores Ctrl+/ while filter sheet is open" {
+    let state = boot(sample_entries())
+    let _ = state.resize(320.0, 280.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(1024u64, 320.0, 280.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    let row_id = picker_row_slot_id(1u64)
+    w.input_with(mut state, ui.Input.Focus { id: row_id }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.focus_target == FocusTarget.Row(1u64)
+
+    w.input_with(mut state, ctrl(47u32), draw_picker, on_picker)
+    assert state.preview_sheet_open
+    assert state.focus_target == FocusTarget.Search
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    ui.dispatch_with(mut w, mut state, Msg.DownRepeat, draw_picker, on_picker)
+    assert state.selected == 0u64
+    assert w.focused() == search_id()
+    let preview_sheet = ui.key("window").child("root").child("preview_sheet")
+    assert picker_has_node(w, preview_sheet)
+    assert w.a11y.speak(preview_sheet).contains("dialog")
+
+    w.input_with(mut state, ctrl(47u32), draw_picker, on_picker)
+    assert !state.preview_sheet_open
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.focus_target == FocusTarget.Search
+    assert w.focused() == search_id()
+
+    // Filter sheet owns keys: Ctrl+/ must not switch sheets.
+    let filter_state = boot(sample_entries())
+    let _ = filter_state.resize(300.0, 260.0)
+    let filter_sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let filter_w = ui.Scene.open<Msg>(1024u64, 300.0, 260.0)
+    filter_w.prefer(.Instant)
+    let _ = filter_w.step_with(filter_state, mut filter_sh, ui.OutlineText {}, draw_picker)
+    ui.dispatch_with(mut filter_w, mut filter_state, Msg.ToggleFilterSheet, draw_picker, on_picker)
+    assert filter_state.filter_sheet_open
+    let _ = filter_w.step_with(filter_state, mut filter_sh, ui.OutlineText {}, draw_picker)
+    let filter_sheet = ui.key("window").child("root").child("body").child("filter_sheet")
+    assert filter_w.a11y.speak(filter_sheet).contains("dialog")
+    filter_w.input_with(mut filter_state, ctrl(47u32), draw_picker, on_picker)
+    assert filter_state.filter_sheet_open
+    assert !filter_state.preview_sheet_open
+}
+
+test "global delete and pin commands work from focused chip while sheets isolate them" {
+    let state = boot(sample_entries())
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    w.input_with(mut state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    w.input_with(mut state, plain(.Tab), draw_picker, on_picker)
+    w.input_with(mut state, plain(.Tab), draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.focus_target == FocusTarget.Chip(FilterKind.Pinned)
+
+    w.input_with(mut state, plain(.Delete), draw_picker, on_picker)
+    assert state.last_action is .Some("delete")
+    assert state.pending_actions.len() == 1u64
+    w.input_with(mut state, ctrl(112u32), draw_picker, on_picker)
+    assert state.last_action is .Some("pin")
+    assert state.pending_actions.len() == 2u64
+    assert state.run_state is .Running
+}
+
+test "focused row keyed by entry id survives reorder and normalizes when removed" {
+    let state = boot(sample_entries())
+    state.focus_target = FocusTarget.Row(2u64)
+    let reordered: Vec<procheiro_core.Entry> = Vec.with_capacity(3u64)
+    reordered.push(sample_entry(2u64, .Url, "https://example.com/docs", false))
+    reordered.push(sample_entry(1u64, .Text, "git status", false))
+    reordered.push(sample_entry(3u64, .Image, "screenshot.png", true))
+    state.apply_search(procheiro_core.SearchResults { entries: reordered, regex_error: .None }, .KeepEntry)
+    assert state.focus_target == FocusTarget.Row(2u64)
+
+    let without: Vec<procheiro_core.Entry> = Vec.with_capacity(2u64)
+    without.push(sample_entry(1u64, .Text, "git status", false))
+    without.push(sample_entry(3u64, .Image, "screenshot.png", true))
+    state.apply_search(procheiro_core.SearchResults { entries: without, regex_error: .None }, .KeepEntry)
+    assert state.focus_target == FocusTarget.Search
+
+    let second = boot(sample_entries())
+    second.focus_target = FocusTarget.Row(2u64)
+    second.apply_delete_result(2u64, true)
+    assert second.focus_target == FocusTarget.Search
+}
+
+test "preview metadata fits the line and exposes the full value accessibly" {
+    let long_app = "application-with-a-very-long-identifier-that-cannot-fit-in-the-preview-metadata-line"
+    let entry = picker_meta_entry(1u64, .Text, "git status", false, .Some(long_app.clone()), .None, 1234u64)
+    let raw_meta = preview_meta(entry)
+    let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
+    entries.push(entry)
+    let state = boot(move entries)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    let meta_id = picker_preview_pmeta_id()
+    let shown = picker_text_of(w, meta_id) ?? ""
+    assert shown != raw_meta
+    assert shown.ends_with("…")
+    assert !shown.contains("...")
+    let (plate_width, _plate_height) = state.preview_plate_size()
+    assert picker_text_width(shown, TYPE_META_SIZE, ui.FACE_REGULAR) <= preview_content_width(plate_width) + 0.01
+    let spoken = w.a11y.speak(meta_id)
+    assert spoken.contains(long_app)
+    assert spoken.contains("1.2 KB")
+}
+
+test "blank-area pointer press keeps search focused and typing ready" {
+    let state = boot(sample_entries())
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    w.input_with(mut state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    let plate = picker_rect_of(w, picker_listpane_id())
+    let x = plate.x + plate.w * 0.5
+    let y = plate.y + plate.h - 6.0
+    w.input_with(mut state, ui.Input.Down { x, y }, draw_picker, on_picker)
+    assert state.focus_target == FocusTarget.Search
+    assert w.focused() == search_id()
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    w.input_with(mut state, ui.Input.Up { x, y }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.pressed is .None
+    assert state.focus_target == FocusTarget.Search
+    assert w.focused() == search_id()
+    w.input_with(mut state, plain(.Char { ch: 103u32 }), draw_picker, on_picker)
+    assert state.query == "g"
+}
+
+test "outer margin and root-scroll blank presses keep search focused" {
+    let state = boot(sample_entries())
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    w.input_with(mut state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    let _ = w.input_with(mut state, ui.Input.Focus { id: picker_row_slot_id(1u64) }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.focus_target == FocusTarget.Row(1u64)
+    w.input_with(mut state, ui.Input.Down { x: 2.0, y: 2.0 }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.focus_target == FocusTarget.Search
+    assert w.focused() == search_id()
+    w.input_with(mut state, ui.Input.Up { x: 2.0, y: 2.0 }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.pressed is .None
+    assert state.focus_target == FocusTarget.Search
+    w.input_with(mut state, plain(.Char { ch: 103u32 }), draw_picker, on_picker)
+    assert state.query == "g"
+
+    let scroll_state = boot(sample_entries())
+    let _ = scroll_state.resize(320.0, 140.0)
+    assert scroll_state.layout.root_scroll
+    let scroll_sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let scroll_w = ui.Scene.open<Msg>(1024u64, 320.0, 140.0)
+    scroll_w.prefer(.Instant)
+    let _ = scroll_w.step_with(scroll_state, mut scroll_sh, ui.OutlineText {}, draw_picker)
+    scroll_w.input_with(mut scroll_state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
+    let _ = scroll_w.step_with(scroll_state, mut scroll_sh, ui.OutlineText {}, draw_picker)
+    scroll_w.input_with(mut scroll_state, ui.Input.Down { x: 2.0, y: 2.0 }, draw_picker, on_picker)
+    let _ = scroll_w.step_with(scroll_state, mut scroll_sh, ui.OutlineText {}, draw_picker)
+    assert scroll_state.focus_target == FocusTarget.Search
+    assert scroll_w.focused() == search_id()
+    scroll_w.input_with(mut scroll_state, ui.Input.Up { x: 2.0, y: 2.0 }, draw_picker, on_picker)
+    let _ = scroll_w.step_with(scroll_state, mut scroll_sh, ui.OutlineText {}, draw_picker)
+    assert scroll_state.pressed is .None
+    scroll_w.input_with(mut scroll_state, plain(.Char { ch: 103u32 }), draw_picker, on_picker)
+    assert scroll_state.query == "g"
+}
+
+test "focus normalizes when filtering or daemon loss or layout removes the target" {
+    let filtered = boot(sample_entries())
+    filtered.focus_target = FocusTarget.Row(2u64)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(filtered, mut sh, ui.OutlineText {}, draw_picker)
+    ui.dispatch_with(mut w, mut filtered, Msg.Filter(.Text), draw_picker, on_picker)
+    assert filtered.filter is .Text
+    assert filtered.focus_target == FocusTarget.Search
+
+    let dropped = boot(sample_entries())
+    dropped.focus_target = FocusTarget.Row(1u64)
+    dropped.mark_daemon_unavailable("Daemon connection lost")
+    assert dropped.focus_target == FocusTarget.Search
+
+    let dropped_chip = boot(sample_entries())
+    dropped_chip.focus_target = FocusTarget.Chip(FilterKind.All)
+    dropped_chip.mark_daemon_unavailable("Daemon connection lost")
+    assert dropped_chip.focus_target == FocusTarget.Search
+
+    let dropped_trigger = boot(sample_entries())
+    let _ = dropped_trigger.resize(300.0, 260.0)
+    dropped_trigger.focus_target = FocusTarget.FilterTrigger
+    dropped_trigger.mark_daemon_unavailable("Daemon connection lost")
+    assert dropped_trigger.focus_target == FocusTarget.Search
+
+    let resized = boot(sample_entries())
+    let _ = resized.resize(300.0, 260.0)
+    resized.focus_target = FocusTarget.FilterTrigger
+    let _ = resized.resize(720.0, 480.0)
+    assert resized.focus_target == FocusTarget.Search
+}
+
+test "fresh Delete deletes the selected entry while search is focused and sheet keys stay isolated" {
+    let state = boot(sample_entries())
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    w.input_with(mut state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert w.focused() == search_id()
+    w.input_with(mut state, plain(.Char { ch: 103u32 }), draw_picker, on_picker)
+    assert state.query == "g"
+
+    w.input_with(mut state, plain(.Delete), draw_picker, on_picker)
+    assert state.pending_actions.len() == 1u64
+    assert state.pending_actions[0u64] == procheiro.PickerAction.Delete { id: 1u64 }
+    assert state.query == "g"
+    state.pending_actions.clear()
+
+    // Modified Delete stays in the search field rather than invoking the global shortcut.
+    w.input_with(mut state, key_event(.Delete, ui.Mods { cmd: true }), draw_picker, on_picker)
+    assert state.pending_actions.is_empty()
+
+    w.input_with(mut state, plain(.Escape), draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    w.input_with(mut state, plain(.F { n: 1u8 }), draw_picker, on_picker)
+    assert state.help_open
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    w.input_with(mut state, plain(.Delete), draw_picker, on_picker)
+    assert state.pending_actions.is_empty()
 }
