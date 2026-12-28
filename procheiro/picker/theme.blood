@@ -36,7 +36,6 @@ pub struct Palette {
     pub hover: Rgba
     pub pressed: Rgba
     pub accent: Rgba
-    pub on_accent: Rgba
     pub focus: Rgba
     pub text: Rgba
     pub muted: Rgba
@@ -68,7 +67,6 @@ priv const DARK_TEXT_RGB: u32 = 0xe4e8efu32
 priv const DARK_MUTED_RGB: u32 = 0xa4abb9u32
 priv const DARK_FOCUS_RGB: u32 = 0xf0f2f4u32
 priv const DARK_ACCENT_RGB: u32 = 0x73aef8u32
-priv const DARK_ON_ACCENT_RGB: u32 = 0x0e141du32
 priv const DARK_DANGER_RGB: u32 = 0xfb817au32
 priv const DARK_SUCCESS_RGB: u32 = 0x7cd591u32
 
@@ -82,7 +80,6 @@ priv const LIGHT_TEXT_RGB: u32 = 0x1c1f27u32
 priv const LIGHT_MUTED_RGB: u32 = 0x4f5562u32
 priv const LIGHT_FOCUS_RGB: u32 = 0x0e0f13u32
 priv const LIGHT_ACCENT_RGB: u32 = 0x1b589eu32
-priv const LIGHT_ON_ACCENT_RGB: u32 = 0xf8fafdu32
 priv const LIGHT_DANGER_RGB: u32 = 0xa51e24u32
 priv const LIGHT_SUCCESS_RGB: u32 = 0x006129u32
 
@@ -236,7 +233,6 @@ priv fn fallback_palette(polarity: PalettePolarity) -> Palette {
             hover: Rgba.from_rgb(LIGHT_HOVER_RGB)
             pressed: Rgba.from_rgb(LIGHT_PRESSED_RGB)
             accent: Rgba.from_rgb(LIGHT_ACCENT_RGB)
-            on_accent: Rgba.from_rgb(LIGHT_ON_ACCENT_RGB)
             focus: Rgba.from_rgb(LIGHT_FOCUS_RGB)
             text: Rgba.from_rgb(LIGHT_TEXT_RGB)
             muted: Rgba.from_rgb(LIGHT_MUTED_RGB)
@@ -253,7 +249,6 @@ priv fn fallback_palette(polarity: PalettePolarity) -> Palette {
             hover: Rgba.from_rgb(DARK_HOVER_RGB)
             pressed: Rgba.from_rgb(DARK_PRESSED_RGB)
             accent: Rgba.from_rgb(DARK_ACCENT_RGB)
-            on_accent: Rgba.from_rgb(DARK_ON_ACCENT_RGB)
             focus: Rgba.from_rgb(DARK_FOCUS_RGB)
             text: Rgba.from_rgb(DARK_TEXT_RGB)
             muted: Rgba.from_rgb(DARK_MUTED_RGB)
@@ -517,11 +512,6 @@ pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
         c: 0.125
         h: 150.0
     }
-    let on_accent_ok = Oklch {
-        l: if accent_ok.l >= 0.6 { 0.19 } else { 0.98 }
-        c: std.f32.min(accent_ok.c * 0.15, 0.022)
-        h: accent_ok.h
-    }
 
     let draft = Palette {
         base
@@ -531,7 +521,6 @@ pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
         hover
         pressed
         accent: accent_effective
-        on_accent: oklch_to_rgba(on_accent_ok)
         focus: oklch_to_rgba(focus_ok)
         text: text_effective
         muted: oklch_to_rgba(muted_ok)
@@ -558,7 +547,6 @@ pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
         hover: draft.hover
         pressed: draft.pressed
         accent: oklch_to_rgba(accent_fixed)
-        on_accent: draft.on_accent
         focus: oklch_to_rgba(focus_fixed)
         text: oklch_to_rgba(text_fixed)
         muted: oklch_to_rgba(muted_fixed)
@@ -567,10 +555,6 @@ pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
         polarity
         origin: .Omarchy
     }
-    let accent_bg: [Rgba; 6] = [out.accent, out.accent, out.accent, out.accent, out.accent, out.accent]
-    let on_accent_direction: RepairDirection = if accent_ok.l < 0.5 { .Up } else { .Down }
-    let .Some(on_accent_fixed) = repair_oklch(on_accent_ok, accent_bg, 1u64, CONTRAST_TEXT_MIN, on_accent_direction) else { return fallback }
-    let out = Palette { on_accent: oklch_to_rgba(on_accent_fixed), ..out }
 
     let base_l = out.base.to_oklch().l
     let surface_l_out = out.surface.to_oklch().l
@@ -593,7 +577,6 @@ pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
 ///   hover, and pressed >= 4.5:1
 /// - focus glyph/input text on base, raised, and selected >= 4.5:1
 /// - focus and state markers on rendered surfaces >= 3:1
-/// - on_accent text on accent >= 4.5:1
 /// - all surfaces opaque
 pub fn Palette.contrast_ok(p: Palette) -> bool {
     if p.base.alpha < 0.999 { return false }
@@ -620,7 +603,6 @@ pub fn Palette.contrast_ok(p: Palette) -> bool {
     if contrast_ratio(p.accent, p.selected) < CONTRAST_MARK_MIN { return false }
     if contrast_ratio(p.accent, p.hover) < CONTRAST_MARK_MIN { return false }
     if contrast_ratio(p.accent, p.pressed) < CONTRAST_MARK_MIN { return false }
-    if contrast_ratio(p.on_accent, p.accent) < CONTRAST_TEXT_MIN { return false }
     true
 }
 

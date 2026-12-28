@@ -24,7 +24,6 @@ pub const SEARCH_ROW_HEIGHT: f32 = 40.0
 pub const PICKER_ROW_HEIGHT: f32 = 40.0
 pub const PICKER_ROW_SURFACE_HEIGHT: f32 = 36.0
 pub const ROW_INSET_Y: f32 = 2.0
-pub const ROW_GAP: f32 = 4.0
 pub const PICKER_TARGET: f32 = 40.0
 pub const FILTER_ROW_HEIGHT: f32 = 40.0
 pub const FILTER_GRID_HEIGHT: f32 = 84.0
@@ -36,7 +35,7 @@ pub const PREVIEW_PADDING: f32 = 16.0
 pub const LIST_PLATE_PADDING: f32 = 4.0
 pub const FILTER_CHIP_GAP: f32 = 4.0
 pub const FILTER_GRID_GAP: f32 = 4.0
-pub const FILTER_MODE_SLOT_WIDTH: f32 = 80.0
+pub const FILTER_MODE_SLOT_WIDTH: f32 = 72.0
 pub const FILTER_MODE_SLOT_HEIGHT: f32 = 20.0
 pub const COUNT_SLOT_WIDTH: f32 = 32.0
 pub const COUNT_SLOT_HEIGHT: f32 = 20.0
@@ -69,7 +68,7 @@ pub const ROW_FOCUS_DOT_SIZE: f32 = 6.0
 pub const ROW_FOCUS_DOT_INSET: f32 = 3.0
 
 /// Chip and trigger padding plus leading dot / trailing check placement in that padding.
-pub const CHIP_PADDING_LEFT: f32 = 10.0
+pub const CHIP_PADDING_LEFT: f32 = 12.0
 pub const CHIP_PADDING_RIGHT: f32 = 8.0
 pub const TRIGGER_PADDING_LEFT: f32 = 12.0
 pub const TRIGGER_PADDING_RIGHT: f32 = 12.0

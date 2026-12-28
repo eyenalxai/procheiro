@@ -69,6 +69,19 @@ priv fn draw_check_mark(mut v: ui.View<Msg>, key: str, size: f32, style: ui.Styl
     v.decorative()
 }
 
+priv fn draw_active_check_layer(mut v: ui.View<Msg>, st: PickerStyles, pad_right: f32) {
+    v.row("active_check_layer", ui.Box {
+        w: .Fill
+        h: .Fill
+        align: .Center
+        justify: .End
+        pad: check_insets(0.0, pad_right)
+    }) { v =>
+        draw_check_mark(mut v, "active_check", CONTROL_ACTIVE_CHECK_SIZE, st.check_mark)
+    }
+    v.decorative()
+}
+
 priv fn draw_control_dots(
     mut v: ui.View<Msg>,
     pal: Palette,
@@ -96,24 +109,39 @@ priv fn draw_control_dots(
     }
 }
 
-priv fn repeat_key_reply(key: ui.KeyIn, repeat: bool) -> ui.Reply<Msg> {
-    if !repeat { return .Pass }
-    match nav_repeat_message(key) {
-        .Some(msg) => .Send(move msg),
-        .None => .Take,
+@derive(Copy)
+pub enum KeyRepeatContext {
+    Fresh
+    Control
+    Search { has_query: bool }
+}
+
+/// Repeat policy: OS key auto-repeat drives only step navigation; fresh presses pass
+/// through to normal routing, and repeated toggles/submits/shortcuts are consumed.
+pub fn key_repeat_reply(key: ui.KeyIn, context: KeyRepeatContext) -> ui.Reply<Msg> {
+    match context {
+        .Fresh => .Pass,
+        .Control => match nav_repeat_message(key) {
+            .Some(msg) => .Send(move msg),
+            .None => .Take,
+        },
+        .Search { has_query } => match nav_repeat_message(key) {
+            .Some(msg) => .Send(move msg),
+            .None => {
+                if key is .Space || key is .Backspace || key is .Left || key is .Right { .Pass }
+                else if key is .Delete && has_query { .Pass }
+                else { .Take }
+            },
+        },
     }
 }
 
+priv fn repeat_key_reply(key: ui.KeyIn, repeat: bool) -> ui.Reply<Msg> {
+    key_repeat_reply(key, if repeat { KeyRepeatContext.Control } else { KeyRepeatContext.Fresh })
+}
+
 priv fn search_key_reply(key: ui.KeyIn, repeat: bool, has_query: bool) -> ui.Reply<Msg> {
-    if !repeat { return .Pass }
-    match nav_repeat_message(key) {
-        .Some(msg) => .Send(move msg),
-        .None => {
-            if key is .Space || key is .Backspace || key is .Left || key is .Right { .Pass }
-            else if key is .Delete && has_query { .Pass }
-            else { .Take }
-        },
-    }
+    key_repeat_reply(key, if repeat { KeyRepeatContext.Search { has_query } } else { KeyRepeatContext.Fresh })
 }
 
 priv fn button_insets() -> ui.Insets {
@@ -169,16 +197,7 @@ priv fn draw_chip(s: PickerState, mut v: ui.View<Msg>, filter: FilterKind, pal: 
             v.text_box("label", FilterKind.label(filter), .Hug, .Fixed(TYPE_UI_LINE), label_style)
         }
         if active {
-            v.row("active_check_layer", ui.Box {
-                w: .Fill
-                h: .Fill
-                align: .Center
-                justify: .End
-                pad: check_insets(0.0, CONTROL_ACTIVE_CHECK_PAD_RIGHT)
-            }) { v =>
-                draw_check_mark(mut v, "active_check", CONTROL_ACTIVE_CHECK_SIZE, st.check_mark)
-            }
-            v.decorative()
+            draw_active_check_layer(mut v, st, CONTROL_ACTIVE_CHECK_PAD_RIGHT)
         }
     }
     v.on_click(Msg.Filter(filter))
@@ -213,16 +232,7 @@ priv fn draw_trigger(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayout, 
         v.row("label_row", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Start, pad: trigger_label_insets() }) { v =>
             v.text_box("label", label, .Hug, .Fixed(TYPE_UI_LINE), label_style)
         }
-        v.row("active_check_layer", ui.Box {
-            w: .Fill
-            h: .Fill
-            align: .Center
-            justify: .End
-            pad: check_insets(0.0, TRIGGER_ACTIVE_CHECK_PAD_RIGHT)
-        }) { v =>
-            draw_check_mark(mut v, "active_check", CONTROL_ACTIVE_CHECK_SIZE, st.check_mark)
-        }
-        v.decorative()
+        draw_active_check_layer(mut v, st, TRIGGER_ACTIVE_CHECK_PAD_RIGHT)
     }
     v.on_click(Msg.ToggleFilterSheet)
     v.describe(ui.SELECTABLE, "")
@@ -353,7 +363,7 @@ priv fn draw_list_row_body(
     let entry_id = entry.id
     v.stack_ix(entry_id, ui.Box { w: .Fill, h: .Fixed(PICKER_ROW_HEIGHT), pad: row_target_insets(), style: motion_st }) { v =>
         v.stack("surface", ui.Box { w: .Fill, h: .Fill, style: entry_row_st }) { v =>
-            let show_hover_dot = (hovered || pressed) && !focused && !selected
+            let show_hover_dot = hovered && !pressed && !focused && !selected
             if show_hover_dot {
                 let dot = ROW_HOVER_DOT_SIZE
                 let _ = v.paint_rect(ui.PaintRect {
@@ -393,7 +403,6 @@ priv fn draw_list_row_body(
                     pad: check_insets(ROW_CHECK_PAD_LEFT, 0.0)
                 }) { v =>
                     draw_check_mark(mut v, "selected_check", ROW_CHECK_SIZE, st.check_mark)
-                    v.decorative()
                 }
                 v.decorative()
             }
@@ -930,8 +939,6 @@ priv fn build_styles(
     let search_token = search_font(fonts)
     let nested_control_radius = nested_radius(RADIUS_PLATE, SHEET_PADDING)
     let press_t = transition_of(PRESS_SPRING, pref, snap_theme)
-    let hover_t = transition_of(HOVER_SPRING, pref, snap_theme)
-    let filter_in_t = transition_of(FILTER_IN_SPRING, pref, snap_theme)
     let status_t = transition_of(STATUS_SPRING, pref, snap_theme)
     let reflow_enter_t = reflow_transition_of(ROW_REFLOW_ENTER_SPRING, pref, snap_theme)
     let reflow_exit_t = reflow_transition_of(ROW_REFLOW_EXIT_SPRING, pref, snap_theme)
@@ -994,7 +1001,7 @@ priv fn build_styles(
             radius: nested_control_radius
             font: ui_medium
             scale: 1.0
-            transition: press_t
+            transition: .Snap
         })
         control_focus_pressed: v.style(ui.Style {
             bg: .Some(pal.pressed.ui())
@@ -1008,14 +1015,14 @@ priv fn build_styles(
             radius: nested_control_radius
             font: ui_medium
             scale: 1.0
-            transition: hover_t
+            transition: .Snap
         })
         chip_hover: v.style(ui.Style {
             bg: .Some(pal.hover.ui())
             radius: nested_control_radius
             font: ui_medium
             scale: 1.0
-            transition: hover_t
+            transition: .Snap
         })
         chip_pressed: v.style(ui.Style {
             bg: .Some(pal.pressed.ui())
@@ -1029,14 +1036,14 @@ priv fn build_styles(
             radius: nested_control_radius
             font: ui_medium
             scale: 1.0
-            transition: filter_in_t
+            transition: .Snap
         })
         chip_active_hover: v.style(ui.Style {
             bg: .Some(pal.pressed.ui())
             radius: nested_control_radius
             font: ui_medium
             scale: 1.0
-            transition: hover_t
+            transition: .Snap
         })
         chip_active_pressed: v.style(ui.Style {
             bg: .Some(pal.pressed.ui())
@@ -1071,14 +1078,14 @@ priv fn build_styles(
             radius: nested_control_radius
             font: ui_medium
             scale: 1.0
-            transition: hover_t
+            transition: .Snap
         })
         trigger_hover: v.style(ui.Style {
-            bg: .Some(pal.hover.ui())
+            bg: .Some(pal.pressed.ui())
             radius: nested_control_radius
             font: ui_medium
             scale: 1.0
-            transition: hover_t
+            transition: .Snap
         })
         trigger_pressed: v.style(ui.Style {
             bg: .Some(pal.pressed.ui())
@@ -1092,7 +1099,7 @@ priv fn build_styles(
             radius: nested_control_radius
             font: ui_medium
             scale: 1.0
-            transition: press_t
+            transition: .Snap
         })
         trigger_focus_pressed: v.style(ui.Style {
             bg: .Some(pal.pressed.ui())
@@ -1122,7 +1129,7 @@ priv fn build_styles(
             pad: button_insets()
             font: ui_medium
             scale: 1.0
-            transition: hover_t
+            transition: .Snap
         })
         button_hover: v.style(ui.Style {
             bg: .Some(pal.pressed.ui())
@@ -1131,7 +1138,7 @@ priv fn build_styles(
             pad: button_insets()
             font: ui_medium
             scale: 1.0
-            transition: hover_t
+            transition: .Snap
         })
         button_pressed: v.style(ui.Style {
             bg: .Some(pal.pressed.ui())
@@ -1149,7 +1156,7 @@ priv fn build_styles(
             pad: button_insets()
             font: ui_medium
             scale: 1.0
-            transition: press_t
+            transition: .Snap
         })
         button_focus_pressed: v.style(ui.Style {
             bg: .Some(pal.focus.ui())
@@ -1203,7 +1210,6 @@ priv fn build_styles(
             hover_bg: .Some(pal.hover.ui())
             pressed_bg: .Some(pal.pressed.ui())
             radius: RADIUS_CONTROL
-            pad: row_insets()
             transition: .Snap
         })
         row_selected: v.style(ui.Style {
@@ -1211,7 +1217,6 @@ priv fn build_styles(
             hover_bg: .Some(pal.selected.ui())
             pressed_bg: .Some(pal.pressed.ui())
             radius: RADIUS_CONTROL
-            pad: row_insets()
             transition: .Snap
         })
         row_focus: v.style(ui.Style {
@@ -1219,7 +1224,6 @@ priv fn build_styles(
             hover_bg: .Some(pal.raised.ui())
             pressed_bg: .Some(pal.pressed.ui())
             radius: RADIUS_CONTROL
-            pad: row_insets()
             transition: .Snap
         })
         row_pressed: v.style(ui.Style {
@@ -1227,7 +1231,6 @@ priv fn build_styles(
             hover_bg: .Some(pal.pressed.ui())
             pressed_bg: .Some(pal.pressed.ui())
             radius: RADIUS_CONTROL
-            pad: row_insets()
             transition: .Snap
         })
         row_selected_pressed: v.style(ui.Style {
@@ -1235,7 +1238,6 @@ priv fn build_styles(
             hover_bg: .Some(pal.pressed.ui())
             pressed_bg: .Some(pal.pressed.ui())
             radius: RADIUS_CONTROL
-            pad: row_insets()
             transition: .Snap
         })
         row_motion_snap: v.style(ui.Style { transition: .Snap })
@@ -1250,14 +1252,14 @@ priv fn build_styles(
         danger: v.style(ui.Style { color: .Some(pal.danger.ui()), font: meta })
         status: v.style(ui.Style {
             color: .Some(pal.muted.ui())
-            font: meta_right
+            font: meta
             fade_enter: true
             enter_dy: status_rise
             transition: status_t
         })
         status_danger: v.style(ui.Style {
             color: .Some(pal.danger.ui())
-            font: meta_right
+            font: meta
             fade_enter: true
             enter_dy: status_rise
             transition: status_t
@@ -1386,12 +1388,21 @@ pub fn draw_picker(s: PickerState, mut v: ui.View<Msg>) {
     let layout_changed = s.motion.note_layout(layout)
     let snap_theme = theme_changed || layout_changed
     let panel = s.motion.panel_pose(pal, now, pref)
-    let focus_alpha = s.motion.focus_pose(now, pref, s.focus_target)
+    let focus_alpha = if s.focus_target is .Unfocused { 0.0 } else { 1.0 }
     let error_alpha = s.motion.error_pose(now, pref, s.regex_error.is_some())
-    let wants_loading = s.preview_presentation() is .ImageLoading && preview_pane_rendered(s)
+    let presentation = s.preview_presentation()
+    let wants_loading = presentation is .ImageLoading && preview_pane_rendered(s)
     let loading = s.motion.loading_pose(now, pref, s.selected_id(), wants_loading)
     let removal = s.motion.removal_pose(now, pref)
-    let ghost_pose = s.motion.preview_ghost_pose(now, pref, s.motion.preview_ghost_token())
+    // Image ghosts stay queued through the loading phase and start their short
+    // exit only once the incoming image is visibly staged underneath them.
+    let ghost_pose = if presentation is .ImageReady && !loading {
+        s.motion.preview_ghost_pose(now, pref, s.motion.preview_ghost_token())
+    } else if presentation is .ImageLoading || (presentation is .ImageReady && loading) {
+        PreviewGhostPose { show: false, opacity: 0.0, active: false }
+    } else {
+        s.motion.preview_ghost_pose(now, pref, Option<u64>.None)
+    }
     let reveal = s.motion.image_reveal_pose(now, pref, image_reveal_token(s), s.selected_id())
     let st = build_styles(mut v, pal, s.fonts, panel, focus_alpha, error_alpha, pref, snap_theme, reveal, ghost_pose)
     // Root padding stays constant; the 6 pt panel rise is Paint-only FLIP on the

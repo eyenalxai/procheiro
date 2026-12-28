@@ -24,10 +24,6 @@ pub const REDUCED_STYLE_FADE_SPRING: motion.Spring = motion.Spring { duration: 0
 pub const PREVIEW_GHOST_SPRING: motion.Spring = motion.SWIFT.exit
 pub const PREVIEW_GHOST_HORIZON_NS: u64 = 150_000_000u64
 
-/// Filter indicator morph: SNAP 0.25 s in and 0.20 s out, bounce 0.
-pub const FILTER_IN_SPRING: motion.Spring = motion.SNAP.enter
-pub const FILTER_OUT_SPRING: motion.Spring = motion.SNAP.exit
-
 /// Row removal: SWIFT exit 0.15 s and REFLOW 0.40 s enter / 0.32 s exit,
 /// settled at the 400 ms reflow horizon.
 pub const ROW_EXIT_SPRING: motion.Spring = motion.SWIFT.exit
@@ -47,8 +43,6 @@ pub const STATUS_SPRING: motion.Spring = motion.SWIFT.enter
 pub const STATUS_RISE: f32 = 6.0
 pub const PRESS_SPRING: motion.Spring = motion.Spring { duration: 0.14, bounce: 0.0 }
 pub const PRESS_SCALE: f32 = 0.97
-/// Chip/button hover fill stays inside the 120-150 ms guidance.
-pub const HOVER_SPRING: motion.Spring = motion.LEAD.enter
 pub const REGEX_ERROR_SPRING: motion.Spring = motion.SWIFT.enter
 pub const REGEX_ERROR_HORIZON_NS: u64 = 200_000_000u64
 pub const LOADING_DELAY_NS: u64 = 150_000_000u64
@@ -125,36 +119,11 @@ pub fn fonts_signature(fonts: PickerFonts) -> u64 {
         ^ (fonts.semibold.to_u64() << 24u64) ^ (fonts.mono.to_u64() << 32u64)
 }
 
-pub fn filter_signature(f: FilterKind) -> u64 {
-    match f {
-        .All => 0u64,
-        .Pinned => 1u64,
-        .Text => 2u64,
-        .Url => 3u64,
-        .Image => 4u64,
-        .File => 5u64,
-    }
-}
-
-pub fn focus_signature(f: FocusTarget) -> u64 {
-    match f {
-        .Unfocused => 0u64,
-        .Search => 1u64,
-        .Row(id) => 2u64 + std.hash.mix64(id),
-        .Chip(kind) => 0x1000u64 + filter_signature(kind),
-        .FilterTrigger => 0x2000u64,
-        .Action(action) => match action {
-            .ClearSearch => 0x3001u64,
-            .ToggleHelp => 0x3002u64,
-        },
-    }
-}
-
 pub fn palette_signature(pal: Palette) -> u64 {
     let h: u64 = std.hash.FNV_BASIS
-    let colors: [Rgba; 13] = [
+    let colors: [Rgba; 12] = [
         pal.base, pal.surface, pal.raised, pal.selected, pal.hover, pal.pressed,
-        pal.accent, pal.on_accent, pal.focus, pal.text, pal.muted, pal.danger, pal.success,
+        pal.accent, pal.focus, pal.text, pal.muted, pal.danger, pal.success,
     ]
     for c in colors {
         h = std.hash.mix64(h ^ c.packed().to_u64() ^ c.alpha.to_bits().to_u64())
@@ -281,7 +250,7 @@ struct MiscMeta {
 
 /// Picker motion state owned by `PickerState`.
 ///
-/// Draw-time mutations (`panel_pose`, `focus_pose`, `error_pose`, `loading_pose`,
+/// Draw-time mutations (`panel_pose`, `error_pose`, `loading_pose`,
 /// `removal_pose`, `preview_ghost_pose`, `image_reveal_pose`, `note_palette`,
 /// `note_layout`, `begin_frame`) run inside `draw_picker`, which
 /// `ui.Scene.step_with`/`step_host_with` call with a shared borrow of
@@ -518,12 +487,6 @@ pub fn PickerMotion.panel_pose(m: PickerMotion, pal: Palette, now: u64, pref: ui
             }
         },
     }
-}
-
-/// Focus cue visibility. Keyboard focus snaps visible on the next frame; only a
-/// truly unfocused target hides it. No focused target ever fades in from zero.
-pub fn PickerMotion.focus_pose(_m: PickerMotion, _now: u64, _pref: ui.MotionPref, target: FocusTarget) -> f32 {
-    if target is .Unfocused { 0.0 } else { 1.0 }
 }
 
 /// Regex error inline fade with interruption-preserving re-entry.

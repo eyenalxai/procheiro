@@ -75,7 +75,7 @@ Current populated states have **0 borders**. The card exterior shadow is the sol
 
 ## 4. Surfaces, color, and theme
 
-- **One source of truth.** Semantic roles live in the picker palette/theme module; no raw hex, RGB, or ad hoc mixed colors in `draw`. Roles: `base`, `surface`, `raised`, `selected`, `hover`, `pressed`, `accent`, `on_accent`, `focus`, `text`, `muted`, `danger`, `success`. Delete border roles unless a registered focus ring needs one; update contrast validation to check only pairs that actually render. `focus` is a dedicated neutral high-contrast role; accent is allowed only if a distinct focus token is validated at 3:1, never as a default brand-colored ring. Author and derive tones in OKLCH (fixed hue ramps, role-based dark accents) and convert to straight-alpha sRGB at the token boundary.
+- **One source of truth.** Semantic roles live in the picker palette/theme module; no raw hex, RGB, or ad hoc mixed colors in `draw`. Roles: `base`, `surface`, `raised`, `selected`, `hover`, `pressed`, `accent`, `focus`, `text`, `muted`, `danger`, `success`. Delete border roles unless a registered focus ring needs one; update contrast validation to check only pairs that actually render. `focus` is a dedicated neutral high-contrast role; accent is allowed only if a distinct focus token is validated at 3:1, never as a default brand-colored ring. Author and derive tones in OKLCH (fixed hue ramps, role-based dark accents) and convert to straight-alpha sRGB at the token boundary.
 - **Surface ladder.** `base` (card), `surface` (plates/controls), `hover` (hover step), `raised` (focused row/control surface), `selected` (distinct selection step, derived on the accent hue as a solid low-chroma tint), `pressed` (stronger press step). `selected` is never equal to `raised`; dark mode is not inverted light mode — raised/selected dark surfaces get lighter/more present, with verified luminance steps; never rely on shadow alone on dark. Tints in dark mode are solid role values, not low-opacity accent over the background.
 - **One depth cue per surface.** Never combine border + shadow + ring + gradient on one surface. The card carries the sole exterior shadow; plates and controls use fills only.
 - **Accent is a pointer, not paint.** Accent appears only on the selection/active check glyph; never as decoration, never on every icon, never gradient text. One accent hue; no indigo-purple wash, glowing neon, blobs, glassmorphism, or multiple gradients. If the primary accent is green, use a distinct success role.
@@ -93,7 +93,7 @@ Current populated states have **0 borders**. The card exterior shadow is the sol
 | Selected + focused row | `selected` fill + `focus` ink | Check + focus dot | Two distinct roles; hover dot suppressed |
 | Hover row | `hover` fill | Neutral dot (4 pt) | Leading slot, only when neither selected nor focused |
 | Pressed row | `pressed` fill | Keeps check and/or focus dot | Fill feedback only; no row scale, no hover dot |
-| Active filter chip | `selected` fill | Accent check glyph (8 pt) | Trailing; hover uses `pressed` fill and keeps check; focus keeps check + neutral dot |
+| Active filter chip / trigger | `selected` fill | Accent check glyph (8 pt) | Trailing; hover uses `pressed` fill and keeps check; focus keeps check + neutral dot |
 | Focused chip/trigger | `raised` fill + `focus` ink | Neutral dot (6 pt) | Leading reserved slot; active check stays if active |
 | Hover chip/trigger | `hover` fill | Neutral dot (4 pt) | Leading slot; never on active/focused controls |
 | Pressed chip/trigger/button | `pressed` fill + `0.97` scale | Keeps check/dot | Release outside cancels |
@@ -136,8 +136,8 @@ Blood primitives this relies on: `ui.Style` transitions (`animate: true` or `tra
 
 ### 7.1 Two channels
 
-- **Instant channel (zero animation):** typed query text and result content, caret, selected-row surface/check, focus dots/ink, row hover fill/dot, text/URL preview swaps (no outgoing text ghost), key-repeat navigation, theme switches, initial content (present and interactive on frame 1), and scroll tracking. Selection and query results land in the same frame as input. Check glyphs and focus dots never fade in.
-- **Animated channel:** panel entrance (bounded override), filter chip fill transition, image→image preview ghost, image reveal, pin/delete row exit/reflow, status/confirmation, chip/trigger/button press scale, chip/trigger/button hover fill (150 ms), regex-error fade, loading delay/minimum timing. The animation is never the only state cue.
+- **Instant channel (zero animation):** typed query text and result content, caret, selected-row surface/check, focus dots/ink and focus fills, row/chip/trigger/button hover fills, text/URL preview swaps (no outgoing text ghost), key-repeat navigation, theme switches, initial content (present and interactive on frame 1), and scroll tracking. Selection and query results land in the same frame as input. Check glyphs and focus dots never fade in.
+- **Animated channel:** panel entrance (bounded override), image→image preview ghost, image reveal, pin/delete row exit/reflow, status/confirmation, chip/trigger/button press scale, regex-error fade, loading delay/minimum timing. The animation is never the only state cue.
 - If an element is on the Instant channel, nothing around it may visually trail the input.
 
 ### 7.2 Timing and springs
@@ -148,19 +148,18 @@ Use Blood `pkg/motion`/`ui.motion` tokens as the vocabulary; do not invent paral
 | --- | --- | --- | --- |
 | Panel open | scale 0.98→1, 6 pt drift, surface wash; readable frame 1 | `PANEL_SPRING` 0.17 s, ≤180 ms | snap scale/rise; optional fade / snap |
 | Panel close | snap — never delay copy/focus/unmap | none | snap |
-| Filter chip fill | entering active SNAP 0.25 s; leaving uses hover transition 0.15 s; check snaps | `SNAP.enter` / `LEAD.enter` | fade / snap |
+| Filter/hover/focus fills | snap; active check snaps; no fill transition | none | snap |
 | Selection check | instant; no fade, no sliding bar | none | instant |
-| Focus dot/ink | instant visible next frame; no fade-in | none | instant |
+| Focus dot/ink/fill | instant visible next frame; no fade-in; leaving focus also snaps | none | instant |
 | Text/URL preview swap | new content readable same frame; **no outgoing text ghost** | none | instant |
-| Image→image swap | outgoing image ghost under incoming reveal, SWIFT exit 0.15 s | `PREVIEW_GHOST_SPRING` | fade / snap |
+| Image→image swap | outgoing image ghost waits while the new image loads, then fades under the incoming reveal for SWIFT exit 0.15 s | `PREVIEW_GHOST_SPRING` | fade / snap |
 | Image reveal | fade + scale 0.98→1, no layout change | `SWIFT` 0.20 s | fade / snap |
 | Pin/delete row | departing row exit ghost 0.15 s; neighbors REFLOW ≤0.40 s | `SWIFT.exit`, `REFLOW` | fade/snap / snap |
 | Status/confirmation | fade + 6 pt rise; failure uses danger role | `SWIFT.enter` 150–200 ms | fade 120–180 ms, no rise / snap |
-| Button/chip press | scale 0.97 on press, settle back | 0.14 s, no bounce | snap scale |
-| Hover (chips/trigger/buttons) | fill transition only; ink snaps; active chip uses pressed step | `LEAD.enter` 150 ms | fade / snap |
+| Button/chip/trigger press | scale 0.97 on press, settle back | 0.14 s, no bounce | snap scale |
 | Action focus | snap to focus fill + base ink | none | instant |
 | Error/regex invalid | inline fade | `SWIFT.enter` 160–200 ms | fade / snap |
-| Loading | wait 150 ms; show; hold ≥300 ms across entry changes; no motion | timers | immediate / immediate |
+| Loading | wait 150 ms; show; hold ≥300 ms across entry changes; no motion | timers | same timers / immediate |
 | Theme switch | instant | none | none |
 
 Never animate `scale(0)`; entrances start at 0.96–0.98. No `ease-in` on UI; use ease-out/springs. Hover-lift on the pointer target itself is forbidden (flicker loop). Avoid double-blending root/overlay layers: incoming readable preview content must not sit under a full-opacity outgoing ghost.
@@ -213,9 +212,9 @@ These were missing from the earlier rules or code and are now binding:
 - **Pointer focus flicker:** never blur search on row/chip pointer-down and refocus on release. Restore search on press/cancel, keep the held-press visual through focus echoes, and preserve typing after drag-out/cancel. This was the direct cause of the search bar flicker.
 - **Focus animation:** keyboard focus must not animate in from zero; focus dot/ink snaps visible. Row focus uses stable entry identity and normalizes to search when the entry disappears.
 - **Keyboard ownership/repeat/sheets:** global Enter must not hijack focused controls; toggles/submits must ignore key repeat; open sheets must isolate background list shortcuts.
-- **Preview content:** text/URL previews snap readable on the same frame; never paint a full-opacity outgoing text ghost over incoming content. Only image→image swaps keep an outgoing image ghost under the incoming reveal.
-- **Loading:** use the single ellipsis `…`, center the state in the reserved media box, and preserve the minimum-shown duration across selection changes.
-- **Interactive states/buttons:** every actionable control needs a visible focus treatment and real padding; failed statuses use danger role; loading copy and state semantics are text, not color-only.
+- **Preview content and state fills:** text/URL previews snap readable on the same frame; never paint a full-opacity outgoing text ghost over incoming content. Only image→image swaps keep an outgoing image ghost, and its exit starts only once the incoming image is ready so it does not expire while loading. Hover/focus/filter fills snap; only press scale animates.
+- **Loading:** use the single ellipsis `…`, center the state in the reserved media box, preserve the minimum-shown duration across selection changes, and keep the 150/300 ms timers under Reduced (Instant is immediate).
+- **Interactive states/buttons:** every actionable control needs a visible focus treatment and real padding; focus/hover/filter fills snap (only press scale animates); failed statuses use danger role; loading copy and state semantics are text, not color-only. Trigger fallback behaves as an active filter for hover/focus.
 - **Text fitting:** fit every constrained label/meta slot; avoid active mode labels clipping or losing the Sensitive/Insensitive distinction.
 - **Blood-Linux realities:** `line_height` is inert on single-line layout/paint; style transitions need `Msg` rebuilds; state hover/press colors are Paint-only; no automatic focus ring; scroll does not cancel press; no OS reduced-motion/live-region; `canvas_static_styled` can render offscreen yet blank the live GPU frame; color emoji bitmaps do not render.
 

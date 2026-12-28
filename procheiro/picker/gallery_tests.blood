@@ -231,7 +231,7 @@ priv fn gallery_assert_selection(w: ui.Scene<Msg>, s: PickerState, capture: Gall
         let check = gallery_row_id(selected_id).child("selected_check_layer").child("selected_check")
         gallery_require(w.slab.v.decl.find(check) is .Some(_), name, "selected row is missing its check indicator")
         for paint in w.slab.v.decl.paints {
-            gallery_require(!(paint.mark.at.w == 4.0 && paint.mark.at.h >= 16.0), name, "vertical state bar still rendered")
+            gallery_require(!(paint.mark.at.h >= 12.0 && paint.mark.at.w < paint.mark.at.h * 0.5), name, "vertical state bar still rendered")
             gallery_require(paint.mark.border_w == 0.0, name, "state shape has a border")
         }
     } else if s.list_state() is .Content && !s.preview_sheet_active() && !s.help_open {

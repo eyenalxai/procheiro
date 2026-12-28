@@ -655,7 +655,6 @@ priv fn assert_palette_color(c: ui.Color, pal: Palette) {
     if c == pal.hover.ui() { return }
     if c == pal.pressed.ui() { return }
     if c == pal.accent.ui() { return }
-    if c == pal.on_accent.ui() { return }
     if c == pal.focus.ui() { return }
     if c == pal.text.ui() { return }
     if c == pal.muted.ui() { return }
@@ -772,10 +771,8 @@ test "selection uses a reserved accent check shape and neutral non-changing text
     let unselected_style = picker_style_of(w, unselected_row)
     assert selected_style.bg == .Some(pal.selected.ui())
     assert unselected_style.bg is .None
-    assert selected_style.pad.left == ROW_PADDING_LEFT
-    assert unselected_style.pad.left == ROW_PADDING_LEFT
-    assert selected_style.pad.right == ROW_PADDING_RIGHT
-    assert unselected_style.pad.right == ROW_PADDING_RIGHT
+    assert !selected_style.pad.specified
+    assert !unselected_style.pad.specified
     assert selected_style.radius == RADIUS_CONTROL
     assert unselected_style.radius == RADIUS_CONTROL
     assert selected_style.hover_bg == .Some(pal.selected.ui())
@@ -852,10 +849,14 @@ test "keyboard focus shows a neutral focus dot and selected check on every inter
     assert active_chip_style.bg == .Some(pal.raised.ui())
     assert active_label_style.color == .Some(pal.focus.ui())
     assert picker_count_shapes(w, picker_chip_id(.All), pal.focus.ui(), CONTROL_FOCUS_DOT_SIZE) == 1u64
-    assert picker_has_node(w, picker_chip_id(.All).child("active_check_layer").child("active_check"))
+    let active_check = picker_chip_id(.All).child("active_check_layer").child("active_check")
+    assert picker_has_node(w, active_check)
+    assert picker_text_of(w, active_check) is .Some("✓")
+    assert w.a11y.node(active_check) is .None
+    assert w.a11y.speak(active_check) == ""
+    assert w.a11y.speak(picker_chip_id(.All)).contains("selected")
     for paint in w.slab.v.decl.paints {
-        assert !(paint.mark.at.w == 4.0 && paint.mark.at.h == 24.0)
-        assert !(paint.mark.at.w == 4.0 && paint.mark.at.h == 16.0)
+        assert !(paint.mark.at.h >= 12.0 && paint.mark.at.w < paint.mark.at.h * 0.5)
     }
 
     // Tab to the inactive Pinned chip: raised fill, focus dot, no active check.
@@ -1001,6 +1002,7 @@ test "hover and pressed states use dots and fills without bars or geometry shift
     w.input_with(mut state, ui.Input.Down { x: rx, y: ry }, draw_picker, on_picker)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     assert picker_style_of(w, row1).bg == .Some(pal.pressed.ui())
+    assert picker_count_shapes(w, row1, pal.text.ui(), ROW_HOVER_DOT_SIZE) == 0u64
     assert picker_rect_of(w, row1) == row1_rect
     assert w.focused() == search_id()
     w.input_with(mut state, ui.Input.Cancel, draw_picker, on_picker)
@@ -1020,6 +1022,7 @@ test "hover and pressed states use dots and fills without bars or geometry shift
     trigger_w.input_with(mut trigger_state, ui.Input.Move { x: tx, y: ty }, draw_picker, on_picker)
     let _ = trigger_w.step_with(trigger_state, mut trigger_sh, ui.OutlineText {}, draw_picker)
     assert picker_count_shapes(trigger_w, trigger, pal.text.ui(), CONTROL_HOVER_DOT_SIZE) == 0u64
+    assert picker_style_of(trigger_w, trigger).bg == .Some(pal.pressed.ui())
     assert picker_has_node(trigger_w, trigger.child("active_check_layer").child("active_check"))
     trigger_w.input_with(mut trigger_state, ui.Input.Down { x: tx, y: ty }, draw_picker, on_picker)
     let _ = trigger_w.step_with(trigger_state, mut trigger_sh, ui.OutlineText {}, draw_picker)
@@ -1112,7 +1115,10 @@ test "footer status keeps neutral muted styling and full copy" {
     let pal = Palette.fallback()
     assert picker_text_of(w, picker_footer_status_id()) is .Some("Copied")
     assert picker_style_of(w, picker_footer_status_id()).color == .Some(pal.muted.ui())
-    assert picker_style_of(w, picker_footer_status_id()).font == meta_font_right(PickerFonts.builtin())
+    assert picker_style_of(w, picker_footer_status_id()).font == meta_font(PickerFonts.builtin())
+    let status_rect = picker_rect_of(w, picker_footer_status_id())
+    let search_rect = picker_rect_of(w, search_id())
+    assert status_rect.x == search_rect.x + FOOTER_PADDING_X
     assert w.slab.v.decl.find(picker_footer_hints_id()) is .None
 }
 
@@ -1762,10 +1768,14 @@ test "history rows are inset and spaced inside a surface list plate without bar 
     assert first_rect.h == 36.0
     assert second_rect.y - (first_rect.y + first_rect.h) >= 4.0 - 0.01
     assert first_rect.x >= picker_rect_of(w, plate).x + 4.0 - 0.01
+    // Search text, row title, and preview content share the same 16 pt leading line.
+    let search_rect = picker_rect_of(w, search_id())
+    let title_rect = picker_rect_of(w, picker_row_title_id(1u64))
+    assert title_rect.x == search_rect.x + SEARCH_PADDING_X
 
     let bars = 0u64
     for paint in w.slab.v.decl.paints {
-        if paint.mark.at.w == 4.0 && paint.mark.at.h >= 16.0 {
+        if paint.mark.at.h >= 12.0 && paint.mark.at.w < paint.mark.at.h * 0.5 {
             bars += 1u64
         }
     }
@@ -1776,6 +1786,12 @@ test "history rows are inset and spaced inside a surface list plate without bar 
         .Some(_) => (),
         .None => assert false,
     }
+    // The check is a decorative text glyph, excluded from the semantic tree.
+    assert picker_text_of(w, check_id) is .Some("✓")
+    assert w.a11y.node(check_id) is .None
+    assert w.a11y.speak(check_id) == ""
+    assert w.a11y.speak(picker_row_slot_id(1u64)).contains("selected")
+    assert !w.a11y.speak(picker_row_slot_id(2u64)).contains("selected")
 }
 
 test "keyboard Enter activates focused controls and open sheets isolate list shortcuts" {
@@ -1874,6 +1890,7 @@ test "Clear search action shows visible focus and activates on Enter" {
     let clear_style = picker_style_of(w, clear_id)
     assert clear_style.bg == .Some(pal.focus.ui())
     assert clear_style.color == .Some(pal.base.ui())
+    assert clear_style.transition == .Snap
     assert clear_style.pad.left == BUTTON_PADDING_LEFT
     assert clear_style.pad.right == BUTTON_PADDING_RIGHT
     w.input_with(mut state, plain(.Enter), draw_picker, on_picker)
@@ -1932,4 +1949,31 @@ test "failure footer status uses the danger role" {
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     let pal = Palette.fallback()
     assert picker_style_of(w, picker_footer_status_id()).color == .Some(pal.danger.ui())
+}
+
+test "key repeat drives only navigation steps and not control activation or global shortcuts" {
+    // Normal keydowns pass through to routing; only navigation keys repeat.
+    let fresh = KeyRepeatContext.Fresh
+    let control = KeyRepeatContext.Control
+    let search = KeyRepeatContext.Search { has_query: true }
+    let search_empty = KeyRepeatContext.Search { has_query: false }
+    assert key_repeat_reply(.Down, fresh) is .Pass
+    for key in [ui.KeyIn.Down, ui.KeyIn.Up, ui.KeyIn.PageDown, ui.KeyIn.PageUp, ui.KeyIn.Home, ui.KeyIn.End] {
+        assert key_repeat_reply(key, control) is .Send(_)
+        assert key_repeat_reply(key, search) is .Send(_)
+    }
+    // Repeated submit, toggle, and tab keys are consumed, never re-activated.
+    for key in [ui.KeyIn.Enter, ui.KeyIn.Tab, ui.KeyIn.Escape, ui.KeyIn.F { n: 1u8 }] {
+        assert key_repeat_reply(key, control) is .Take
+        assert key_repeat_reply(key, search) is .Take
+    }
+    assert key_repeat_reply(.Space, control) is .Take
+    assert key_repeat_reply(.Char { ch: 47u32 }, search) is .Take
+    // Repeated text editing keys stay with the search field.
+    assert key_repeat_reply(.Backspace, search) is .Pass
+    assert key_repeat_reply(.Space, search) is .Pass
+    assert key_repeat_reply(.Left, search) is .Pass
+    assert key_repeat_reply(.Right, search) is .Pass
+    assert key_repeat_reply(.Delete, search) is .Pass
+    assert key_repeat_reply(.Delete, search_empty) is .Take
 }

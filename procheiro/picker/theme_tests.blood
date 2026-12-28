@@ -70,8 +70,6 @@ priv fn assert_rendered_pairs(p: Palette) {
     assert ratio(p.accent, p.selected) >= 3.0
     assert ratio(p.accent, p.hover) >= 3.0
     assert ratio(p.accent, p.pressed) >= 3.0
-    // On-accent renders as active chip text on the accent fill.
-    assert ratio(p.on_accent, p.accent) >= 4.5
     assert p.base.alpha == 1.0
     assert p.surface.alpha == 1.0
     assert p.raised.alpha == 1.0
@@ -95,8 +93,6 @@ priv fn assert_palettes_equal(a: Palette, b: Palette) {
     assert a.pressed.alpha == b.pressed.alpha
     assert a.accent.packed() == b.accent.packed()
     assert a.accent.alpha == b.accent.alpha
-    assert a.on_accent.packed() == b.on_accent.packed()
-    assert a.on_accent.alpha == b.on_accent.alpha
     assert a.focus.packed() == b.focus.packed()
     assert a.focus.alpha == b.focus.alpha
     assert a.text.packed() == b.text.packed()
@@ -126,7 +122,6 @@ test "built-in dark and light palettes match the exact ladder and rendered-pair 
     assert dark.muted.packed() == 0xa4abb9u32
     assert dark.focus.packed() == 0xf0f2f4u32
     assert dark.accent.packed() == 0x73aef8u32
-    assert dark.on_accent.packed() == 0x0e141du32
     assert dark.danger.packed() == 0xfb817au32
     assert dark.success.packed() == 0x7cd591u32
 
@@ -144,7 +139,6 @@ test "built-in dark and light palettes match the exact ladder and rendered-pair 
     assert light.muted.packed() == 0x4f5562u32
     assert light.focus.packed() == 0x0e0f13u32
     assert light.accent.packed() == 0x1b589eu32
-    assert light.on_accent.packed() == 0xf8fafdu32
     assert light.danger.packed() == 0xa51e24u32
     assert light.success.packed() == 0x006129u32
 
