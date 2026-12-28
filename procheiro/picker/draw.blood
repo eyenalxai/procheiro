@@ -745,13 +745,17 @@ priv fn draw_preview_stage(
 priv fn draw_search_bar(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayout, st: PickerStyles) {
     let include_mode = !(layout.filter_layout is .Row) || s.preview_sheet_active() || s.help_open
     let focused = s.focus_target == FocusTarget.Search
+    let sheet_open = s.help_open || s.preview_sheet_active()
+        || (s.filter_sheet_open && layout.filter_layout is .Trigger)
     v.row("searchbar", ui.Box { w: .Fill, h: .Fixed(SEARCH_ROW_HEIGHT), align: .Center, gap: SEARCH_ROW_GAP, style: st.panel_rise }) { v =>
         let field_style = if focused { st.search_focus } else { st.search }
         v.field("search", SEARCH_PLACEHOLDER, s.query, ui.FieldSpec { w: .Fill, h: .Fixed(PICKER_TARGET), style: field_style }) { move next => .Query(move next) }
         v.on_input(|move ev| match ev.kind {
             .Focus => .Send(.FocusEnter(.Search)),
             .Blur => .Send(.FocusLeave(.Search)),
-            .Key { key, repeat } => search_key_reply(key, repeat, ev.mods),
+            .Key { key, repeat } => if key is .Delete && !sheet_open {
+                if repeat { .Take } else { .Send(Msg.Delete) }
+            } else { search_key_reply(key, repeat, ev.mods) },
             _ => .Pass,
         })
         if include_mode {

@@ -2013,8 +2013,9 @@ test "key repeat drives navigation and search editing but not control activation
     assert key_repeat_reply(.Space, control, none) is .Take
     assert key_repeat_reply(.Delete, control, none) is .Take
     assert key_repeat_reply(.Char { ch: 112u32 }, control, none) is .Take
-    // Repeated text editing keys stay with the search field; Home/End/Delete
-    // remain field editing and unmodified chars keep typing.
+    // Repeated text editing keys stay with the search field while a sheet owns
+    // keys; fresh no-sheet Delete queues selected-entry deletion in draw_search_bar
+    // and its repeat is consumed there before the field sees it.
     assert key_repeat_reply(.Home, search, none) is .Pass
     assert key_repeat_reply(.End, search, none) is .Pass
     assert key_repeat_reply(.Backspace, search, none) is .Pass
@@ -2235,4 +2236,31 @@ test "focus normalizes when filtering or daemon loss or layout removes the targe
     resized.focus_target = FocusTarget.FilterTrigger
     let _ = resized.resize(720.0, 480.0)
     assert resized.focus_target == FocusTarget.Search
+}
+
+test "fresh Delete deletes the selected entry while search is focused and sheet keys stay isolated" {
+    let state = boot(sample_entries())
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    w.input_with(mut state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert w.focused() == search_id()
+    w.input_with(mut state, plain(.Char { ch: 103u32 }), draw_picker, on_picker)
+    assert state.query == "g"
+
+    w.input_with(mut state, plain(.Delete), draw_picker, on_picker)
+    assert state.pending_actions.len() == 1u64
+    assert state.pending_actions[0u64] == procheiro.PickerAction.Delete { id: 1u64 }
+    assert state.query == "g"
+    state.pending_actions.clear()
+
+    w.input_with(mut state, plain(.Escape), draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    w.input_with(mut state, plain(.F { n: 1u8 }), draw_picker, on_picker)
+    assert state.help_open
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    w.input_with(mut state, plain(.Delete), draw_picker, on_picker)
+    assert state.pending_actions.is_empty()
 }
