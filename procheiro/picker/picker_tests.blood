@@ -1993,9 +1993,12 @@ test "key repeat drives navigation and search editing but not control activation
     let search = KeyRepeatContext.Search
     let none = ui.Mods {}
     let ctrl_mods = ui.Mods { cmd: true }
+    let shift_mods = ui.Mods { shift: true }
     assert key_repeat_reply(.Down, fresh, none) is .Pass
     for key in [ui.KeyIn.Down, ui.KeyIn.Up, ui.KeyIn.PageDown, ui.KeyIn.PageUp, ui.KeyIn.Home, ui.KeyIn.End] {
         assert key_repeat_reply(key, control, none) is .Send(_)
+    }
+    for key in [ui.KeyIn.Down, ui.KeyIn.Up, ui.KeyIn.PageDown, ui.KeyIn.PageUp] {
         assert key_repeat_reply(key, search, none) is .Send(_)
     }
     // Repeated submit, toggle, and tab keys are consumed, never re-activated.
@@ -2003,18 +2006,24 @@ test "key repeat drives navigation and search editing but not control activation
         assert key_repeat_reply(key, control, none) is .Take
         assert key_repeat_reply(key, search, none) is .Take
     }
+    // Modifier chords never repeat as navigation or text actions.
+    assert key_repeat_reply(.Down, control, ctrl_mods) is .Take
+    assert key_repeat_reply(.Left, search, ctrl_mods) is .Take
+    assert key_repeat_reply(.Char { ch: 47u32 }, search, ctrl_mods) is .Take
     assert key_repeat_reply(.Space, control, none) is .Take
     assert key_repeat_reply(.Delete, control, none) is .Take
     assert key_repeat_reply(.Char { ch: 112u32 }, control, none) is .Take
-    assert key_repeat_reply(.Char { ch: 47u32 }, search, ctrl_mods) is .Take
-    // Repeated text editing keys stay with the search field; repeated Delete is
-    // consumed so the global selected-entry Delete shortcut never repeats.
+    // Repeated text editing keys stay with the search field; Home/End/Delete
+    // remain field editing and unmodified chars keep typing.
+    assert key_repeat_reply(.Home, search, none) is .Pass
+    assert key_repeat_reply(.End, search, none) is .Pass
     assert key_repeat_reply(.Backspace, search, none) is .Pass
     assert key_repeat_reply(.Space, search, none) is .Pass
     assert key_repeat_reply(.Left, search, none) is .Pass
     assert key_repeat_reply(.Right, search, none) is .Pass
+    assert key_repeat_reply(.Delete, search, none) is .Pass
     assert key_repeat_reply(.Char { ch: 103u32 }, search, none) is .Pass
-    assert key_repeat_reply(.Delete, search, none) is .Take
+    assert key_repeat_reply(.Char { ch: 71u32 }, search, shift_mods) is .Pass
 }
 
 test "collapsed preview sheet refocuses search and ignores Ctrl+/ while filter sheet is open" {
@@ -2209,6 +2218,17 @@ test "focus normalizes when filtering or daemon loss or layout removes the targe
     dropped.focus_target = FocusTarget.Row(1u64)
     dropped.mark_daemon_unavailable("Daemon connection lost")
     assert dropped.focus_target == FocusTarget.Search
+
+    let dropped_chip = boot(sample_entries())
+    dropped_chip.focus_target = FocusTarget.Chip(FilterKind.All)
+    dropped_chip.mark_daemon_unavailable("Daemon connection lost")
+    assert dropped_chip.focus_target == FocusTarget.Search
+
+    let dropped_trigger = boot(sample_entries())
+    let _ = dropped_trigger.resize(300.0, 260.0)
+    dropped_trigger.focus_target = FocusTarget.FilterTrigger
+    dropped_trigger.mark_daemon_unavailable("Daemon connection lost")
+    assert dropped_trigger.focus_target == FocusTarget.Search
 
     let resized = boot(sample_entries())
     let _ = resized.resize(300.0, 260.0)

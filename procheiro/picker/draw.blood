@@ -135,29 +135,29 @@ pub enum KeyRepeatContext {
 /// text editing; fresh presses pass through to normal routing, and repeated
 /// toggles/submits/shortcuts and modifier chords are consumed.
 pub fn key_repeat_reply(key: ui.KeyIn, context: KeyRepeatContext, mods: ui.Mods) -> ui.Reply<Msg> {
+    if context is .Fresh { return .Pass }
+    // Repeated modifier chords never re-trigger shortcuts or jump selection.
+    if mods.cmd || mods.ctrl || mods.opt { return .Take }
     match context {
         .Fresh => .Pass,
         .Control => match nav_repeat_message(key) {
             .Some(msg) => .Send(move msg),
             .None => .Take,
         },
-        .Search => match nav_repeat_message(key) {
-            .Some(msg) => .Send(move msg),
-            .None => {
-                if key is .Space || key is .Backspace || key is .Left || key is .Right { .Pass }
-                else {
-                    match key {
-                        .Char { ch: _ } => if !mods.cmd && !mods.ctrl && !mods.opt { .Pass } else { .Take },
-                        _ => .Take,
-                    }
-                }
+        .Search => match key {
+            .Up | .Down | .PageUp | .PageDown => match nav_repeat_message(key) {
+                .Some(msg) => .Send(move msg),
+                .None => .Take,
             },
+            .Home | .End | .Space | .Backspace | .Left | .Right | .Delete => .Pass,
+            .Char { ch: _ } => .Pass,
+            _ => .Take,
         },
     }
 }
 
-priv fn repeat_key_reply(key: ui.KeyIn, repeat: bool) -> ui.Reply<Msg> {
-    key_repeat_reply(key, if repeat { KeyRepeatContext.Control } else { KeyRepeatContext.Fresh }, ui.Mods {})
+priv fn repeat_key_reply(key: ui.KeyIn, repeat: bool, mods: ui.Mods) -> ui.Reply<Msg> {
+    key_repeat_reply(key, if repeat { KeyRepeatContext.Control } else { KeyRepeatContext.Fresh }, mods)
 }
 
 priv fn search_key_reply(key: ui.KeyIn, repeat: bool, mods: ui.Mods) -> ui.Reply<Msg> {
@@ -243,7 +243,7 @@ priv fn draw_chip(s: PickerState, mut v: ui.View<Msg>, filter: FilterKind, pal: 
     v.on_input(|move ev| match ev.kind {
         .Focus => .Send(.FocusEnter(.Chip(filter))),
         .Blur => .Send(.FocusLeave(.Chip(filter))),
-        .Key { key, repeat } => repeat_key_reply(key, repeat),
+        .Key { key, repeat } => repeat_key_reply(key, repeat, ev.mods),
         _ => press_pointer_reply(ev, self_id, Msg.Filter(filter)),
     })
 }
@@ -278,7 +278,7 @@ priv fn draw_trigger(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayout, 
     v.on_input(|move ev| match ev.kind {
         .Focus => .Send(.FocusEnter(.FilterTrigger)),
         .Blur => .Send(.FocusLeave(.FilterTrigger)),
-        .Key { key, repeat } => repeat_key_reply(key, repeat),
+        .Key { key, repeat } => repeat_key_reply(key, repeat, ev.mods),
         _ => press_pointer_reply(ev, self_id, Msg.ToggleFilterSheet),
     })
 }
@@ -340,7 +340,7 @@ priv fn draw_press_button(
     v.on_input(|move ev| match ev.kind {
         .Focus => .Send(.FocusEnter(.Action(action))),
         .Blur => .Send(.FocusLeave(.Action(action))),
-        .Key { key, repeat } => repeat_key_reply(key, repeat),
+        .Key { key, repeat } => repeat_key_reply(key, repeat, ev.mods),
         _ => press_pointer_reply(ev, self_id, action_msg(action)),
     })
 }
@@ -459,7 +459,7 @@ priv fn draw_list_row_body(
     v.on_input(|move ev| match ev.kind {
         .Focus => .Send(.FocusEnter(.Row(entry_id))),
         .Blur => .Send(.FocusLeave(.Row(entry_id))),
-        .Key { key, repeat } => repeat_key_reply(key, repeat),
+        .Key { key, repeat } => repeat_key_reply(key, repeat, ev.mods),
         _ => press_pointer_reply(ev, row_slot_id, Msg.Select(row)),
     })
 }

@@ -1142,7 +1142,13 @@ pub fn PickerState.mark_daemon_unavailable(mut s: PickerState, message: str) {
         .NeedFetch | .Fetching => s.preview.stage = .Failed,
         .Idle | .TextReady | .ImageNeedDecode | .ImageDecoding { .. } | .ImageReady { .. } | .Failed => (),
     }
-    s.normalize_focus()
+    let sheet_open = s.help_open || s.preview_sheet_active()
+        || (s.filter_sheet_open && s.layout.filter_layout is .Trigger)
+    if sheet_open {
+        s.normalize_focus()
+    } else {
+        s.focus_target = .Search
+    }
 }
 
 priv fn set_preview_shown(mut s: PickerState, shown: bool) {
