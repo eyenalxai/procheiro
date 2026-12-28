@@ -23,4 +23,145 @@ test "storage layout alignment and shim bounds stay within fixed limits" {
     assert MAX_MIME_BUFFER == 257u64
     assert MAX_ERROR == 512u64
     assert storage_total() > 0u64
+    assert state_block_size() > 0u64
+}
+
+test "Copy state records stay within the 64-byte budget" {
+    assert std.mem.size_of<RegistryListener>() <= 64u64
+    assert std.mem.size_of<SeatListener>() <= 64u64
+    assert std.mem.size_of<DeviceListener>() <= 64u64
+    assert std.mem.size_of<OfferListener>() <= 64u64
+    assert std.mem.size_of<SourceListener>() <= 64u64
+    assert std.mem.size_of<RegistryGlobal>() <= 64u64
+    assert std.mem.size_of<Seat>() <= 64u64
+    assert std.mem.size_of<Offer>() <= 64u64
+    assert std.mem.size_of<Source>() <= 64u64
+    assert std.mem.size_of<Event>() <= 64u64
+    assert std.mem.size_of<ShimState>() <= 64u64
+    assert std.mem.size_of<ShimSession>() <= 64u64
+    assert std.mem.size_of<ShimMeta>() <= 64u64
+    assert std.mem.size_of<RegistrySeatListeners>() <= 64u64
+    assert std.mem.size_of<DeviceListeners>() <= 64u64
+    assert std.mem.size_of<OfferSourceListeners>() <= 64u64
+    assert std.mem.size_of<ProtoPtrs>() <= 64u64
+    assert std.mem.size_of<Carver>() <= 64u64
+}
+
+test "allocated shim state starts empty and frees cleanly" {
+    provide { procheiro.WaylandClient, procheiro_wayland.Mem, std.Unsafe } {
+        let s_opt = alloc_state_mem(.None)
+        let .Some(s_addr) = s_opt else {
+            assert false
+            return
+        }
+        let st = read_state(s_addr)
+        assert !st.storage.is_null()
+        assert st.seats.add(0u64).read().lifecycle is .Removed
+        assert st.offers.add(0u64).read().state is .Free
+        assert st.sources.add(0u64).read().state is .Free
+        let session = read_session(s_addr)
+        assert session.display is .None
+        assert session.registry is .None
+        assert session.manager is .None
+        let meta = read_meta(s_addr)
+        assert meta.chosen is .None
+        assert meta.health is .Healthy
+        assert meta.seat_count == 0u32
+        assert meta.ev_head == 0u32
+        assert meta.ev_tail == 0u32
+        assert meta.ev_count == 0u32
+        assert meta.ext_global is .None
+        assert meta.wlr_global is .None
+        free_state_mem(s_addr)
+    }
+}
+
+test "offer table full is detected after all slots are used" {
+    provide { procheiro.WaylandClient, procheiro_wayland.Mem, std.Unsafe } {
+        let s_opt = alloc_state_mem(.None)
+        let .Some(s_addr) = s_opt else {
+            assert false
+            return
+        }
+        assert free_offer_slot(s_addr) is .Some(0u64)
+        let st = read_state(s_addr)
+        let i = 0u64
+        while i < MAX_OFFERS_U {
+            let offer_id = nz64(i + 1u64) ?? {
+                assert false
+                return
+            }
+            st.offers.add(i).write(Offer {
+                id: .Some(offer_id),
+                proxy: .None,
+                shim: .None,
+                seat: 0u32,
+                state: .Live,
+            })
+            i += 1u64
+        }
+        assert free_offer_slot(s_addr) is .None
+        free_state_mem(s_addr)
+    }
+}
+
+test "event queue full marks failed and closes the rejected event fd" {
+    provide { procheiro.WaylandClient, procheiro_wayland.Mem, std.Unsafe } {
+        let s_opt = alloc_state_mem(.None)
+        let .Some(s_addr) = s_opt else {
+            assert false
+            return
+        }
+        let i = 0u64
+        while i < MAX_EVENTS_U {
+            push_simple(s_addr, .SeatAdded, 0u32, .None, .None, .None, .None, 0i32, .None)
+            i += 1u64
+        }
+        assert read_meta(s_addr).ev_count == MAX_EVENTS_U.to_u32()
+        let fds: [i32; 2] = [0i32, 0i32]
+        let pipe_res: Result<i32, std.os.Errno> = try {
+            .Ok(procheiro.WaylandClient.pipe2(mut fds, O_CLOEXEC)?)
+        } catch {
+            error => .Err(error),
+        }
+        let opened = match pipe_res {
+            .Ok(_) => true,
+            .Err(_) => false,
+        }
+        assert opened
+        if opened {
+            push_simple(s_addr, .SeatAdded, 0u32, .None, .None, .None, .Some(fds[0]), 0i32, .None)
+            assert read_meta(s_addr).health is .Failed
+            assert procheiro.WaylandClient.fcntl_get(fds[0], F_GETFD) == -1i32
+            let _ = procheiro.WaylandClient.close(fds[1])
+        }
+        free_state_mem(s_addr)
+    }
+}
+
+test "connect failure reports its error and releases the global error slot" {
+    provide { procheiro.WaylandClient, procheiro_wayland.Mem, std.Unsafe } {
+        let slot: std.cell.Cell<Option<std.NonZeroU64>> = std.cell.Cell.new(Option.None)
+        let result = connect_impl(slot, 99i32)
+        match move result {
+            .None => {
+                let buf: [u8; 512] = [0u8; 512]
+                let n = read_layer_error(slot, mut buf)
+                assert n > 0i32
+                let len = n.to_u64()
+                let message = std.text.from_utf8_slice(buf[0..len]) ?? ""
+                assert message == "bad protocol preference 99"
+                assert slot.get() is .Some(_)
+                free_global_error(slot)
+                assert slot.get() is .None
+            },
+            .Some(resource) => {
+                let ConnectionResources { handle: _, ext, wlr } = move resource
+                ext.release()
+                wlr.release()
+                free_global_error(slot)
+                assert false
+            },
+        }
+    }
 }

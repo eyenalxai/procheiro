@@ -132,7 +132,7 @@ if [ -d "$BLOOD_PKG_ROOT/verify" ]; then
     cp -a "$BLOOD_PKG_ROOT/verify" "$WS/pkg/"
     MEMBERS="$MEMBERS, \"pkg/verify\""
 fi
-tar -C "$REPO_ROOT" --exclude='.blood' -cf - procheiro-core procheiro-wayland procheiro package.lock blood-lint.json | tar -C "$WS" -xf -
+tar -C "$REPO_ROOT" --exclude='.blood' -cf - procheiro-core procheiro-wayland procheiro package.lock | tar -C "$WS" -xf -
 chmod -R u+w "$WS"
 
 cat > "$WS/workspace.blood" <<WSF

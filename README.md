@@ -77,20 +77,22 @@ headers and libraries.
 
 ### Local Blood source and isolated workspace
 
-The root `workspace.blood` contains only `procheiro-core`. Blood 0.0.24 resolves
-its UI packages as local workspace members, so `procheiro/build.sh` (used by
+The root `workspace.blood` contains `procheiro-core` and `procheiro-wayland`.
+Blood 0.0.24 resolves its UI packages as local workspace members, so
+`procheiro/build.sh` (used by
 `procheiro/verify.sh`, the live smoke harnesses, and acceptance) assembles a
 temporary workspace from:
 
-- `procheiro-core/`, `procheiro/`, and `package.lock` from this repo;
+- `procheiro-core/`, `procheiro-wayland/`, `procheiro/`, and `package.lock`
+  from this repo;
 - the pinned Blood 0.0.24 source's `pkg/abi`, `pkg/color`, `pkg/gpu`,
   `pkg/motion`, `pkg/ui`, `pkg/toml`, and optional `pkg/verify` (read from
   `BLOOD_SRC`, supplied by `nix develop`).
 
 The temporary workspace is created under `${PROCHEIRO_BUILD_TMP:-${TMPDIR:-/tmp}}`
 and removed on exit. The root workspace commands (`blood check`, `blood test`,
-`blood lint`) cover only `procheiro-core`; use `procheiro/verify.sh` or
-`procheiro/build.sh` for the single binary.
+`blood lint`) cover `procheiro-core` and `procheiro-wayland`; use
+`procheiro/verify.sh` or `procheiro/build.sh` for the single binary.
 
 ### Hyprland session
 

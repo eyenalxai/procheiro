@@ -68,20 +68,37 @@ test "ext protocol table matches wayland-scanner layout" {
         assert device.method_count == 3i32
         assert device.event_count == 4i32
         assert read_cstr(source.name) == "ext_data_control_source_v1"
-        assert source.method_count == 2i32 && source.event_count == 2i32
+        assert source.method_count == 2i32
+        assert source.event_count == 2i32
         assert read_cstr(offer.name) == "ext_data_control_offer_v1"
-        assert offer.method_count == 2i32 && offer.event_count == 1i32
+        assert offer.method_count == 2i32
+        assert offer.event_count == 1i32
 
         let msgs = std.ffi.Ptr.as_const(table.msgs)
         for i in 0..17u64 {
             let msg = msgs.add(i).read()
             let name = read_cstr(msg.name)
             let sig = read_cstr(msg.signature)
-            if i == 0u64 { assert name == "create_data_source" && sig == "n" }
-            if i == 3u64 { assert name == "set_selection" && sig == "?o" }
-            if i == 5u64 { assert name == "set_primary_selection" && sig == "?o" }
-            if i == 12u64 { assert name == "send" && sig == "sh" }
-            if i == 16u64 { assert name == "offer" && sig == "s" }
+            if i == 0u64 {
+                assert name == "create_data_source"
+                assert sig == "n"
+            }
+            if i == 3u64 {
+                assert name == "set_selection"
+                assert sig == "?o"
+            }
+            if i == 5u64 {
+                assert name == "set_primary_selection"
+                assert sig == "?o"
+            }
+            if i == 12u64 {
+                assert name == "send"
+                assert sig == "sh"
+            }
+            if i == 16u64 {
+                assert name == "offer"
+                assert sig == "s"
+            }
         }
         let types = std.ffi.Ptr.as_const(table.types)
         assert types.read_at(4u64).raw() == seat.raw()

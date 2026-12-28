@@ -158,7 +158,8 @@ nix flake check
 ```
 
 `build.sh` assembles the isolated temporary workspace from the repo's
-`procheiro-core`/`procheiro` plus the pinned Blood source packages at
+`procheiro-core`/`procheiro-wayland`/`procheiro` plus the pinned Blood source
+packages at
 `BLOOD_SRC` (`pkg/abi`, `pkg/color`, `pkg/gpu`, `pkg/motion`, `pkg/ui`,
 `pkg/toml`, optional `pkg/verify`), compiles with `BLOOD_CC`, and links the
 UI/wgpu-native stack and Blood FFI Wayland client. `--check` runs package
@@ -166,8 +167,9 @@ checks only, `--verify` adds a build, and `--gallery` renders the gallery.
 Outside Nix, set `BLOOD_SRC` and `BLOOD_CC` explicitly; no per-user wrapper
 paths are assumed.
 
-Root workspace commands (`blood check`, `blood test`, `blood lint`) cover only
-`procheiro-core`; `verify.sh check` runs those and the package checks. The
+Root workspace commands (`blood check`, `blood test`, `blood lint`) cover
+`procheiro-core` and `procheiro-wayland`; `verify.sh check` runs those and the
+package checks. The
 `live` and `acceptance` subcommands and the live smoke scripts intentionally
 open the picker layer on live Hyprland and take keyboard focus; `acceptance`
 uses and clears the real clipboard. `harness/live_smoke.sh` can be run directly

@@ -25,6 +25,10 @@ pub struct WlInterface {
     pub events: std.ffi.Ptr<WlMessage>,
 }
 
+/// Protocol family whose runtime interface tables are being built.
+@derive(Copy)
+pub enum ProtocolFamily { Ext, Wlr }
+
 /// Opaque libwayland object pointer wrapper shared by client and server code.
 @repr(transparent) @derive(Copy)
 pub struct WlProxy {
@@ -39,15 +43,6 @@ pub fn WlProxy.raw(proxy: WlProxy) -> u64 {
 /// Wraps a non-null raw pointer as a Wayland object handle.
 pub fn WlProxy.from_raw(addr: u64) -> WlProxy needs { std.Unsafe } {
     WlProxy { raw: addr }
-}
-
-/// Wraps a possibly-null raw pointer as an optional Wayland object handle.
-pub fn WlProxy.as_option(addr: u64) -> Option<WlProxy> needs { std.Unsafe } {
-    if addr == 0u64 {
-        .None
-    } else {
-        .Some(WlProxy { raw: addr })
-    }
 }
 
 /// Request opcodes for `*_data_control_manager_v1`.
@@ -78,16 +73,41 @@ pub extern service Mem {
 }
 
 /// Owned runtime tables for one data-control protocol family.
-@repr(C) @derive(Copy)
-pub struct ProtocolTable {
-    pub manager: std.ffi.Ptr<WlInterface>,
-    pub device: std.ffi.Ptr<WlInterface>,
-    pub source: std.ffi.Ptr<WlInterface>,
-    pub offer: std.ffi.Ptr<WlInterface>,
-    pub msgs: std.ffi.MutPtr<WlMessage>,
-    pub types: std.ffi.MutPtr<std.ffi.Ptr<WlInterface>>,
-    pub ifaces: std.ffi.MutPtr<WlInterface>,
+///
+/// Linear ownership: the table can be used through its interface/table accessors
+/// and must be consumed once with [[ProtocolTable.release]]; copying or repeated
+/// release is rejected by the checker.
+@repr(C)
+pub linear struct ProtocolTable {
+    manager: std.ffi.Ptr<WlInterface>,
+    device: std.ffi.Ptr<WlInterface>,
+    source: std.ffi.Ptr<WlInterface>,
+    offer: std.ffi.Ptr<WlInterface>,
+    msgs: std.ffi.MutPtr<WlMessage>,
+    types: std.ffi.MutPtr<std.ffi.Ptr<WlInterface>>,
+    ifaces: std.ffi.MutPtr<WlInterface>,
 }
+
+/// Manager interface descriptor (`wl_interface *`).
+pub fn ProtocolTable.manager_iface(t: ProtocolTable) -> std.ffi.Ptr<WlInterface> { t.manager }
+
+/// Device interface descriptor (`wl_interface *`).
+pub fn ProtocolTable.device_iface(t: ProtocolTable) -> std.ffi.Ptr<WlInterface> { t.device }
+
+/// Source interface descriptor (`wl_interface *`).
+pub fn ProtocolTable.source_iface(t: ProtocolTable) -> std.ffi.Ptr<WlInterface> { t.source }
+
+/// Offer interface descriptor (`wl_interface *`).
+pub fn ProtocolTable.offer_iface(t: ProtocolTable) -> std.ffi.Ptr<WlInterface> { t.offer }
+
+/// Message descriptor array (`wl_message *`).
+pub fn ProtocolTable.messages(t: ProtocolTable) -> std.ffi.MutPtr<WlMessage> { t.msgs }
+
+/// Message type-reference slots (`const wl_interface **`).
+pub fn ProtocolTable.type_slots(t: ProtocolTable) -> std.ffi.MutPtr<std.ffi.Ptr<WlInterface>> { t.types }
+
+/// Interface descriptor array (`wl_interface *`).
+pub fn ProtocolTable.interfaces(t: ProtocolTable) -> std.ffi.MutPtr<WlInterface> { t.ifaces }
 
 const MESSAGE_COUNT: u64 = 17u64
 const TYPES_COUNT: u64 = 10u64
@@ -125,7 +145,7 @@ priv fn put_message(
 
 priv fn build_protocol(
     seat_iface: std.ffi.Ptr<WlInterface>,
-    wlr: bool,
+    family: ProtocolFamily,
 ) -> Option<ProtocolTable> needs { Mem, std.Unsafe } {
     let msgs = alloc_array<WlMessage>(MESSAGE_COUNT) ?? return .None
     let types = match alloc_array<std.ffi.Ptr<WlInterface>>(TYPES_COUNT) {
@@ -164,7 +184,10 @@ priv fn build_protocol(
     types.add(8u64).write(offer)
     types.add(9u64).write(offer)
 
-    let primary_sig: std.ffi.CStr = if wlr { c"2?o" } else { c"?o" }
+    let primary_sig: std.ffi.CStr = match family {
+        .Ext => c"?o",
+        .Wlr => c"2?o",
+    }
 
     // Manager requests 0..2.
     put_message(msgs, 0u64, c"create_data_source", c"n", type0.add(2u64))
@@ -191,11 +214,26 @@ priv fn build_protocol(
     // Offer events 16.
     put_message(msgs, 16u64, c"offer", c"s", type0.add(0u64))
 
-    let manager_name: std.ffi.CStr = if wlr { c"zwlr_data_control_manager_v1" } else { c"ext_data_control_manager_v1" }
-    let device_name: std.ffi.CStr = if wlr { c"zwlr_data_control_device_v1" } else { c"ext_data_control_device_v1" }
-    let source_name: std.ffi.CStr = if wlr { c"zwlr_data_control_source_v1" } else { c"ext_data_control_source_v1" }
-    let offer_name: std.ffi.CStr = if wlr { c"zwlr_data_control_offer_v1" } else { c"ext_data_control_offer_v1" }
-    let device_version: i32 = if wlr { 2i32 } else { 1i32 }
+    let manager_name: std.ffi.CStr = match family {
+        .Ext => c"ext_data_control_manager_v1",
+        .Wlr => c"zwlr_data_control_manager_v1",
+    }
+    let device_name: std.ffi.CStr = match family {
+        .Ext => c"ext_data_control_device_v1",
+        .Wlr => c"zwlr_data_control_device_v1",
+    }
+    let source_name: std.ffi.CStr = match family {
+        .Ext => c"ext_data_control_source_v1",
+        .Wlr => c"zwlr_data_control_source_v1",
+    }
+    let offer_name: std.ffi.CStr = match family {
+        .Ext => c"ext_data_control_offer_v1",
+        .Wlr => c"zwlr_data_control_offer_v1",
+    }
+    let device_version: i32 = match family {
+        .Ext => 1i32,
+        .Wlr => 2i32,
+    }
 
     ifaces.add(0u64).write(WlInterface {
         name: cstr_ptr(manager_name),
@@ -235,17 +273,26 @@ priv fn build_protocol(
 
 /// Builds ext-data-control-v1 tables referencing `seat_iface` for its seat objects.
 pub fn build_ext(seat_iface: std.ffi.Ptr<WlInterface>) -> Option<ProtocolTable> needs { Mem, std.Unsafe } {
-    build_protocol(seat_iface, false)
+    build_protocol(seat_iface, .Ext)
 }
 
 /// Builds wlr-data-control-unstable-v1 tables referencing `seat_iface` for seat objects.
 pub fn build_wlr(seat_iface: std.ffi.Ptr<WlInterface>) -> Option<ProtocolTable> needs { Mem, std.Unsafe } {
-    build_protocol(seat_iface, true)
+    build_protocol(seat_iface, .Wlr)
 }
 
-/// Releases a table built by [[build_ext]] or [[build_wlr]].
-pub fn ProtocolTable.release(t: ProtocolTable) needs { Mem, std.Unsafe } {
-    free_array<WlMessage>(t.msgs)
-    free_array<std.ffi.Ptr<WlInterface>>(t.types)
-    free_array<WlInterface>(t.ifaces)
+/// Releases a table built by [[build_ext]] or [[build_wlr]]; consumes the linear table.
+pub fn ProtocolTable.release(move t: ProtocolTable) needs { Mem, std.Unsafe } {
+    let ProtocolTable {
+        manager: _,
+        device: _,
+        source: _,
+        offer: _,
+        msgs,
+        types,
+        ifaces,
+    } = move t
+    free_array<WlMessage>(msgs)
+    free_array<std.ffi.Ptr<WlInterface>>(types)
+    free_array<WlInterface>(ifaces)
 }
