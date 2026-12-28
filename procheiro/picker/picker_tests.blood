@@ -1986,7 +1986,7 @@ test "failure footer status uses the danger role" {
     assert picker_style_of(w, picker_footer_status_id()).color == .Some(pal.danger.ui())
 }
 
-test "key repeat drives only navigation steps and not control activation or global shortcuts" {
+test "key repeat drives navigation and search editing but not control activation or global shortcuts" {
     // Normal keydowns pass through to routing; only navigation keys repeat.
     let fresh = KeyRepeatContext.Fresh
     let control = KeyRepeatContext.Control

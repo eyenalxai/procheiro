@@ -49,7 +49,6 @@ pub struct Palette {
 // are documented as |Lc| >= 75 (90 preferred) for text and >= 30 for marks;
 // validation stays on the WCAG floors with no extra measurement dependency.
 priv const CONTRAST_TEXT_MIN: f32 = 4.5
-priv const CONTRAST_MARK_MIN: f32 = 3.0
 priv const SURFACE_STEP: f32 = 0.06
 priv const HOVER_STEP: f32 = 0.09
 priv const RAISED_STEP: f32 = 0.12
@@ -573,9 +572,10 @@ pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
 
 /// Rendered-pair contract (PROCH-42, PROCH-53):
 /// - text, muted, accent, danger, and success on base, surface, raised, selected,
-///   hover, and pressed >= 4.5:1
+///   hover, and pressed >= 4.5:1 (also clears the 3:1 non-text marker floor for
+///   focus/accent shapes)
 /// - focus glyph/input text on base, raised, selected, and pressed >= 4.5:1
-/// - focus and state markers on rendered surfaces >= 3:1
+/// - selected is distinct from every other surface/text state role
 /// - all surfaces opaque
 pub fn Palette.contrast_ok(p: Palette) -> bool {
     if p.base.alpha < 0.999 { return false }
@@ -587,8 +587,8 @@ pub fn Palette.contrast_ok(p: Palette) -> bool {
     // Selected is its own surface role, never equal to the other state surfaces.
     let selected = p.selected.packed()
     if selected == p.base.packed() || selected == p.surface.packed()
-        || selected == p.raised.packed() || selected == p.pressed.packed()
-        || selected == p.focus.packed() {
+        || selected == p.raised.packed() || selected == p.hover.packed()
+        || selected == p.pressed.packed() || selected == p.focus.packed() {
         return false
     }
     let text_surfaces: [Rgba; 6] = [p.base, p.surface, p.raised, p.selected, p.hover, p.pressed]
@@ -598,16 +598,11 @@ pub fn Palette.contrast_ok(p: Palette) -> bool {
         }
     }
     // Focus ink/glyphs render on base, raised, selected, and pressed; the 4.5:1
-    // text floor also covers the 3:1 marker floor for the same focus color.
+    // text floor covers both focus ink and the 3:1 marker floor for focus/accent.
     if contrast_ratio(p.focus, p.base) < CONTRAST_TEXT_MIN { return false }
     if contrast_ratio(p.focus, p.raised) < CONTRAST_TEXT_MIN { return false }
     if contrast_ratio(p.focus, p.selected) < CONTRAST_TEXT_MIN { return false }
     if contrast_ratio(p.focus, p.pressed) < CONTRAST_TEXT_MIN { return false }
-    // State markers meet the 3:1 non-text floor where painted.
-    if contrast_ratio(p.accent, p.raised) < CONTRAST_MARK_MIN { return false }
-    if contrast_ratio(p.accent, p.selected) < CONTRAST_MARK_MIN { return false }
-    if contrast_ratio(p.accent, p.hover) < CONTRAST_MARK_MIN { return false }
-    if contrast_ratio(p.accent, p.pressed) < CONTRAST_MARK_MIN { return false }
     true
 }
 

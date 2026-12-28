@@ -131,8 +131,9 @@ pub enum KeyRepeatContext {
     Search
 }
 
-/// Repeat policy: OS key auto-repeat drives only step navigation; fresh presses pass
-/// through to normal routing, and repeated toggles/submits/shortcuts are consumed.
+/// Repeat policy: OS key auto-repeat drives step navigation or focused search-field
+/// text editing; fresh presses pass through to normal routing, and repeated
+/// toggles/submits/shortcuts and modifier chords are consumed.
 pub fn key_repeat_reply(key: ui.KeyIn, context: KeyRepeatContext, mods: ui.Mods) -> ui.Reply<Msg> {
     match context {
         .Fresh => .Pass,
