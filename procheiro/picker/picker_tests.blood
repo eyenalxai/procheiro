@@ -2006,8 +2006,10 @@ test "key repeat drives navigation and search editing but not control activation
         assert key_repeat_reply(key, control, none) is .Take
         assert key_repeat_reply(key, search, none) is .Take
     }
-    // Modifier chords never repeat as navigation or text actions.
+    // Modifier chords and shifted step keys never repeat as navigation or text actions.
     assert key_repeat_reply(.Down, control, ctrl_mods) is .Take
+    assert key_repeat_reply(.Down, control, shift_mods) is .Take
+    assert key_repeat_reply(.Down, search, shift_mods) is .Take
     assert key_repeat_reply(.Left, search, ctrl_mods) is .Take
     assert key_repeat_reply(.Char { ch: 47u32 }, search, ctrl_mods) is .Take
     assert key_repeat_reply(.Space, control, none) is .Take
@@ -2025,6 +2027,8 @@ test "key repeat drives navigation and search editing but not control activation
     assert key_repeat_reply(.Delete, search, none) is .Pass
     assert key_repeat_reply(.Char { ch: 103u32 }, search, none) is .Pass
     assert key_repeat_reply(.Char { ch: 71u32 }, search, shift_mods) is .Pass
+    assert key_repeat_reply(.Left, search, shift_mods) is .Pass
+    assert key_repeat_reply(.Backspace, search, shift_mods) is .Pass
 }
 
 test "collapsed preview sheet refocuses search and ignores Ctrl+/ while filter sheet is open" {

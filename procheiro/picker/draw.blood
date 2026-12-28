@@ -136,18 +136,24 @@ pub enum KeyRepeatContext {
 /// toggles/submits/shortcuts and modifier chords are consumed.
 pub fn key_repeat_reply(key: ui.KeyIn, context: KeyRepeatContext, mods: ui.Mods) -> ui.Reply<Msg> {
     if context is .Fresh { return .Pass }
-    // Repeated modifier chords never re-trigger shortcuts or jump selection.
+    // Repeated command/control/option chords never re-trigger shortcuts or jump selection.
     if mods.cmd || mods.ctrl || mods.opt { return .Take }
     match context {
         .Fresh => .Pass,
-        .Control => match nav_repeat_message(key) {
-            .Some(msg) => .Send(move msg),
-            .None => .Take,
-        },
-        .Search => match key {
-            .Up | .Down | .PageUp | .PageDown => match nav_repeat_message(key) {
+        .Control => {
+            if mods.shift { return .Take }
+            match nav_repeat_message(key) {
                 .Some(msg) => .Send(move msg),
                 .None => .Take,
+            }
+        },
+        .Search => match key {
+            .Up | .Down | .PageUp | .PageDown => {
+                if mods.shift { return .Take }
+                match nav_repeat_message(key) {
+                    .Some(msg) => .Send(move msg),
+                    .None => .Take,
+                }
             },
             .Home | .End | .Space | .Backspace | .Left | .Right | .Delete => .Pass,
             .Char { ch: _ } => .Pass,
