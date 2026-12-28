@@ -124,6 +124,41 @@ pub fn fonts_signature(fonts: PickerFonts) -> u64 {
         ^ (fonts.semibold.to_u64() << 24u64) ^ (fonts.mono.to_u64() << 32u64)
 }
 
+priv fn focus_signature(f: FocusTarget) -> u64 {
+    match f {
+        .Unfocused => 0u64,
+        .Search => 1u64,
+        .Row(id) => 2u64 + std.hash.mix64(id),
+        .Chip(kind) => 0x1000u64 + match kind {
+            .All => 0u64,
+            .Pinned => 1u64,
+            .Text => 2u64,
+            .Url => 3u64,
+            .Image => 4u64,
+            .File => 5u64,
+        },
+        .FilterTrigger => 0x2000u64,
+        .Action(action) => match action {
+            .ClearSearch => 0x3001u64,
+            .ToggleHelp => 0x3002u64,
+        },
+    }
+}
+
+/// Returns true once on the frame where keyboard focus moved, so control fill
+/// styles snap when a focused control loses focus instead of trailing on hover curves.
+pub fn PickerMotion.note_focus(m: PickerMotion, target: FocusTarget) -> bool {
+    let sig = focus_signature(target)
+    let misc = m.misc.get()
+    let changed = match misc.focus_sig {
+        .Some(prev) => prev != sig,
+        .None => false,
+    }
+    misc.focus_sig = .Some(sig)
+    m.misc.set(misc)
+    changed
+}
+
 pub fn palette_signature(pal: Palette) -> u64 {
     let h: u64 = std.hash.FNV_BASIS
     let colors: [Rgba; 12] = [
@@ -152,12 +187,10 @@ pub struct RemovedRow {
     pub row_y: f32
 }
 
-/// One outgoing preview snapshot faded by the picker motion runtime.
+/// One outgoing preview image kept for the SWIFT fade under an incoming reveal.
+@derive(Copy)
 pub struct PreviewGhost {
     pub token: u64
-    pub entry: procheiro_core.Entry
-    pub presentation: PreviewPresentation
-    pub body_text: str
     pub image_id: ui.ImageId
     pub image_w: f32
     pub image_h: f32
@@ -250,6 +283,7 @@ struct MiscMeta {
     layout_w: f32
     layout_h: f32
     layout_mode: Option<u64>
+    focus_sig: Option<u64>
     needs_frame: bool
 }
 
@@ -318,6 +352,7 @@ pub fn PickerMotion.new() -> PickerMotion {
             layout_w: 0.0
             layout_h: 0.0
             layout_mode: .None
+            focus_sig: .None
             needs_frame: false
         })
     }
@@ -675,14 +710,11 @@ pub fn PickerMotion.removal_pose(m: PickerMotion, now: u64, pref: ui.MotionPref)
     RemovalPose { ghost, ghost_opacity, reflow, active }
 }
 
-/// Captures the outgoing preview snapshot when the selected entry changes.
+/// Captures the outgoing preview image when the selected entry changes.
 /// Returns the previously owned ghost image that must now be released, or
 /// `None` when ownership moved with the new snapshot.
 pub fn PickerMotion.capture_preview_ghost(
     mut m: PickerMotion,
-    move entry: procheiro_core.Entry,
-    presentation: PreviewPresentation,
-    move body_text: str,
     image_id: ui.ImageId,
     image_w: f32,
     image_h: f32,
@@ -694,12 +726,9 @@ pub fn PickerMotion.capture_preview_ghost(
     }
     m.ghost_seq += 1u64
     let token = m.ghost_seq
-    let owned: Option<ui.ImageId> = if presentation is .ImageReady && !image_id.is_none() { Option<ui.ImageId>.Some(image_id) } else { Option<ui.ImageId>.None }
+    let owned: Option<ui.ImageId> = if !image_id.is_none() { Option<ui.ImageId>.Some(image_id) } else { Option<ui.ImageId>.None }
     m.preview_ghost = .Some(PreviewGhost {
         token
-        entry
-        presentation
-        body_text
         image_id
         image_w
         image_h

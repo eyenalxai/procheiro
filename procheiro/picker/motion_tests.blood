@@ -589,6 +589,16 @@ test "focus fills snap under full motion for controls and actions" {
     assert motion_shown_style(w, all_chip).bg == .Some(pal.raised.ui())
     assert !w.motion.has_track(all_chip, .Red)
 
+    // Tabbing away snaps the old chip back to its active fill with no trailing track.
+    w.input_with(mut s, plain(.Tab), draw_picker, on_picker)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
+    assert s.focus_target == FocusTarget.Chip(FilterKind.Pinned)
+    assert motion_style_of(w, all_chip).transition == .Snap
+    assert motion_shown_style(w, all_chip).bg == .Some(pal.selected.ui())
+    assert !w.motion.has_track(all_chip, .Red)
+    assert motion_style_of(w, picker_chip_id(.Pinned)).transition == .Snap
+    assert motion_shown_style(w, picker_chip_id(.Pinned)).bg == .Some(pal.raised.ui())
+
     let clear_state = PickerState.new(pal)
     clear_state.query = "zzz"
     clear_state.pending_search = .None
@@ -603,6 +613,12 @@ test "focus fills snap under full motion for controls and actions" {
     assert clear_state.focus_target == FocusTarget.Action(.ClearSearch)
     assert motion_style_of(clear_w, clear_id).transition == .Snap
     assert motion_shown_style(clear_w, clear_id).bg == .Some(pal.focus.ui())
+    assert !clear_w.motion.has_track(clear_id, .Red)
+    clear_w.input_with(mut clear_state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
+    let _ = clear_w.step_with(clear_state, mut clear_sh, ui.OutlineText {}, draw_picker)
+    assert clear_state.focus_target == FocusTarget.Search
+    assert motion_style_of(clear_w, clear_id).transition == .Snap
+    assert motion_shown_style(clear_w, clear_id).bg == .Some(pal.raised.ui())
     assert !clear_w.motion.has_track(clear_id, .Red)
 }
 
@@ -920,6 +936,31 @@ test "loading indicator appears after 150 ms stays 300 ms and stops on settle" {
     let _ = motion_step(mut w3, s3, mut sh3)
     assert w3.slab.v.decl.find(loading_id) is .None
     assert w3.slab.v.decl.find(thumb) is .Some(_)
+}
+
+test "image loading hold does not block text preview selection" {
+    let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(2u64)
+    entries.push(motion_image_entry(10u64))
+    entries.push(motion_entry(11u64, .Text, "quick text", false))
+    let s = motion_boot(move entries)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Full)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
+    let loading_id = ui.key("window").child("root").child("body").child("preview").child("thumb_state").child("thumb_loading")
+    let _ = motion_tick(mut w, mut s, mut sh, 150_000_000u64)
+    assert (motion_node_text(w, loading_id) ?? "") == PREVIEW_LOADING_IMAGE
+
+    ui.dispatch_with(mut w, mut s, Msg.Select(1u64), draw_picker, on_picker)
+    w.invalidate()
+    let _ = motion_step(mut w, s, mut sh)
+    assert s.selected_id() == .Some(11u64)
+    assert s.preview_presentation() is .Text
+    assert w.slab.v.decl.find(loading_id) is .None
+    assert (motion_node_text(w, motion_preview_text_id()) ?? "") == "quick text"
+    let _ = motion_tick(mut w, mut s, mut sh, 200_000_000u64)
+    assert w.slab.v.decl.find(loading_id) is .None
+    assert (motion_node_text(w, motion_preview_text_id()) ?? "") == "quick text"
 }
 
 test "focus dot snaps visible immediately and regex error fades with its settled token" {
@@ -1270,14 +1311,21 @@ test "image-to-image preview ghost waits for loading then fades under incoming r
     assert s.motion.preview_ghost is .Some(_)
     let _ = motion_tick(mut w, mut s, mut sh, 820_000_000u64)
     let ghost = motion_preview_ghost_id()
+    let reveal = motion_preview_stage_id().child("image_reveal").index(11u64)
     assert w.slab.v.decl.find(ghost) is .Some(_)
     assert w.slab.v.decl.find(ghost.child("ghost_thumb")) is .Some(_)
     let start_opacity = motion_style_of(w, ghost).opacity
     assert start_opacity > 0.9
+    // The incoming reveal starts together with the ghost rather than under the loading hold.
+    assert motion_style_of(w, reveal).opacity < 1.0
+    assert motion_style_of(w, reveal).scale < 1.0
     let _ = motion_tick(mut w, mut s, mut sh, 900_000_000u64)
     let mid_opacity = motion_style_of(w, ghost).opacity
     assert mid_opacity < start_opacity
     assert mid_opacity > 0.0
+    let mid_reveal = motion_style_of(w, reveal).opacity
+    assert mid_reveal > 0.0
+    assert mid_reveal < 1.0
     assert s.take_stale_images().len() == 0u64
     let _ = motion_tick(mut w, mut s, mut sh, 980_000_000u64)
     assert w.slab.v.decl.find(ghost) is .None
@@ -1285,6 +1333,8 @@ test "image-to-image preview ghost waits for loading then fades under incoming r
     assert stale.len() == 1u64
     assert stale[0u64] == old_image
     let _ = motion_tick(mut w, mut s, mut sh, 1_200_000_000u64)
+    assert motion_style_of(w, reveal).opacity == 1.0
+    assert motion_style_of(w, reveal).scale == 1.0
     assert !s.motion.needs_frame()
 }
 

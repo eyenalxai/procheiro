@@ -445,6 +445,31 @@ test "mode labels and regex errors stay at the trailing edge only when active ac
     }
 }
 
+test "narrow active mode labels fit and remain distinguishable" {
+    let sensitive = layout_boot(12u64)
+    sensitive.search_mode = .Regex
+    sensitive.case_mode = .Sensitive
+    let (sensitive_w, _sensitive_sh) = layout_step(mut sensitive, 320.0, 280.0)
+    let sensitive_shown = layout_text_of(sensitive_w, id_search_mode()) ?? ""
+    assert !sensitive_shown.is_empty()
+    assert sensitive_shown.ends_with("…")
+    assert layout_text_width(sensitive_shown, TYPE_META_SIZE, ui.FACE_REGULAR) <= FILTER_MODE_SLOT_WIDTH + 0.01
+    assert sensitive_w.a11y.speak(id_search_mode()).contains("Sensitive")
+    assert sensitive_w.a11y.speak(id_search_mode()).contains("Regex")
+
+    let insensitive = layout_boot(12u64)
+    insensitive.search_mode = .Regex
+    insensitive.case_mode = .Insensitive
+    let (insensitive_w, _insensitive_sh) = layout_step(mut insensitive, 320.0, 280.0)
+    let insensitive_shown = layout_text_of(insensitive_w, id_search_mode()) ?? ""
+    assert !insensitive_shown.is_empty()
+    assert insensitive_shown.ends_with("…")
+    assert layout_text_width(insensitive_shown, TYPE_META_SIZE, ui.FACE_REGULAR) <= FILTER_MODE_SLOT_WIDTH + 0.01
+    assert insensitive_w.a11y.speak(id_search_mode()).contains("Insensitive")
+    assert insensitive_w.a11y.speak(id_search_mode()).contains("Regex")
+    assert sensitive_shown != insensitive_shown
+}
+
 test "regex errors fit the mode slot at narrow widths without character clipping" {
     let narrow = layout_boot(12u64)
     narrow.query = "[unclosed"
@@ -463,6 +488,8 @@ test "regex errors fit the mode slot at narrow widths without character clipping
     let mode_rect = layout_rect_of(w, mode_id) ?? ui.Rect.zero()
     assert mode_rect.w == FILTER_MODE_SLOT_WIDTH
     assert layout_count_text(w, "!") == 1u64
+    assert w.a11y.speak(mode_id).contains(full_error)
+    assert layout_rect_of(w, mode_id) is .Some(_)
     // The full diagnostic remains intact in state copy; only rendering fits the slot.
     let full_shown = narrow.mode_text()
     assert full_shown == "! ${full_error}"

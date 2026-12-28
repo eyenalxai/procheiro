@@ -852,6 +852,7 @@ test "keyboard focus shows a neutral focus dot and selected check on every inter
     let active_check = picker_chip_id(.All).child("active_check_layer").child("active_check")
     assert picker_has_node(w, active_check)
     assert picker_text_of(w, active_check) is .Some("✓")
+    assert picker_style_of(w, active_check).font.effective_pt() == CHECK_MARK_SIZE
     assert w.a11y.node(active_check) is .None
     assert w.a11y.speak(active_check) == ""
     assert w.a11y.speak(picker_chip_id(.All)).contains("selected")
@@ -905,6 +906,8 @@ test "keyboard focus shows a neutral focus dot and selected check on every inter
     let trigger_w = ui.Scene.open<Msg>(1024u64, 300.0, 260.0)
     trigger_w.prefer(.Instant)
     let _ = trigger_w.step_with(trigger_state, mut trigger_sh, ui.OutlineText {}, draw_picker)
+    assert picker_style_of(trigger_w, picker_trigger_id()).bg == .Some(pal.selected.ui())
+    assert trigger_w.a11y.speak(picker_trigger_id()).contains("selected")
     trigger_w.input_with(mut trigger_state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
     let _ = trigger_w.step_with(trigger_state, mut trigger_sh, ui.OutlineText {}, draw_picker)
     trigger_w.input_with(mut trigger_state, plain(.Tab), draw_picker, on_picker)
@@ -1788,6 +1791,7 @@ test "history rows are inset and spaced inside a surface list plate without bar 
     }
     // The check is a decorative text glyph, excluded from the semantic tree.
     assert picker_text_of(w, check_id) is .Some("✓")
+    assert picker_style_of(w, check_id).font.effective_pt() == CHECK_MARK_SIZE
     assert w.a11y.node(check_id) is .None
     assert w.a11y.speak(check_id) == ""
     assert w.a11y.speak(picker_row_slot_id(1u64)).contains("selected")
@@ -1968,6 +1972,8 @@ test "key repeat drives only navigation steps and not control activation or glob
         assert key_repeat_reply(key, search) is .Take
     }
     assert key_repeat_reply(.Space, control) is .Take
+    assert key_repeat_reply(.Delete, control) is .Take
+    assert key_repeat_reply(.Char { ch: 112u32 }, control) is .Take
     assert key_repeat_reply(.Char { ch: 47u32 }, search) is .Take
     // Repeated text editing keys stay with the search field.
     assert key_repeat_reply(.Backspace, search) is .Pass
@@ -1976,4 +1982,115 @@ test "key repeat drives only navigation steps and not control activation or glob
     assert key_repeat_reply(.Right, search) is .Pass
     assert key_repeat_reply(.Delete, search) is .Pass
     assert key_repeat_reply(.Delete, search_empty) is .Take
+}
+
+test "collapsed preview sheet refocuses search and ignores Ctrl+/ while filter sheet is open" {
+    let state = boot(sample_entries())
+    let _ = state.resize(320.0, 280.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(1024u64, 320.0, 280.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    let row_id = picker_row_slot_id(1u64)
+    w.input_with(mut state, ui.Input.Focus { id: row_id }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.focus_target == FocusTarget.Row(1u64)
+
+    w.input_with(mut state, ctrl(47u32), draw_picker, on_picker)
+    assert state.preview_sheet_open
+    assert state.focus_target == FocusTarget.Search
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert w.focused() == search_id()
+    let preview_sheet = ui.key("window").child("root").child("preview_sheet")
+    assert picker_has_node(w, preview_sheet)
+    assert w.a11y.speak(preview_sheet).contains("dialog")
+
+    w.input_with(mut state, ctrl(47u32), draw_picker, on_picker)
+    assert !state.preview_sheet_open
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.focus_target == FocusTarget.Search
+    assert w.focused() == search_id()
+
+    // Filter sheet owns keys: Ctrl+/ must not switch sheets.
+    let filter_state = boot(sample_entries())
+    let _ = filter_state.resize(300.0, 260.0)
+    let filter_sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let filter_w = ui.Scene.open<Msg>(1024u64, 300.0, 260.0)
+    filter_w.prefer(.Instant)
+    let _ = filter_w.step_with(filter_state, mut filter_sh, ui.OutlineText {}, draw_picker)
+    ui.dispatch_with(mut filter_w, mut filter_state, Msg.ToggleFilterSheet, draw_picker, on_picker)
+    assert filter_state.filter_sheet_open
+    let _ = filter_w.step_with(filter_state, mut filter_sh, ui.OutlineText {}, draw_picker)
+    let filter_sheet = ui.key("window").child("root").child("body").child("filter_sheet")
+    assert filter_w.a11y.speak(filter_sheet).contains("dialog")
+    filter_w.input_with(mut filter_state, ctrl(47u32), draw_picker, on_picker)
+    assert filter_state.filter_sheet_open
+    assert !filter_state.preview_sheet_open
+}
+
+test "global delete and pin commands work from focused chip while sheets isolate them" {
+    let state = boot(sample_entries())
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    w.input_with(mut state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    w.input_with(mut state, plain(.Tab), draw_picker, on_picker)
+    w.input_with(mut state, plain(.Tab), draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.focus_target == FocusTarget.Chip(FilterKind.Pinned)
+
+    w.input_with(mut state, plain(.Delete), draw_picker, on_picker)
+    assert state.last_action is .Some("delete")
+    assert state.pending_actions.len() == 1u64
+    w.input_with(mut state, ctrl(112u32), draw_picker, on_picker)
+    assert state.last_action is .Some("pin")
+    assert state.pending_actions.len() == 2u64
+    assert state.run_state is .Running
+}
+
+test "focused row keyed by entry id survives reorder and normalizes when removed" {
+    let state = boot(sample_entries())
+    state.focus_target = FocusTarget.Row(2u64)
+    let reordered: Vec<procheiro_core.Entry> = Vec.with_capacity(3u64)
+    reordered.push(sample_entry(2u64, .Url, "https://example.com/docs", false))
+    reordered.push(sample_entry(1u64, .Text, "git status", false))
+    reordered.push(sample_entry(3u64, .Image, "screenshot.png", true))
+    state.apply_search(procheiro_core.SearchResults { entries: reordered, regex_error: .None }, .KeepEntry)
+    assert state.focus_target == FocusTarget.Row(2u64)
+
+    let without: Vec<procheiro_core.Entry> = Vec.with_capacity(2u64)
+    without.push(sample_entry(1u64, .Text, "git status", false))
+    without.push(sample_entry(3u64, .Image, "screenshot.png", true))
+    state.apply_search(procheiro_core.SearchResults { entries: without, regex_error: .None }, .KeepEntry)
+    assert state.focus_target == FocusTarget.Search
+
+    let second = boot(sample_entries())
+    second.focus_target = FocusTarget.Row(2u64)
+    second.apply_delete_result(2u64, true)
+    assert second.focus_target == FocusTarget.Search
+}
+
+test "preview metadata fits the line and exposes the full value accessibly" {
+    let long_app = "application-with-a-very-long-identifier-that-cannot-fit-in-the-preview-metadata-line"
+    let entry = picker_meta_entry(1u64, .Text, "git status", false, .Some(long_app.clone()), .None, 1234u64)
+    let raw_meta = preview_meta(entry)
+    let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
+    entries.push(entry)
+    let state = boot(move entries)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    let meta_id = picker_preview_pmeta_id()
+    let shown = picker_text_of(w, meta_id) ?? ""
+    assert shown != raw_meta
+    assert shown.ends_with("…")
+    assert !shown.contains("...")
+    let (plate_width, _plate_height) = state.preview_plate_size()
+    assert picker_text_width(shown, TYPE_META_SIZE, ui.FACE_REGULAR) <= preview_content_width(plate_width) + 0.01
+    let spoken = w.a11y.speak(meta_id)
+    assert spoken.contains(long_app)
+    assert spoken.contains("1.2 KB")
 }

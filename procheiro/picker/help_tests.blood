@@ -82,6 +82,8 @@ test "F1 opens the Shortcuts sheet and Escape closes it before search clear or c
     assert state.last_action is .Some("help")
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     assert element_text(w, sheet_title_id()) is .Some("Shortcuts")
+    assert w.a11y.speak(sheet_title_id()).contains("heading")
+    assert w.a11y.speak(sheet_id()).contains("dialog")
     assert element_text(w, sheet_close_id()) is .Some("Close")
     let bindings = shortcut_bindings()
     for b in bindings {

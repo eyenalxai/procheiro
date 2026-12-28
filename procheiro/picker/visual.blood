@@ -61,7 +61,8 @@ pub const EMPTY_STATE_PADDING: f32 = 14.0
 /// Surface padding (12) + list plate inset (4) aligns titles with search and preview text.
 pub const ROW_PADDING_LEFT: f32 = 12.0
 pub const ROW_PADDING_RIGHT: f32 = 12.0
-pub const ROW_CHECK_SIZE: f32 = 8.0
+pub const CHECK_MARK_SIZE: f32 = 8.0
+pub const ROW_CHECK_SIZE: f32 = CHECK_MARK_SIZE
 pub const ROW_CHECK_PAD_LEFT: f32 = 1.0
 pub const ROW_HOVER_DOT_SIZE: f32 = 4.0
 pub const ROW_FOCUS_DOT_SIZE: f32 = 6.0
@@ -76,7 +77,7 @@ pub const CONTROL_FOCUS_DOT_SIZE: f32 = 6.0
 pub const CONTROL_HOVER_DOT_SIZE: f32 = 4.0
 pub const CONTROL_DOT_Y: f32 = 17.0
 pub const CONTROL_HOVER_DOT_Y: f32 = 18.0
-pub const CONTROL_ACTIVE_CHECK_SIZE: f32 = 8.0
+pub const CONTROL_ACTIVE_CHECK_SIZE: f32 = CHECK_MARK_SIZE
 pub const CONTROL_ACTIVE_CHECK_PAD_RIGHT: f32 = 0.0
 pub const TRIGGER_ACTIVE_CHECK_PAD_RIGHT: f32 = 2.0
 

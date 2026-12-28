@@ -782,7 +782,7 @@ priv fn PickerState.capture_preview_ghost_before_switch(mut s: PickerState) -> O
     if presentation is .ImageReady && new_is_image {
         match display {
             .Some(image) => {
-                match s.motion.capture_preview_ghost(old, presentation, "", image.image_id, image.width, image.height) {
+                match s.motion.capture_preview_ghost(image.image_id, image.width, image.height) {
                     .Some(old_ghost) => note_stale_image(mut s, old_ghost),
                     .None => (),
                 }
@@ -1388,7 +1388,15 @@ pub fn on_picker(mut s: PickerState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> 
         .Press(_) | .PressCancel => (),
         .ToggleRegex => on_toggle_search_mode(mut s),
         .CycleCase => on_cycle_case(mut s),
-        .TogglePreview => on_toggle_preview(mut s),
+        .TogglePreview => {
+            let collapsed_sheet = s.layout.preview_mode is .Collapsed
+            let restore_focus = collapsed_sheet && !(s.focus_target is .Search)
+            on_toggle_preview(mut s)
+            if restore_focus {
+                s.focus_target = .Search
+                cmds.focus(search_id())
+            }
+        }
         .ToggleFilterSheet => {
             on_toggle_filter_sheet(mut s)
             if !(s.focus_target is .Search) { cmds.focus(search_id()) }

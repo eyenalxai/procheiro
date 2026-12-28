@@ -19,6 +19,22 @@ priv fn mode_slot_text(s: PickerState, mut v: ui.View<Msg>, width: f32) -> str {
     fitted
 }
 
+/// Draws the fitted mode label and exposes the full state string as its
+/// accessible value whenever truncation occurs.
+priv fn draw_mode_slot(
+    s: PickerState,
+    mut v: ui.View<Msg>,
+    width: f32,
+    sizing: ui.Sizing,
+    height: f32,
+    st: PickerStyles,
+) {
+    let raw = s.mode_text()
+    let shown = mode_slot_text(s, mut v, width)
+    v.text_box("mode", shown, sizing, .Fixed(height), mode_style(s, st))
+    if shown != raw { v.describe(0u8, raw) }
+}
+
 priv fn show_preview_notice(mut v: ui.View<Msg>, key: str, p: PreviewPresentation, style: ui.StyleId) {
     if p.message() is .Some(text) {
         v.text(key, text, style)
@@ -96,7 +112,7 @@ priv fn draw_control_dots(
         let dot = CONTROL_FOCUS_DOT_SIZE
         let _ = v.paint_rect(ui.PaintRect {
             at: ui.Rect.new((left_padding - dot) * 0.5, CONTROL_DOT_Y, dot, dot)
-            fill: pal.focus.ui().with_alpha(st.focus_alpha)
+            fill: pal.focus.ui()
             radius: dot * 0.5
         })
     } else if (hovered || pressed) && !active {
@@ -235,7 +251,7 @@ priv fn draw_trigger(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayout, 
         draw_active_check_layer(mut v, st, TRIGGER_ACTIVE_CHECK_PAD_RIGHT)
     }
     v.on_click(Msg.ToggleFilterSheet)
-    v.describe(ui.SELECTABLE, "")
+    v.describe(ui.SELECTED | ui.SELECTABLE, "")
     v.on_input(|move ev| match ev.kind {
         .Focus => .Send(.FocusEnter(.FilterTrigger)),
         .Blur => .Send(.FocusLeave(.FilterTrigger)),
@@ -376,7 +392,7 @@ priv fn draw_list_row_body(
                 let dot = ROW_FOCUS_DOT_SIZE
                 let _ = v.paint_rect(ui.PaintRect {
                     at: ui.Rect.new(-ROW_FOCUS_DOT_INSET, (PICKER_ROW_SURFACE_HEIGHT - dot) * 0.5, dot, dot)
-                    fill: pal.focus.ui().with_alpha(st.focus_alpha)
+                    fill: pal.focus.ui()
                     radius: dot * 0.5
                     pin_x: .End
                 })
@@ -604,7 +620,6 @@ priv fn draw_preview_live_content(
 
 priv fn draw_preview_ghost(s: PickerState, mut v: ui.View<Msg>, st: PickerStyles, opacity: f32) {
     let .Some(ghost) = s.motion.preview_ghost else { return }
-    if !(ghost.presentation is .ImageReady) { return }
     let ghost_style = v.style(ui.Style { opacity: std.f32.clamp(opacity, 0.0, 1.0) })
     let (plate_width, plate_height) = s.preview_plate_size()
     let box = preview_media_box(plate_width, plate_height)
@@ -660,7 +675,10 @@ priv fn draw_preview(s: PickerState, mut v: ui.View<Msg>, st: PickerStyles, load
             .Url | .ImageReady => draw_preview_stage(s, mut v, entry, presentation, st),
         }
     }
-    v.text_box("pmeta", fit_text_end(preview_meta(entry), preview_content_width(plate_width), |candidate| v.measure_text(candidate, meta_font(s.fonts))), .Fill, .Fixed(META_LINE_HEIGHT), st.detail)
+    let meta_raw = preview_meta(entry)
+    let meta_shown = fit_text_end(meta_raw, preview_content_width(plate_width), |candidate| v.measure_text(candidate, meta_font(s.fonts)))
+    v.text_box("pmeta", meta_shown, .Fill, .Fixed(META_LINE_HEIGHT), st.detail)
+    if meta_shown != meta_raw { v.describe(0u8, meta_raw) }
 }
 
 priv fn draw_preview_stage(
@@ -704,8 +722,7 @@ priv fn draw_search_bar(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayou
             _ => .Pass,
         })
         if include_mode {
-            let mode_text = mode_slot_text(s, mut v, FILTER_MODE_SLOT_WIDTH)
-            v.text_box("mode", mode_text, .Fixed(FILTER_MODE_SLOT_WIDTH), .Fixed(FILTER_MODE_SLOT_HEIGHT), mode_style(s, st))
+            draw_mode_slot(s, mut v, FILTER_MODE_SLOT_WIDTH, .Fixed(FILTER_MODE_SLOT_WIDTH), FILTER_MODE_SLOT_HEIGHT, st)
         }
         v.text_box("count", s.count_text(), .Fixed(COUNT_SLOT_WIDTH), .Fixed(COUNT_SLOT_HEIGHT), st.count)
     }
@@ -720,8 +737,7 @@ priv fn draw_filter_bar(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayou
                 draw_chip(s, mut v, filter, pal, st, width)
             }
             let mode_width = std.f32.max(0.0, layout.content_width - s.filter_metrics.row_width - FILTER_CHIP_GAP)
-            let mode_text = mode_slot_text(s, mut v, mode_width)
-            v.text_box("mode", mode_text, .Fill, .Fixed(FILTER_MODE_SLOT_HEIGHT), mode_style(s, st))
+            draw_mode_slot(s, mut v, mode_width, .Fill, FILTER_MODE_SLOT_HEIGHT, st)
         },
         .Grid => v.grid(
             "filters",
@@ -856,7 +872,6 @@ priv fn draw_footer(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayout, s
 priv struct PickerStyles {
     root: ui.StyleId
     panel_rise: ui.StyleId
-    focus_alpha: f32
     search: ui.StyleId
     search_focus: ui.StyleId
     list_plate: ui.StyleId
@@ -923,10 +938,10 @@ priv fn build_styles(
     pal: Palette,
     fonts: PickerFonts,
     panel: PanelPose,
-    focus_alpha: f32,
     error_alpha: f32,
     pref: ui.MotionPref,
     snap_theme: bool,
+    snap_focus: bool,
     reveal: RevealPose,
     ghost: PreviewGhostPose,
 ) -> PickerStyles {
@@ -937,10 +952,11 @@ priv fn build_styles(
     let count_token = count_font(fonts)
     let preview = preview_font(fonts)
     let search_token = search_font(fonts)
+    let check_font = ui.Font { align: ui.TextAlign.Center, ..ui.Font.sized(CHECK_MARK_SIZE, ui_medium.face) }
     let nested_control_radius = nested_radius(RADIUS_PLATE, SHEET_PADDING)
     let press_t = transition_of(PRESS_SPRING, pref, snap_theme)
-    let hover_t = transition_of(HOVER_SPRING, pref, snap_theme)
-    let filter_in_t = transition_of(FILTER_IN_SPRING, pref, snap_theme)
+    let hover_t = transition_of(HOVER_SPRING, pref, snap_theme || snap_focus)
+    let filter_in_t = transition_of(FILTER_IN_SPRING, pref, snap_theme || snap_focus)
     let status_t = transition_of(STATUS_SPRING, pref, snap_theme)
     let reflow_enter_t = reflow_transition_of(ROW_REFLOW_ENTER_SPRING, pref, snap_theme)
     let reflow_exit_t = reflow_transition_of(ROW_REFLOW_EXIT_SPRING, pref, snap_theme)
@@ -953,7 +969,6 @@ priv fn build_styles(
     }
 
     PickerStyles {
-        focus_alpha
         ghost_show: ghost.show
         ghost_opacity: ghost.opacity
         root: v.style(ui.Style {
@@ -977,7 +992,7 @@ priv fn build_styles(
         })
         check_mark: v.style(ui.Style {
             color: .Some(pal.accent.ui())
-            font: ui.Font { align: ui.TextAlign.Center, ..ui_medium }
+            font: check_font
             transition: .Snap
         })
         search: v.style(ui.Style {
@@ -1076,7 +1091,7 @@ priv fn build_styles(
             font: ui_medium
         })
         trigger: v.style(ui.Style {
-            bg: .Some(pal.surface.ui())
+            bg: .Some(pal.selected.ui())
             radius: nested_control_radius
             font: ui_medium
             scale: 1.0
@@ -1311,8 +1326,8 @@ priv fn draw_root_contents(
         || (s.filter_sheet_open && layout.filter_layout is .Trigger)
     v.key(.Escape, ui.Mods {}, Msg.Esc)
     v.key(.F { n: 1u8 }, ui.Mods {}, Msg.ToggleHelp)
-    // Preview sheet can still be toggled closed with the same shortcut while it is open.
-    if !s.help_open {
+    // Ctrl+/ closes an open preview sheet, or toggles when no other sheet owns keys.
+    if s.preview_sheet_active() || !sheet_open {
         v.key(.Char { ch: 47u32 }, ui.Mods { cmd: true }, Msg.TogglePreview)
     }
     if !sheet_open {
@@ -1327,10 +1342,8 @@ priv fn draw_root_contents(
         if s.focus_target is .Search {
             v.key(.Enter, ui.Mods {}, Msg.Confirm)
         }
-        if s.focus_target is .Search || s.focus_target is .Row(_) {
-            v.key(.Delete, ui.Mods {}, Msg.Delete)
-            v.key(.Char { ch: 112u32 }, ui.Mods { cmd: true }, Msg.Pin)
-        }
+        v.key(.Delete, ui.Mods {}, Msg.Delete)
+        v.key(.Char { ch: 112u32 }, ui.Mods { cmd: true }, Msg.Pin)
         // Linux maps Ctrl to Mods.cmd (Super is Mods.ctrl) in pkg/ui.
         v.key(.Char { ch: 114u32 }, ui.Mods { cmd: true }, Msg.ToggleRegex)
         v.key(.Char { ch: 105u32 }, ui.Mods { cmd: true }, Msg.CycleCase)
@@ -1386,27 +1399,36 @@ pub fn draw_picker(s: PickerState, mut v: ui.View<Msg>) {
     let now = v.now_ns
     let pref = v.springs.pref
     s.motion.begin_frame()
-    let theme_changed = s.motion.note_palette(pal)
-    let layout_changed = s.motion.note_layout(layout)
-    let snap_theme = theme_changed || layout_changed
-    let panel = s.motion.panel_pose(pal, now, pref)
-    let focus_alpha = if s.focus_target is .Unfocused { 0.0 } else { 1.0 }
-    let error_alpha = s.motion.error_pose(now, pref, s.regex_error.is_some())
     let presentation = s.preview_presentation()
     let wants_loading = presentation is .ImageLoading && preview_pane_rendered(s)
     let loading = s.motion.loading_pose(now, pref, s.selected_id(), wants_loading)
+    // Loading copy belongs to image presentations only; text/URL previews still
+    // snap readable during an image loading hold.
+    let image_stage = presentation is .ImageLoading || presentation is .ImageReady
+    let loading_visible = loading && image_stage
     let removal = s.motion.removal_pose(now, pref)
-    // Image ghosts stay queued through the loading phase and start their short
-    // exit only once the incoming image is visibly staged underneath them.
-    let ghost_pose = if presentation is .ImageReady && !loading {
+    // Image ghosts and reveals wait through the loading hold and start together
+    // once the incoming image is visibly staged.
+    let image_stage_visible = presentation is .ImageReady && !loading
+    let ghost_pose = if image_stage_visible {
         s.motion.preview_ghost_pose(now, pref, s.motion.preview_ghost_token())
-    } else if presentation is .ImageLoading || (presentation is .ImageReady && loading) {
+    } else if image_stage {
         PreviewGhostPose { show: false, opacity: 0.0, active: false }
     } else {
         s.motion.preview_ghost_pose(now, pref, Option<u64>.None)
     }
-    let reveal = s.motion.image_reveal_pose(now, pref, image_reveal_token(s), s.selected_id())
-    let st = build_styles(mut v, pal, s.fonts, panel, focus_alpha, error_alpha, pref, snap_theme, reveal, ghost_pose)
+    let reveal = if image_stage_visible {
+        s.motion.image_reveal_pose(now, pref, image_reveal_token(s), s.selected_id())
+    } else {
+        s.motion.image_reveal_pose(now, pref, Option<u64>.None, s.selected_id())
+    }
+    let theme_changed = s.motion.note_palette(pal)
+    let layout_changed = s.motion.note_layout(layout)
+    let focus_changed = s.motion.note_focus(s.focus_target)
+    let snap_theme = theme_changed || layout_changed
+    let panel = s.motion.panel_pose(pal, now, pref)
+    let error_alpha = s.motion.error_pose(now, pref, s.regex_error.is_some())
+    let st = build_styles(mut v, pal, s.fonts, panel, error_alpha, pref, snap_theme, focus_changed, reveal, ghost_pose)
     // Root padding stays constant; the 6 pt panel rise is Paint-only FLIP on the
     // root children via `panel_rise`, never a layout or padding animation.
     let root_box = ui.Box {
@@ -1425,11 +1447,11 @@ pub fn draw_picker(s: PickerState, mut v: ui.View<Msg>) {
     v.col("window", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(WINDOW_MARGIN) }) { v =>
         if layout.root_scroll {
             v.scroll("root", root_box) { v =>
-                draw_root_contents(s, mut v, pal, layout, st, panel.rise, removal, loading)
+                draw_root_contents(s, mut v, pal, layout, st, panel.rise, removal, loading_visible)
             }
         } else {
             v.col("root", root_box) { v =>
-                draw_root_contents(s, mut v, pal, layout, st, panel.rise, removal, loading)
+                draw_root_contents(s, mut v, pal, layout, st, panel.rise, removal, loading_visible)
             }
         }
     }
