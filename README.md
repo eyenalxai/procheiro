@@ -338,9 +338,10 @@ configuration files.
 | Pointer controls | Clear search, help Close, chips, rows, and buttons use reserved 40×40 pt targets, press feedback, visible focus treatments, and non-color hover/press/focus cues |
 | Escape/F1 with a sheet open | Close the topmost sheet or toggle help; background list shortcuts stay inactive until the sheet closes |
 
-- Enter copies the selected entry through the server and closes the picker;
-  the previous window receives no automatic paste. Panel close snaps with no
-  exit animation.
+- When search is focused, Enter copies the selected entry through the server
+  and closes the picker; on a focused chip, row, filter trigger, or action
+  button, Enter activates that control instead. The previous window receives no
+  automatic paste. Panel close snaps with no exit animation.
 - Rows are single-line 40 pt targets with a 36 pt visual surface and 4 pt gaps
   inside a 4 pt inset surface list plate, showing the clipboard preview or
   filename with measured width truncation (`…`; middle truncation for URLs,

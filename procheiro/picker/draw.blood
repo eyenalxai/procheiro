@@ -175,10 +175,10 @@ priv fn finger_inside(ev: ui.InputEvent) -> bool {
 
 priv fn press_pointer_reply(ev: ui.InputEvent, id: ui.Id, move click: Msg) -> ui.Reply<Msg> {
     match ev.kind {
-        .Down { button, .. } => if button is .Left { .Send(.Press(id)) } else { .Pass },
+        .Down { button, .. } => if button is .Left { .Send(.Press(id)) } else { .Send(.PressCancel) },
         .Up { button } => if button is .Left {
             if finger_inside(ev) { .Send(move click) } else { .Send(Msg.PressCancel) }
-        } else { .Pass },
+        } else { .Send(.PressCancel) },
         .Cancel => .Send(Msg.PressCancel),
         _ => .Pass,
     }
@@ -381,7 +381,7 @@ priv fn draw_list_row_body(
 ) {
     let entry = s.entries[s.visible[row]]
     let entry_row_st = if pressed {
-        if selected || focused { st.row_selected_pressed } else { st.row_pressed }
+        st.row_pressed
     } else if selected {
         st.row_selected
     } else if focused {
@@ -940,7 +940,6 @@ priv struct PickerStyles {
     row_selected: ui.StyleId
     row_focus: ui.StyleId
     row_pressed: ui.StyleId
-    row_selected_pressed: ui.StyleId
     row_motion_snap: ui.StyleId
     row_motion_enter: ui.StyleId
     row_motion_exit: ui.StyleId
@@ -978,6 +977,25 @@ priv fn control_fill_style(
         radius
         font
         scale: 1.0
+        transition
+    })
+}
+
+priv fn button_fill_style(
+    mut v: ui.View<Msg>,
+    bg: ui.Color,
+    color: ui.Color,
+    font: ui.Font,
+    scale: f32,
+    transition: ui.Transition,
+) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(bg)
+        color: .Some(color)
+        radius: RADIUS_CONTROL
+        pad: button_insets()
+        font
+        scale
         transition
     })
 }
@@ -1161,69 +1179,13 @@ priv fn build_styles(
             inherit_hover: true
             font: ui_medium
         })
-        button_idle: v.style(ui.Style {
-            bg: .Some(pal.raised.ui())
-            color: .Some(pal.text.ui())
-            radius: RADIUS_CONTROL
-            pad: button_insets()
-            font: ui_medium
-            scale: 1.0
-            transition: hover_t
-        })
-        button_idle_snap: v.style(ui.Style {
-            bg: .Some(pal.raised.ui())
-            color: .Some(pal.text.ui())
-            radius: RADIUS_CONTROL
-            pad: button_insets()
-            font: ui_medium
-            scale: 1.0
-            transition: .Snap
-        })
-        button_hover: v.style(ui.Style {
-            bg: .Some(pal.pressed.ui())
-            color: .Some(pal.text.ui())
-            radius: RADIUS_CONTROL
-            pad: button_insets()
-            font: ui_medium
-            scale: 1.0
-            transition: hover_t
-        })
-        button_hover_snap: v.style(ui.Style {
-            bg: .Some(pal.pressed.ui())
-            color: .Some(pal.text.ui())
-            radius: RADIUS_CONTROL
-            pad: button_insets()
-            font: ui_medium
-            scale: 1.0
-            transition: .Snap
-        })
-        button_pressed: v.style(ui.Style {
-            bg: .Some(pal.pressed.ui())
-            color: .Some(pal.text.ui())
-            radius: RADIUS_CONTROL
-            pad: button_insets()
-            font: ui_medium
-            scale: PRESS_SCALE
-            transition: press_t
-        })
-        button_focus: v.style(ui.Style {
-            bg: .Some(pal.focus.ui())
-            color: .Some(pal.base.ui())
-            radius: RADIUS_CONTROL
-            pad: button_insets()
-            font: ui_medium
-            scale: 1.0
-            transition: .Snap
-        })
-        button_focus_pressed: v.style(ui.Style {
-            bg: .Some(pal.focus.ui())
-            color: .Some(pal.base.ui())
-            radius: RADIUS_CONTROL
-            pad: button_insets()
-            font: ui_medium
-            scale: PRESS_SCALE
-            transition: press_t
-        })
+        button_idle: button_fill_style(mut v, pal.raised.ui(), pal.text.ui(), ui_medium, 1.0, hover_t)
+        button_idle_snap: button_fill_style(mut v, pal.raised.ui(), pal.text.ui(), ui_medium, 1.0, .Snap)
+        button_hover: button_fill_style(mut v, pal.pressed.ui(), pal.text.ui(), ui_medium, 1.0, hover_t)
+        button_hover_snap: button_fill_style(mut v, pal.pressed.ui(), pal.text.ui(), ui_medium, 1.0, .Snap)
+        button_pressed: button_fill_style(mut v, pal.pressed.ui(), pal.text.ui(), ui_medium, PRESS_SCALE, press_t)
+        button_focus: button_fill_style(mut v, pal.focus.ui(), pal.base.ui(), ui_medium, 1.0, .Snap)
+        button_focus_pressed: button_fill_style(mut v, pal.focus.ui(), pal.base.ui(), ui_medium, PRESS_SCALE, press_t)
         preview: v.style(ui.Style {
             bg: .Some(pal.surface.ui())
             color: .Some(pal.text.ui())
@@ -1284,13 +1246,6 @@ priv fn build_styles(
             transition: .Snap
         })
         row_pressed: v.style(ui.Style {
-            bg: .Some(pal.pressed.ui())
-            hover_bg: .Some(pal.pressed.ui())
-            pressed_bg: .Some(pal.pressed.ui())
-            radius: RADIUS_CONTROL
-            transition: .Snap
-        })
-        row_selected_pressed: v.style(ui.Style {
             bg: .Some(pal.pressed.ui())
             hover_bg: .Some(pal.pressed.ui())
             pressed_bg: .Some(pal.pressed.ui())
@@ -1443,9 +1398,10 @@ pub fn draw_picker(s: PickerState, mut v: ui.View<Msg>) {
     let wants_loading = presentation is .ImageLoading && preview_pane_rendered(s)
     let loading = s.motion.loading_pose(now, pref, s.selected_id(), wants_loading)
     // Loading copy belongs to image presentations only; text/URL previews still
-    // snap readable during an image loading hold.
+    // snap readable during an image loading hold. A failed image keeps the hold
+    // until its minimum expires so the loading label never flashes short.
     let image_stage = presentation is .ImageLoading || presentation is .ImageReady
-    let loading_visible = loading && image_stage
+    let loading_visible = loading && (image_stage || presentation is .ImageUnavailable)
     let removal = s.motion.removal_pose(now, pref)
     // Image ghosts and reveals wait through the loading hold and start together
     // once the incoming image is visibly staged.
@@ -1494,6 +1450,6 @@ pub fn draw_picker(s: PickerState, mut v: ui.View<Msg>) {
                 draw_root_contents(s, mut v, pal, layout, st, panel.rise, removal, loading_visible)
             }
         }
-        v.on_input(|move ev| blank_pointer_reply(ev))
     }
+    v.on_input(|move ev| blank_pointer_reply(ev))
 }

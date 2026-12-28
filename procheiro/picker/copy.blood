@@ -64,7 +64,7 @@ pub fn shortcut_bindings() -> [HelpBinding; 13] {
         HelpBinding { keys: "PageDown", action: "Page down" },
         HelpBinding { keys: "Home", action: "First" },
         HelpBinding { keys: "End", action: "Last" },
-        HelpBinding { keys: "Enter", action: "Copy and close" },
+        HelpBinding { keys: "Enter", action: "Copy or activate" },
         HelpBinding { keys: "Escape", action: "Clear or close" },
         HelpBinding { keys: "Delete", action: "Delete entry" },
         HelpBinding { keys: "Ctrl+R", action: "Toggle regex" },

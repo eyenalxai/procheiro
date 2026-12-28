@@ -764,7 +764,10 @@ priv fn PickerState.ensure_selected_visible(mut s: PickerState) {
 }
 
 priv fn PickerState.capture_preview_ghost_before_switch(mut s: PickerState) -> Option<ui.ImageId> {
-    let .Some(old_id) = s.preview.entry_id else { return .None }
+    let .Some(old_id) = s.preview.entry_id else {
+        s.clear_preview_ghost()
+        return .None
+    }
     let old_idx = 0u64
     let found = for i in 0..s.entries.len() {
         if s.entries[i].id == old_id {
@@ -772,7 +775,10 @@ priv fn PickerState.capture_preview_ghost_before_switch(mut s: PickerState) -> O
             break true
         }
     } else { false }
-    if !found { return .None }
+    if !found {
+        s.clear_preview_ghost()
+        return .None
+    }
     let old = s.entries[old_idx].clone()
     let display = s.preview.display_image()
     let presentation = preview_presentation_for(old.kind, s.preview.stage, display is .Some(_))
@@ -790,7 +796,10 @@ priv fn PickerState.capture_preview_ghost_before_switch(mut s: PickerState) -> O
                 // The new ghost owns this upload until its SWIFT exit expires.
                 return .Some(image.image_id)
             },
-            .None => return .None,
+            .None => {
+                s.clear_preview_ghost()
+                return .None
+            },
         }
     }
     // Text, URL, or non-image switches snap immediately; only an image-to-image
@@ -1153,7 +1162,10 @@ priv fn on_query(mut s: PickerState, next: str) {
 
 priv fn on_filter(mut s: PickerState, f: FilterKind) {
     s.filter_sheet_open = false
-    if s.filter == f { return }
+    if s.filter == f {
+        s.normalize_focus()
+        return
+    }
     s.motion.cancel_row_motion()
     s.filter = f
     s.last_action = .Some("filter")
@@ -1371,8 +1383,12 @@ pub fn on_picker(mut s: PickerState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> 
             if !(s.focus_target is .Search) { cmds.focus(search_id()) }
         }
         .Filter(f) => {
+            let restore = !(s.focus_target is .Search)
             on_filter(mut s, f)
-            if !(s.focus_target is .Search) { cmds.focus(search_id()) }
+            if restore || !(s.focus_target is .Search) {
+                s.focus_target = .Search
+                cmds.focus(search_id())
+            }
         }
         .Up => on_move(mut s, -1i64, "up"),
         .Down => on_move(mut s, 1i64, "down"),

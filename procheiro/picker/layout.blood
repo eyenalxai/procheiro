@@ -150,7 +150,7 @@ pub fn layout_picker(width: f32, height: f32, metrics: FilterMetrics) -> PickerL
     }
     let provisional_height = filter_height(provisional)
     let min_feature = w >= PICKER_MIN_FEATURE_WIDTH && h >= PICKER_MIN_FEATURE_HEIGHT
-    let fits_floor = content_height >= SEARCH_ROW_HEIGHT + SECTION_GAP + provisional_height + SECTION_GAP + PICKER_ROW_HEIGHT
+    let fits_floor = content_height >= SEARCH_ROW_HEIGHT + SECTION_GAP + provisional_height + SECTION_GAP + LIST_ROW_FLOOR
     let filter_layout = if min_feature && fits_floor { provisional } else { FilterLayout.Trigger }
     let filter_height = filter_height(filter_layout)
     let show_footer = !(filter_layout is .Trigger) && h >= FOOTER_MIN_HEIGHT
@@ -158,8 +158,8 @@ pub fn layout_picker(width: f32, height: f32, metrics: FilterMetrics) -> PickerL
     let fixed_sections = SEARCH_ROW_HEIGHT + filter_height + (if show_footer { FOOTER_HEIGHT } else { 0.0 })
     let gaps = SECTION_GAP * (if show_footer { 3.0 } else { 2.0 })
     let available_body = content_height - fixed_sections - gaps
-    let root_scroll = available_body < PICKER_ROW_HEIGHT
-    let body_height = if root_scroll { PICKER_ROW_HEIGHT } else { available_body }
+    let root_scroll = available_body < LIST_ROW_FLOOR
+    let body_height = if root_scroll { LIST_ROW_FLOOR } else { available_body }
     let root_content_height = if root_scroll { fixed_sections + gaps + body_height } else { content_height }
     let sheet_height = std.f32.max(0.0, root_content_height - SEARCH_ROW_HEIGHT - SECTION_GAP)
 

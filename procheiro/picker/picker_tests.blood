@@ -1820,6 +1820,24 @@ test "keyboard Enter activates focused controls and open sheets isolate list sho
     assert state.focus_target == FocusTarget.Search
     assert w.focused() == search_id()
 
+    // Activating a chip returns focus to search, including the already-active chip.
+    w.input_with(mut state, plain(.Tab), draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.focus_target == FocusTarget.Chip(FilterKind.All)
+    w.input_with(mut state, plain(.Enter), draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.filter is FilterKind.All
+    assert state.focus_target == FocusTarget.Search
+    assert w.focused() == search_id()
+    w.input_with(mut state, plain(.Tab), draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.focus_target == FocusTarget.Chip(FilterKind.All)
+    w.input_with(mut state, plain(.Enter), draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.filter is FilterKind.All
+    assert state.focus_target == FocusTarget.Search
+    assert w.focused() == search_id()
+
     // Focused row selects on Enter without copying or closing.
     let row_state = boot(sample_entries())
     let row_sh = ui.Window.headless(ui.tokens.Theme.Dark)
@@ -2116,6 +2134,48 @@ test "blank-area pointer press keeps search focused and typing ready" {
     assert w.focused() == search_id()
     w.input_with(mut state, plain(.Char { ch: 103u32 }), draw_picker, on_picker)
     assert state.query == "g"
+}
+
+test "outer margin and root-scroll blank presses keep search focused" {
+    let state = boot(sample_entries())
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Instant)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    w.input_with(mut state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    let _ = w.input_with(mut state, ui.Input.Focus { id: picker_row_slot_id(1u64) }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.focus_target == FocusTarget.Row(1u64)
+    w.input_with(mut state, ui.Input.Down { x: 2.0, y: 2.0 }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.focus_target == FocusTarget.Search
+    assert w.focused() == search_id()
+    w.input_with(mut state, ui.Input.Up { x: 2.0, y: 2.0 }, draw_picker, on_picker)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
+    assert state.pressed is .None
+    assert state.focus_target == FocusTarget.Search
+    w.input_with(mut state, plain(.Char { ch: 103u32 }), draw_picker, on_picker)
+    assert state.query == "g"
+
+    let scroll_state = boot(sample_entries())
+    let _ = scroll_state.resize(320.0, 140.0)
+    assert scroll_state.layout.root_scroll
+    let scroll_sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let scroll_w = ui.Scene.open<Msg>(1024u64, 320.0, 140.0)
+    scroll_w.prefer(.Instant)
+    let _ = scroll_w.step_with(scroll_state, mut scroll_sh, ui.OutlineText {}, draw_picker)
+    scroll_w.input_with(mut scroll_state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
+    let _ = scroll_w.step_with(scroll_state, mut scroll_sh, ui.OutlineText {}, draw_picker)
+    scroll_w.input_with(mut scroll_state, ui.Input.Down { x: 2.0, y: 2.0 }, draw_picker, on_picker)
+    let _ = scroll_w.step_with(scroll_state, mut scroll_sh, ui.OutlineText {}, draw_picker)
+    assert scroll_state.focus_target == FocusTarget.Search
+    assert scroll_w.focused() == search_id()
+    scroll_w.input_with(mut scroll_state, ui.Input.Up { x: 2.0, y: 2.0 }, draw_picker, on_picker)
+    let _ = scroll_w.step_with(scroll_state, mut scroll_sh, ui.OutlineText {}, draw_picker)
+    assert scroll_state.pressed is .None
+    scroll_w.input_with(mut scroll_state, plain(.Char { ch: 103u32 }), draw_picker, on_picker)
+    assert scroll_state.query == "g"
 }
 
 test "focus normalizes when filtering or daemon loss or layout removes the target" {

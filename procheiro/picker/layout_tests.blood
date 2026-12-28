@@ -263,9 +263,9 @@ test "picker layout drops the footer and scrolls the root only when a row cannot
     assert tiny.filter_layout is .Trigger
     assert !tiny.show_footer
     assert tiny.root_scroll
-    assert tiny.body_height == PICKER_ROW_HEIGHT
+    assert tiny.body_height == LIST_ROW_FLOOR
     assert tiny.root_content_height > tiny.content_height
-    let required = SEARCH_ROW_HEIGHT + SECTION_GAP + tiny.filter_height + SECTION_GAP + PICKER_ROW_HEIGHT
+    let required = SEARCH_ROW_HEIGHT + SECTION_GAP + tiny.filter_height + SECTION_GAP + LIST_ROW_FLOOR
     assert tiny.root_content_height == required
 }
 
@@ -1042,7 +1042,7 @@ test "root becomes a vertical scroll when search and one row cannot fit" {
     assert layout_rect_of(w, id_footer()) is .None
     let trigger = layout_rect_of(w, id_trigger()) ?? ui.Rect.zero()
     assert trigger.h >= PICKER_TARGET - 0.01
-    assert body.h == PICKER_ROW_HEIGHT
+    assert body.h == LIST_ROW_FLOOR
     assert layout_rect_of(w, id_search()) is .Some(_)
     let sh2 = ui.Window.headless(ui.tokens.Theme.Dark)
     w.input_with(mut s, ui.Input.Wheel { x: 120.0, y: 60.0, dy: 24.0 }, draw_picker, on_picker)

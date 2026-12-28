@@ -41,7 +41,7 @@ pub const IMAGE_REVEAL_SPRING: motion.Spring = motion.SWIFT.enter
 pub const IMAGE_REVEAL_NS: u64 = 200_000_000u64
 pub const IMAGE_SCALE_FROM: f32 = 0.98
 
-/// Status, press, focus, regex error, and loading timing.
+/// Status, press, regex error, and loading timing.
 pub const STATUS_SPRING: motion.Spring = motion.SWIFT.enter
 pub const STATUS_RISE: f32 = 6.0
 pub const PRESS_SPRING: motion.Spring = motion.Spring { duration: 0.14, bounce: 0.0 }
@@ -124,50 +124,21 @@ pub fn fonts_signature(fonts: PickerFonts) -> u64 {
         ^ (fonts.semibold.to_u64() << 24u64) ^ (fonts.mono.to_u64() << 32u64)
 }
 
-priv fn focus_snap_code(f: FocusTarget) -> u8 {
-    match f {
-        .Chip(kind) => match kind {
-            .All => 1u8,
-            .Pinned => 2u8,
-            .Text => 3u8,
-            .Url => 4u8,
-            .Image => 5u8,
-            .File => 6u8,
-        },
-        .FilterTrigger => 7u8,
-        .Action(.ClearSearch) => 8u8,
-        .Action(.ToggleHelp) => 9u8,
-        .Unfocused | .Search | .Row(_) => 0u8,
-    }
-}
-
-priv fn focus_from_snap_code(code: u8) -> Option<FocusTarget> {
-    match code {
-        1u8 => .Some(.Chip(.All)),
-        2u8 => .Some(.Chip(.Pinned)),
-        3u8 => .Some(.Chip(.Text)),
-        4u8 => .Some(.Chip(.Url)),
-        5u8 => .Some(.Chip(.Image)),
-        6u8 => .Some(.Chip(.File)),
-        7u8 => .Some(.FilterTrigger),
-        8u8 => .Some(.Action(.ClearSearch)),
-        9u8 => .Some(.Action(.ToggleHelp)),
-        _ => Option<FocusTarget>.None,
-    }
-}
-
 /// Returns the previous focused control once on the frame where keyboard focus
 /// moved, so only that control snaps its fallback fill.
 pub fn PickerMotion.note_focus(m: PickerMotion, target: FocusTarget) -> Option<FocusTarget> {
     // Engine traversal can emit a transient blur before the next focus target;
     // keep the last control so the leaving control still snaps on that frame.
     if target is .Unfocused { return Option<FocusTarget>.None }
-    let code = focus_snap_code(target)
     let misc = m.misc.get()
-    let previous = misc.focus_code
-    misc.focus_code = code
+    let previous = misc.focus_target
+    let changed = match previous {
+        .Some(prev) => prev != target,
+        .None => false,
+    }
+    misc.focus_target = .Some(target)
     m.misc.set(misc)
-    if previous != code { focus_from_snap_code(previous) } else { Option<FocusTarget>.None }
+    if changed { previous } else { Option<FocusTarget>.None }
 }
 
 /// Remembers whether the active filter chip was hovered last frame; returns true
@@ -300,11 +271,12 @@ enum RevealRun {
 
 @derive(Copy)
 struct MiscMeta {
-    palette_sig: Option<u64>
+    palette_sig: u64
+    palette_ready: bool
     layout_w: f32
     layout_h: f32
-    layout_mode: Option<u64>
-    focus_code: u8
+    layout_mode: u64
+    focus_target: Option<FocusTarget>
     active_chip_hovered: bool
     needs_frame: bool
 }
@@ -370,11 +342,12 @@ pub fn PickerMotion.new() -> PickerMotion {
         reveal_alpha: std.cell.Cell.new(ui.motion.Track.rest(1.0))
         reveal_scale: std.cell.Cell.new(ui.motion.Track.rest(1.0))
         misc: std.cell.Cell.new(MiscMeta {
-            palette_sig: .None
+            palette_sig: 0u64
+            palette_ready: false
             layout_w: 0.0
             layout_h: 0.0
-            layout_mode: .None
-            focus_code: 0u8
+            layout_mode: 0u64
+            focus_target: .None
             active_chip_hovered: false
             needs_frame: false
         })
@@ -782,9 +755,13 @@ pub fn PickerMotion.clear_preview_ghost(mut m: PickerMotion) -> Option<ui.ImageI
 }
 
 pub fn PickerMotion.preview_ghost_token(m: PickerMotion) -> Option<u64> {
-    match m.preview_ghost {
-        .Some(g) => .Some(g.token),
-        .None => .None,
+    let .Some(g) = m.preview_ghost else { return Option<u64>.None }
+    match m.ghost_run.get() {
+        .Pending { token, .. } | .Active { token, .. } => match token {
+            .Some(t) => if t == g.token { Option<u64>.Some(t) } else { Option<u64>.None },
+            .None => Option<u64>.None,
+        },
+        .Idle | .Done { .. } => Option<u64>.None,
     }
 }
 
@@ -1020,11 +997,9 @@ pub fn PickerMotion.image_reveal_pose(
 pub fn PickerMotion.note_palette(m: PickerMotion, pal: Palette) -> bool {
     let sig = palette_signature(pal)
     let misc = m.misc.get()
-    let changed = match misc.palette_sig {
-        .Some(prev) => prev != sig,
-        .None => false,
-    }
-    misc.palette_sig = .Some(sig)
+    let changed = misc.palette_ready && misc.palette_sig != sig
+    misc.palette_sig = sig
+    misc.palette_ready = true
     m.misc.set(misc)
     changed
 }
@@ -1042,13 +1017,11 @@ pub fn PickerMotion.note_layout(m: PickerMotion, layout: PickerLayout) -> bool {
         .Trigger => 32u64,
     })
     let misc = m.misc.get()
-    let changed = match misc.layout_mode {
-        .Some(prev) => misc.layout_w != layout.width || misc.layout_h != layout.height || prev != mode,
-        .None => false,
-    }
+    let changed = misc.layout_mode != 0u64
+        && (misc.layout_w != layout.width || misc.layout_h != layout.height || misc.layout_mode != mode)
     misc.layout_w = layout.width
     misc.layout_h = layout.height
-    misc.layout_mode = .Some(mode)
+    misc.layout_mode = mode
     m.misc.set(misc)
     changed
 }

@@ -1083,6 +1083,45 @@ test "image loading minimum holds when image A settles and selection moves to lo
     assert (motion_node_text(w, loading_id) ?? "") == PREVIEW_LOADING_IMAGE
 }
 
+test "failed image keeps the loading minimum before showing the error" {
+    let s = PickerState.new(Palette.fallback())
+    let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
+    entries.push(motion_image_entry(10u64))
+    let results = procheiro_core.SearchResults { entries: move entries, regex_error: .None }
+    s.apply_search(move results, .First)
+    s.pending_search = .None
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Full)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
+    let loading_id = ui.key("window").child("root").child("body").child("preview").child("thumb_state").child("thumb_loading")
+    let error_id = ui.key("window").child("root").child("body").child("preview").child("thumb_state").child("thumb_error")
+    let _ = motion_tick(mut w, mut s, mut sh, 150_000_000u64)
+    assert (motion_node_text(w, loading_id) ?? "") == PREVIEW_LOADING_IMAGE
+    let _ = s.mark_preview_fetching()
+    s.apply_preview(procheiro_core.PreviewInfo {
+        entry: motion_image_entry(10u64)
+        text: .None
+        thumbnail_base64: .Some("AA==")
+        thumbnail_mime: .Some("image/png")
+    })
+    assert s.mark_decode_started(1u64)
+    let failed = s.accept_decode_outcome(procheiro.DecodeOutcome { job_id: 1u64, entry_id: 10u64, image: .None })
+    assert failed is .Failed
+    w.invalidate()
+    let _ = motion_step(mut w, s, mut sh)
+    assert (motion_node_text(w, loading_id) ?? "") == PREVIEW_LOADING_IMAGE
+    assert w.slab.v.decl.find(error_id) is .None
+    let _ = motion_tick(mut w, mut s, mut sh, 300_000_000u64)
+    assert (motion_node_text(w, loading_id) ?? "") == PREVIEW_LOADING_IMAGE
+    assert w.slab.v.decl.find(error_id) is .None
+    let _ = motion_tick(mut w, mut s, mut sh, 449_000_000u64)
+    assert (motion_node_text(w, loading_id) ?? "") == PREVIEW_LOADING_IMAGE
+    let _ = motion_tick(mut w, mut s, mut sh, 450_000_000u64)
+    assert w.slab.v.decl.find(loading_id) is .None
+    assert (motion_node_text(w, error_id) ?? "") == PREVIEW_IMAGE_UNAVAILABLE
+}
+
 test "focus dot snaps visible immediately and regex error fades with its settled token" {
     // Focus dot appears on the input frame in every motion preference; no fade-in.
     for pref in [ui.MotionPref.Full, ui.MotionPref.Reduced, ui.MotionPref.Instant] {
@@ -1456,6 +1495,42 @@ test "image-to-image preview ghost waits for loading then fades under incoming r
     assert motion_style_of(w, reveal).opacity == 1.0
     assert motion_style_of(w, reveal).scale == 1.0
     assert !s.motion.needs_frame()
+}
+
+test "deleting an image during its loading hold clears the outgoing ghost and releases its upload" {
+    let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(2u64)
+    entries.push(motion_image_entry(10u64))
+    entries.push(motion_image_entry(11u64))
+    let s = motion_boot(move entries)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
+    w.prefer(.Full)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
+    let _ = s.mark_preview_fetching()
+    s.apply_preview(procheiro_core.PreviewInfo {
+        entry: motion_image_entry(10u64)
+        text: .None
+        thumbnail_base64: .Some("AA==")
+        thumbnail_mime: .Some("image/png")
+    })
+    assert s.mark_decode_started(1u64)
+    let old_image = ui.ImageId { raw: 7u32 }
+    s.complete_image_upload(old_image, 160.0, 100.0)
+    w.invalidate()
+    let _ = motion_step(mut w, s, mut sh)
+    ui.dispatch_with(mut w, mut s, Msg.Select(1u64), draw_picker, on_picker)
+    w.invalidate()
+    let _ = motion_step(mut w, s, mut sh)
+    assert s.motion.preview_ghost is .Some(_)
+
+    s.apply_delete_result(11u64, true)
+    w.invalidate()
+    let _ = motion_step(mut w, s, mut sh)
+    assert s.motion.preview_ghost is .None
+    let stale = s.take_stale_images()
+    let released = false
+    for image in stale { if image == old_image { released = true } }
+    assert released
 }
 
 test "key repeat snaps selection and text preview with no outgoing preview ghost" {
