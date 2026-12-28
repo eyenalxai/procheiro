@@ -1,0 +1,137 @@
+namespace procheiro_dev_tests
+
+priv fn ids(result: procheiro_dev.FakeSearchResult) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity<u64>(result.entries.len())
+    for entry in result.entries {
+        out.push(entry.id)
+    }
+    out
+}
+
+priv fn search(query: str) -> procheiro_dev.FakeSearchResult {
+    procheiro_dev.fake_search(
+        query,
+        procheiro_core.SearchPatternMode.Fuzzy,
+        procheiro_core.SearchCaseMode.Smart,
+    )
+}
+
+test "fake daemon fixtures keep ids, kinds, previews, and pinned state" {
+    let entries = procheiro_dev.fake_entries()
+    assert entries.len() == 4u64
+    assert entries[0u64].id == 1u64
+    assert entries[0u64].kind is procheiro_core.EntryKind.Text
+    assert entries[0u64].preview == "git status --short"
+    assert !entries[0u64].pinned
+    assert entries[1u64].id == 2u64
+    assert entries[1u64].kind is procheiro_core.EntryKind.Url
+    assert entries[1u64].preview == "https://example.com/docs/picker"
+    assert entries[2u64].id == 3u64
+    assert entries[2u64].kind is procheiro_core.EntryKind.Image
+    assert entries[2u64].pinned
+    assert entries[3u64].id == 4u64
+    assert entries[3u64].preview == "git rebase -i origin/main"
+    assert entries[3u64].app_id == .Some("foot")
+    assert procheiro_dev.FAKE_PNG_BASE64.starts_with("iVBORw0KGgo")
+}
+
+test "fake daemon search applies typed filters, negation, and fixture order" {
+    let all = search("")
+    assert ids(all) == [1u64, 2u64, 3u64, 4u64]
+    let git = search("git")
+    assert ids(git) == [1u64, 4u64]
+    let urls = search("type:url")
+    assert ids(urls) == [2u64]
+    let texts = search("type:text")
+    assert ids(texts) == [1u64, 4u64]
+    let images = search("type:image")
+    assert ids(images) == [3u64]
+    let not_text = search("-type:text")
+    assert ids(not_text) == [2u64, 3u64]
+    let not_url = search("-type:url")
+    assert ids(not_url) == [1u64, 3u64, 4u64]
+    let pinned = search("is:pinned")
+    assert ids(pinned) == [3u64]
+    let unpinned = search("-is:pinned")
+    assert ids(unpinned) == [1u64, 2u64, 4u64]
+    let none = search("type:text is:pinned")
+    assert none.entries.len() == 0u64
+    assert none.issue is .None
+    let combined = search("type:text git")
+    assert ids(combined) == [1u64, 4u64]
+    let literal_negated = search("-git")
+    assert literal_negated.entries.len() == 0u64
+    let unknown = search("type:bogus")
+    assert unknown.entries.len() == 0u64
+    assert unknown.issue == .Some("unknown type filter: bogus")
+    let file_kind = search("type:file")
+    assert file_kind.entries.len() == 0u64
+    assert file_kind.issue is .None
+}
+
+test "fake daemon search honors smart, insensitive, and sensitive cases" {
+    let smart = search("GIT")
+    assert ids(smart) == [1u64, 4u64]
+    let insensitive = procheiro_dev.fake_search(
+        "GIT",
+        procheiro_core.SearchPatternMode.Fuzzy,
+        procheiro_core.SearchCaseMode.Insensitive,
+    )
+    assert ids(insensitive) == [1u64, 4u64]
+    let sensitive = procheiro_dev.fake_search(
+        "GIT",
+        procheiro_core.SearchPatternMode.Fuzzy,
+        procheiro_core.SearchCaseMode.Sensitive,
+    )
+    assert sensitive.entries.len() == 0u64
+    let literal = procheiro_dev.fake_search(
+        "git status",
+        procheiro_core.SearchPatternMode.Fuzzy,
+        procheiro_core.SearchCaseMode.Sensitive,
+    )
+    assert ids(literal) == [1u64]
+    let url = search("example.com/docs")
+    assert ids(url) == [2u64]
+}
+
+test "fake daemon regex mode matches and reports invalid patterns" {
+    let regex_lower = procheiro_dev.fake_search(
+        "^git",
+        procheiro_core.SearchPatternMode.Regex,
+        procheiro_core.SearchCaseMode.Smart,
+    )
+    assert ids(regex_lower) == [1u64, 4u64]
+    assert regex_lower.issue is .None
+    let regex_smart_upper = procheiro_dev.fake_search(
+        "^GIT",
+        procheiro_core.SearchPatternMode.Regex,
+        procheiro_core.SearchCaseMode.Smart,
+    )
+    assert regex_smart_upper.entries.len() == 0u64
+    let regex_insensitive = procheiro_dev.fake_search(
+        "^GIT",
+        procheiro_core.SearchPatternMode.Regex,
+        procheiro_core.SearchCaseMode.Insensitive,
+    )
+    assert ids(regex_insensitive) == [1u64, 4u64]
+    let regex_dot = procheiro_dev.fake_search(
+        "rebase.*main",
+        procheiro_core.SearchPatternMode.Regex,
+        procheiro_core.SearchCaseMode.Sensitive,
+    )
+    assert ids(regex_dot) == [4u64]
+    let invalid = procheiro_dev.fake_search(
+        "[",
+        procheiro_core.SearchPatternMode.Regex,
+        procheiro_core.SearchCaseMode.Smart,
+    )
+    assert invalid.entries.len() == 0u64
+    assert invalid.issue is .Some(_)
+    let filtered_none = procheiro_dev.fake_search(
+        "type:file [",
+        procheiro_core.SearchPatternMode.Regex,
+        procheiro_core.SearchCaseMode.Smart,
+    )
+    assert filtered_none.entries.len() == 0u64
+    assert filtered_none.issue is .None
+}

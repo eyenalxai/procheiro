@@ -771,6 +771,32 @@ priv fn empty_query_search(collapsed: [SearchDoc], matching: [u64], options: Sea
     SearchResult { entries, issue: .None }
 }
 
+/// Regex matching failure with a bounded diagnostic.
+@derive(std.Eq, Show)
+pub struct RegexMatchError {
+    pub message: str
+}
+
+/// Matches one regex pattern against text, optionally ASCII/Unicode case-folded with `(?i)`.
+/// Used by search and the fake developer daemon so both share one regex engine.
+pub fn match_regex(pattern: str, text: str, fold: bool) -> Result<bool, RegexMatchError> {
+    let full: str = if fold { "(?i)${pattern}" } else { pattern.clone() }
+    if full.len() > REGEX_MAX_PATTERN_BYTES {
+        return .Err(RegexMatchError {
+            message: "regex pattern too long (limit ${REGEX_MAX_PATTERN_BYTES} bytes)",
+        })
+    }
+    let matcher: regex.Matcher = try {
+        regex.Matcher.compile(full, regex.CompileOptions { budget: regex.BudgetMode.ConstBounded })?
+    } catch {
+        err => {
+            let msg: str = cap_utf8_bytes("regex error at byte ${err.from}: ${err.why}", MAX_ERROR_MESSAGE_BYTES)
+            return .Err(RegexMatchError { message: msg })
+        },
+    }
+    .Ok(regex.is_match(matcher, text))
+}
+
 priv fn regex_fold(pattern: str, mode: fuzzy.CaseMode) -> bool {
     match mode {
         .Sensitive => false,

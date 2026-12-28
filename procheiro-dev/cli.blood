@@ -1,0 +1,417 @@
+/// Pure argument parsing and trace/size helpers for the Procheiro developer tool.
+namespace procheiro_dev
+
+/// Command-line validation failure. An empty `message` means print usage only.
+@derive(std.Eq, Show)
+pub struct ArgError {
+    pub message: str
+}
+
+/// Parsed `preview` options with defaults resolved by the caller.
+@derive(std.Eq, Show)
+pub struct PreviewOptions {
+    pub out: Option<str>
+    pub picker_width: u32
+    pub picker_height: u32
+    pub explicit_size: bool
+    pub type_text: Option<str>
+    pub key: Option<str>
+    pub help: bool
+}
+
+/// Parsed structured picker startup trace line.
+@derive(std.Eq, Show)
+pub struct PickerTrace {
+    pub theme: str
+    pub font_set: str
+    pub motion: str
+    pub logical_w: u32
+    pub logical_h: u32
+    pub physical_w: u32
+    pub physical_h: u32
+}
+
+/// Strips leading zeros from a positive decimal dimension and rejects zero,
+/// non-digits, and values longer than nine significant digits.
+pub fn parse_positive_dimension(raw: str) -> Option<u32> {
+    if raw.is_empty() {
+        return .None
+    }
+    let start: u64 = 0u64
+    while start < raw.len() && raw.byte(start) == 48u8 {
+        start += 1u64
+    }
+    if start >= raw.len() {
+        return .None
+    }
+    if raw.len() - start > 9u64 {
+        return .None
+    }
+    let value: u64 = 0u64
+    for i in start..raw.len() {
+        let c: u8 = raw.byte(i)
+        if c < 48u8 || c > 57u8 {
+            return .None
+        }
+        value = value * 10u64 + (c - 48u8).to_u64()
+    }
+    if value == 0u64 || value > 4294967295u64 {
+        return .None
+    }
+    .Some(value.to_u32())
+}
+
+/// Parses one `WxH` pair of positive dimensions.
+pub fn parse_size_pair(raw: str) -> Option<(u32, u32)> {
+    let x_pos: u64 = 0u64
+    let found = for i in 0..raw.len() {
+        if raw.byte(i) == 120u8 {
+            x_pos = i
+            break true
+        }
+    } else {
+        false
+    }
+    if !found {
+        return .None
+    }
+    let height_raw: str = raw[x_pos + 1u64..raw.len()].clone()
+    for i in 0..height_raw.len() {
+        if height_raw.byte(i) == 120u8 {
+            return .None
+        }
+    }
+    let width: u32 = match parse_positive_dimension(raw[0u64..x_pos].clone()) {
+        .Some(value) => value,
+        .None => return .None,
+    }
+    let height: u32 = match parse_positive_dimension(height_raw) {
+        .Some(value) => value,
+        .None => return .None,
+    }
+    .Some((width, height))
+}
+
+/// Parses `preview` command arguments. Conflicting size forms fail with the
+/// same messages the former shell helper printed.
+pub fn parse_preview_options(args: [str]) -> Result<PreviewOptions, ArgError> {
+    let out: Option<str> = .None
+    let picker_width: u32 = 720u32
+    let picker_height: u32 = 480u32
+    let has_size: bool = false
+    let width: Option<u32> = .None
+    let height: Option<u32> = .None
+    let type_text: Option<str> = .None
+    let key: Option<str> = .None
+    let i: u64 = 0u64
+    while i < args.len() {
+        let arg: str = args[i]
+        if arg == "-o" {
+            if i + 1u64 >= args.len() {
+                return .Err(ArgError { message: "" })
+            }
+            out = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if arg == "--size" {
+            if i + 1u64 >= args.len() {
+                return .Err(ArgError { message: "" })
+            }
+            let raw: str = args[i + 1u64].clone()
+            match parse_size_pair(raw) {
+                .Some(pair) => {
+                    picker_width = pair.0
+                    picker_height = pair.1
+                    has_size = true
+                },
+                .None => return .Err(ArgError { message: "invalid size: ${raw} (expected WxH positive integers)" }),
+            }
+            i += 2u64
+        } else if arg == "--width" {
+            if i + 1u64 >= args.len() {
+                return .Err(ArgError { message: "" })
+            }
+            let raw: str = args[i + 1u64].clone()
+            match parse_positive_dimension(raw) {
+                .Some(value) => width = .Some(value),
+                .None => return .Err(ArgError { message: "invalid width: ${raw} (expected positive integer)" }),
+            }
+            i += 2u64
+        } else if arg == "--height" {
+            if i + 1u64 >= args.len() {
+                return .Err(ArgError { message: "" })
+            }
+            let raw: str = args[i + 1u64].clone()
+            match parse_positive_dimension(raw) {
+                .Some(value) => height = .Some(value),
+                .None => return .Err(ArgError { message: "invalid height: ${raw} (expected positive integer)" }),
+            }
+            i += 2u64
+        } else if arg == "--type" {
+            if i + 1u64 >= args.len() {
+                return .Err(ArgError { message: "" })
+            }
+            type_text = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if arg == "--key" {
+            if i + 1u64 >= args.len() {
+                return .Err(ArgError { message: "" })
+            }
+            key = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if arg == "-h" || arg == "--help" {
+            return .Ok(PreviewOptions {
+                out
+                picker_width
+                picker_height
+                explicit_size: has_size
+                type_text
+                key
+                help: true
+            })
+        } else {
+            return .Err(ArgError { message: "unknown argument: ${arg}" })
+        }
+    }
+    if has_size && (width is .Some(_) || height is .Some(_)) {
+        return .Err(ArgError { message: "--size cannot be combined with --width or --height" })
+    }
+    let has_width: bool = width is .Some(_)
+    let has_height: bool = height is .Some(_)
+    if has_width != has_height {
+        return .Err(ArgError { message: "--width and --height must be provided together" })
+    }
+    let explicit_size: bool = has_size || has_width
+    if has_width {
+        match width {
+            .Some(value) => picker_width = value,
+            .None => (),
+        }
+        match height {
+            .Some(value) => picker_height = value,
+            .None => (),
+        }
+    }
+    .Ok(PreviewOptions {
+        out
+        picker_width
+        picker_height
+        explicit_size
+        type_text
+        key
+        help: false
+    })
+}
+
+/// Parsed launch options for `build` / `check` workflows.
+@derive(std.Eq, Show)
+pub struct BuildOptions {
+    pub out: Option<str>
+    pub check: bool
+    pub verify: bool
+    pub gallery: bool
+    pub compositor: bool
+    pub help: bool
+}
+
+/// Parses `build` flags, preserving legacy conflict errors and exit behavior.
+pub fn parse_build_options(args: [str]) -> Result<BuildOptions, ArgError> {
+    let out: Option<str> = .None
+    let check: bool = false
+    let verify: bool = false
+    let gallery: bool = false
+    let compositor: bool = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let arg: str = args[i]
+        if arg == "-o" {
+            if i + 1u64 >= args.len() {
+                return .Err(ArgError { message: "USAGE" })
+            }
+            out = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else if arg == "--check" {
+            check = true
+            i += 1u64
+        } else if arg == "--verify" {
+            verify = true
+            i += 1u64
+        } else if arg == "--gallery" {
+            gallery = true
+            i += 1u64
+        } else if arg == "--compositor" {
+            compositor = true
+            i += 1u64
+        } else if arg == "-h" || arg == "--help" {
+            return .Ok(BuildOptions { out, check, verify, gallery, compositor, help: true })
+        } else {
+            return .Err(ArgError { message: "unknown argument: ${arg}" })
+        }
+    }
+    if gallery && (check || verify) {
+        return .Err(ArgError { message: "--gallery cannot be combined with --check or --verify" })
+    }
+    if compositor && (check || verify || gallery) {
+        return .Err(ArgError { message: "--compositor cannot be combined with --check, --verify, or --gallery" })
+    }
+    if check && verify {
+        return .Err(ArgError { message: "--check and --verify are mutually exclusive" })
+    }
+    if gallery && out is .Some(_) {
+        return .Err(ArgError { message: "-o cannot be used with --gallery; set PROCHEIRO_GALLERY_OUT instead" })
+    }
+    if check && out is .Some(_) {
+        return .Err(ArgError { message: "-o cannot be used with --check" })
+    }
+    .Ok(BuildOptions { out, check, verify, gallery, compositor, help: false })
+}
+
+/// Parses `gallery` command arguments (`-o DIR` only).
+pub fn parse_gallery_out(args: [str]) -> Result<Option<str>, ArgError> {
+    if args.len() == 0u64 {
+        return .Ok(.None)
+    }
+    if args.len() == 2u64 && args[0u64] == "-o" {
+        return .Ok(.Some(args[1u64].clone()))
+    }
+    .Err(ArgError { message: "USAGE" })
+}
+
+priv fn trace_u32(raw: str) -> Option<u32> {
+    if raw.is_empty() || raw.len() > 10u64 {
+        return .None
+    }
+    let value: u64 = 0u64
+    for i in 0..raw.len() {
+        let c: u8 = raw.byte(i)
+        if c < 48u8 || c > 57u8 {
+            return .None
+        }
+        value = value * 10u64 + (c - 48u8).to_u64()
+        if value > 4294967295u64 {
+            return .None
+        }
+    }
+    .Some(value.to_u32())
+}
+
+priv fn trace_value(token: str, prefix: str) -> Option<str> {
+    if !token.starts_with(prefix) {
+        return .None
+    }
+    .Some(token[prefix.len()..token.len()].clone())
+}
+
+/// Structurally parses one picker startup trace line with no regex dependency.
+pub fn parse_picker_trace_line(line: str) -> Option<PickerTrace> {
+    let parts: Vec<str> = std.text.split_whitespace(line.trim())
+    if parts.len() < 11u64 {
+        return .None
+    }
+    if parts[0u64] != "picker:" || parts[1u64] != "layer_shell=true" {
+        return .None
+    }
+    let theme: str = match trace_value(parts[2u64], "theme=") {
+        .Some(value) if value == "fallback" || value == "omarchy" => value,
+        _ => return .None,
+    }
+    if parts[3u64] != "contrast_ok=true" {
+        return .None
+    }
+    let font_set: str = match trace_value(parts[4u64], "font_set=") {
+        .Some(value) if value == "geist" || value == "builtin" => value,
+        _ => return .None,
+    }
+    let motion: str = match trace_value(parts[5u64], "motion=") {
+        .Some(value) if value == "full" || value == "reduced" || value == "instant" => value,
+        _ => return .None,
+    }
+    if parts[6u64] != "rendered_pairs=ok" {
+        return .None
+    }
+    let logical_w: u32 = match trace_value(parts[7u64], "logical_w=") {
+        .Some(raw) => match trace_u32(raw) {
+            .Some(value) if value > 0u32 => value,
+            _ => return .None,
+        },
+        .None => return .None,
+    }
+    let logical_h: u32 = match trace_value(parts[8u64], "logical_h=") {
+        .Some(raw) => match trace_u32(raw) {
+            .Some(value) if value > 0u32 => value,
+            _ => return .None,
+        },
+        .None => return .None,
+    }
+    let physical_w: u32 = match trace_value(parts[9u64], "physical_w=") {
+        .Some(raw) => match trace_u32(raw) {
+            .Some(value) if value > 0u32 => value,
+            _ => return .None,
+        },
+        .None => return .None,
+    }
+    let physical_h: u32 = match trace_value(parts[10u64], "physical_h=") {
+        .Some(raw) => match trace_u32(raw) {
+            .Some(value) if value > 0u32 => value,
+            _ => return .None,
+        },
+        .None => return .None,
+    }
+    .Some(PickerTrace {
+        theme
+        font_set
+        motion
+        logical_w
+        logical_h
+        physical_w
+        physical_h
+    })
+}
+
+/// True when `text` contains a valid picker trace matching the requested
+/// logical and physical picker dimensions.
+pub fn text_has_picker_trace(text: str, width: u32, height: u32) -> bool {
+    for line in text.lines() {
+        if parse_picker_trace_line(line) is .Some(trace) {
+            if trace.logical_w == width
+                && trace.logical_h == height
+                && trace.physical_w == width
+                && trace.physical_h == height {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Inserts spaces after JSON `:` and `,` separators outside strings so command
+/// logs match the former Python `json.dumps` formatting.
+pub fn space_json(text: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len() + 16u64)
+    let in_string: bool = false
+    let escaped: bool = false
+    let i: u64 = 0u64
+    while i < text.len() {
+        let b: u8 = text.byte(i)
+        out.push_byte(b)
+        if in_string {
+            if escaped {
+                escaped = false
+            } else if b == 92u8 {
+                escaped = true
+            } else if b == 34u8 {
+                in_string = false
+            }
+        } else if b == 34u8 {
+            in_string = true
+        } else if b == 58u8 || b == 44u8 {
+            if i + 1u64 < text.len() {
+                let next: u8 = text.byte(i + 1u64)
+                if next != 32u8 {
+                    out.push_byte(32u8)
+                }
+            }
+        }
+        i += 1u64
+    }
+    out.to_str() ?? text.clone()
+}

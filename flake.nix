@@ -26,6 +26,8 @@
             default = procheiro.package;
             inherit blood;
             deps = procheiro.deps;
+            dev = procheiro.procheiroDev;
+            "procheiro-dev" = procheiro.procheiroDev;
           };
 
           devShells.default = procheiro.devShell;

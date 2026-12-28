@@ -1,0 +1,513 @@
+/// Isolated workspace staging, prerequisite checks, package checks, builds, and
+/// headless gallery rendering.
+namespace procheiro_dev
+
+/// Temporary isolated workspace root and workspace directory.
+pub struct Stage {
+    pub work: str
+    pub ws: str
+}
+
+pub fn build_usage() -> str {
+    "usage: procheiro-dev build [-o OUT] [--check] [--verify] [--gallery] [--compositor]\n"
+}
+
+pub fn gallery_usage() -> str {
+    "usage: procheiro-dev gallery [-o DIR]\n"
+}
+
+pub fn require_blood() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if !binary_available("blood") {
+        say_err("missing blood on PATH (run inside 'nix develop')")
+        return false
+    }
+    true
+}
+
+pub fn require_toolchain(need_src: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if !require_blood() {
+        return false
+    }
+    let cc: str = env_or("BLOOD_CC", "")
+    if cc.is_empty() {
+        say_err("missing BLOOD_CC; run inside 'nix develop' or set BLOOD_CC to an executable compiler wrapper")
+        return false
+    }
+    if !is_executable_file(cc) {
+        say_err("BLOOD_CC is not executable: ${cc}")
+        return false
+    }
+    if need_src {
+        let src: str = env_or("BLOOD_SRC", "")
+        if src.is_empty() {
+            say_err("missing BLOOD_SRC; run inside 'nix develop' or set BLOOD_SRC to a Blood v0.0.24 source checkout")
+            return false
+        }
+        let pkg_root: str = std.path.join(src, "pkg")
+        for name in ["ui", "abi", "color", "gpu", "motion", "toml"] {
+            if !dir_exists(std.path.join(pkg_root, name)) {
+                say_err("BLOOD_SRC=${src} has no pkg/${name}")
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// Stages the isolated workspace from `repo` and, for normal builds, the pinned
+/// Blood source packages at BLOOD_SRC. Returns `None` after printing a diagnostic.
+pub fn stage_workspace(
+    repo: str,
+    compositor_only: bool,
+) -> Option<Stage> needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Random,
+    std.sys.Clock,
+    std.sys.Process,
+} {
+    let base: str = build_temp_base()
+    let work_opt: Option<str> = make_temp_dir(base, "procheiro-build.")
+    let .Some(work) = work_opt else {
+        say_err("cannot create temporary workspace under ${base}")
+        return .None
+    }
+    let ws: str = std.path.join(work, "ws")
+    let src: str = env_or("BLOOD_SRC", "")
+    let staged: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.create_dir_mode(ws, 0o700u32)?
+        if compositor_only {
+            copy_tree(
+                std.path.join(repo, "procheiro-wayland"),
+                std.path.join(ws, "procheiro-wayland"),
+                true,
+            )?
+            copy_tree(
+                std.path.join(repo, "procheiro-compositor"),
+                std.path.join(ws, "procheiro-compositor"),
+                true,
+            )?
+            chmod_tree_writable(ws)
+            std.sys.write_text(
+                std.path.join(ws, "workspace.blood"),
+                "Workspace {\n    members: [\"procheiro-wayland\", \"procheiro-compositor\"]\n}\n",
+            )?
+        } else {
+            let pkg_dst: str = std.path.join(ws, "pkg")
+            std.sys.Fs.create_dir_mode(pkg_dst, 0o700u32)?
+            let pkg_root: str = std.path.join(src, "pkg")
+            for name in ["abi", "color", "gpu", "motion", "ui", "toml"] {
+                copy_tree(
+                    std.path.join(pkg_root, name),
+                    std.path.join(pkg_dst, name),
+                    false,
+                )?
+            }
+            let members: str = "\"procheiro-core\", \"procheiro-wayland\", \"procheiro-compositor\", \"procheiro\", \"procheiro-dev\", \"pkg/abi\", \"pkg/color\", \"pkg/gpu\", \"pkg/motion\", \"pkg/ui\", \"pkg/ui/authority\", \"pkg/ui/doc\", \"pkg/ui/handoff\", \"pkg/ui/render_plan\", \"pkg/ui/tokens\", \"pkg/toml\""
+            if dir_exists(std.path.join(pkg_root, "verify")) {
+                copy_tree(
+                    std.path.join(pkg_root, "verify"),
+                    std.path.join(pkg_dst, "verify"),
+                    false,
+                )?
+                members.push(", \"pkg/verify\"")
+            }
+            for name in ["procheiro-core", "procheiro-wayland", "procheiro-compositor", "procheiro", "procheiro-dev"] {
+                copy_tree(
+                    std.path.join(repo, name),
+                    std.path.join(ws, name),
+                    true,
+                )?
+            }
+            let _ = std.sys.Fs.copy_file(
+                std.path.join(repo, "package.lock"),
+                std.path.join(ws, "package.lock"),
+            )?
+            chmod_tree_writable(ws)
+            std.sys.write_text(
+                std.path.join(ws, "workspace.blood"),
+                "Workspace {\n    members: [${members}]\n    grants: [\n        Grant { via: [\"sql.sqlite\", \"bsqlite\"], caps: [.Clock, .Fs, .Stdio] }\n    ]\n}\n",
+            )?
+        }
+        .Ok(())
+    } catch {
+        error => .Err(error),
+    }
+    match staged {
+        .Ok(_) => .Some(Stage { work, ws }),
+        .Err(error) => {
+            say_err("workspace staging failed: ${std.sys.IoKind.message(error.kind)} ${error.path}")
+            remove_tree_force(work)
+            .None
+        },
+    }
+}
+
+fn blood_command(
+    args: [str],
+    cwd: str,
+    unset: [str],
+    set_env: [(str, str)],
+) -> std.sys.Command needs { std.sys.Env } {
+    let cmd: std.sys.Command = make_command("blood", args)
+    std.sys.in_dir(mut cmd, cwd)
+    set_command_environment(mut cmd, unset, set_env)
+    cmd
+}
+
+fn run_blood(
+    args: [str],
+    cwd: str,
+    unset: [str],
+    set_env: [(str, str)],
+) -> u8 needs { std.sys.Env, std.sys.Process } {
+    let cmd: std.sys.Command = blood_command(args, cwd, unset, set_env)
+    run_inherited(mut cmd)
+}
+
+fn run_blood_quiet(
+    args: [str],
+    cwd: str,
+    unset: [str],
+    set_env: [(str, str)],
+) -> u8 needs { std.sys.Env, std.sys.Process } {
+    let cmd: std.sys.Command = blood_command(args, cwd, unset, set_env)
+    run_quiet_stdout(mut cmd)
+}
+
+fn resolve_out(explicit: Option<str>, repo: str, default_rel: str) -> Option<str> needs { std.sys.Fs } {
+    match explicit {
+        .Some(value) => abs_from_cwd(value),
+        .None => .Some(std.path.join(repo, default_rel)),
+    }
+}
+
+fn gallery_out_path(repo: str, explicit: Option<str>) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    match explicit {
+        .Some(value) => abs_from_cwd(value),
+        .None => match std.sys.Env.var_non_empty("PROCHEIRO_GALLERY_OUT") {
+            .Some(value) => abs_from_cwd(value),
+            .None => .Some(std.path.join(repo, "bin/ui-gallery")),
+        },
+    }
+}
+
+pub fn render_gallery(repo: str, out_dir: str) -> u8 needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+} {
+    let manifest_path: str = std.path.join(repo, procheiro_core.GALLERY_MANIFEST_REL_PATH)
+    let captures: Vec<procheiro_core.GalleryCapture> = match procheiro_core.load_gallery_manifest_at(manifest_path) {
+        .Ok(value) => value,
+        .Err(error) => {
+            say_err(error.message)
+            return 1u8
+        },
+    }
+    if !require_toolchain(true) {
+        return 2u8
+    }
+    let stage_opt: Option<Stage> = stage_workspace(repo, false)
+    let .Some(stage) = stage_opt else {
+        return 1u8
+    }
+    defer remove_tree_force(stage.work)
+    let make_result: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.make_dir_all(out_dir)?
+        .Ok(())
+    } catch {
+        error => .Err(error),
+    }
+    if make_result is .Err(error) {
+        say_err("cannot create gallery output directory ${out_dir}: ${std.sys.IoKind.message(error.kind)}")
+        return 1u8
+    }
+    let list_opt: Option<Vec<std.sys.DirEntry>> = try {
+        .Some(std.sys.Fs.list(out_dir)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    if list_opt is .Some(entries) {
+        for entry in entries {
+            if entry.name.ends_with(".png") {
+                let removed: Result<(), std.sys.IoError> = try {
+                    std.sys.Fs.remove(std.path.join(out_dir, entry.name))?
+                    .Ok(())
+                } catch {
+                    error => .Err(error),
+                }
+                let _ = removed
+            }
+        }
+    }
+    let cc: str = env_or("BLOOD_CC", "")
+    let blood_args: [str; 5] = ["test", "procheiro", "-k", "gallery", "--show-output"]
+    let env_set: [(str, str); 4] = [
+        ("PROCHEIRO_GALLERY_OUT", out_dir.clone()),
+        ("BLOOD_NO_VERDICT_CACHE", "1"),
+        ("BLOOD_JOBS", "1"),
+        ("BLOOD_CC", cc),
+    ]
+    let rc: u8 = run_blood(blood_args, stage.ws, ["WAYLAND_DISPLAY", "DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE"], env_set)
+    if rc != 0u8 {
+        return rc
+    }
+    match procheiro_core.verify_gallery_output(out_dir, captures.view_of()) {
+        .Ok(paths) => {
+            for path in paths {
+                say("${path}\n")
+            }
+            0u8
+        },
+        .Err(error) => {
+            say_err(error.message)
+            1u8
+        },
+    }
+}
+
+pub fn build_compositor(repo: str, out: str) -> u8 needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+} {
+    if !require_toolchain(false) {
+        return 2u8
+    }
+    let stage_opt: Option<Stage> = stage_workspace(repo, true)
+    let .Some(stage) = stage_opt else {
+        return 1u8
+    }
+    defer remove_tree_force(stage.work)
+    let built_path: str = std.path.join(stage.work, "procheiro-compositor")
+    let cc: str = env_or("BLOOD_CC", "")
+    let blood_args: [str; 4] = ["build", "procheiro-compositor", "-o", built_path.clone()]
+    let env_set: [(str, str); 1] = [("BLOOD_CC", cc)]
+    let rc: u8 = run_blood(blood_args, stage.ws, [], env_set)
+    if rc != 0u8 {
+        say_err("procheiro-compositor build failed")
+        return 1u8
+    }
+    if !is_executable_file(built_path) {
+        say_err("compositor build did not produce an executable")
+        return 1u8
+    }
+    let copied: Result<(), std.sys.IoError> = try {
+        copy_executable(built_path, out)?
+        .Ok(())
+    } catch {
+        error => .Err(error),
+    }
+    if copied is .Err(error) {
+        say_err("cannot install procheiro-compositor: ${std.sys.IoKind.message(error.kind)} ${error.path}")
+        return 1u8
+    }
+    say("procheiro-compositor built: ${out}\n")
+    0u8
+}
+
+pub fn build_normal(repo: str, options: BuildOptions, out: str, announce: bool) -> u8 needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+} {
+    if !require_toolchain(true) {
+        return 2u8
+    }
+    let stage_opt: Option<Stage> = stage_workspace(repo, false)
+    let .Some(stage) = stage_opt else {
+        return 1u8
+    }
+    defer remove_tree_force(stage.work)
+    let cc: str = env_or("BLOOD_CC", "")
+    let blood_src: str = env_or("BLOOD_SRC", "")
+    if options.check || options.verify {
+        say("== health: procheiro workspace=${stage.ws} blood_src=${blood_src}\n")
+        let env_set: [(str, str); 1] = [("BLOOD_CC", cc.clone())]
+        for target in ["procheiro", "procheiro-compositor"] {
+            let check_args: [str; 2] = ["check", target.clone()]
+            let rc: u8 = run_blood(check_args, stage.ws, [], env_set)
+            if rc != 0u8 {
+                return rc
+            }
+        }
+        for target in ["procheiro", "procheiro-compositor"] {
+            let test_args: [str; 2] = ["test", target.clone()]
+            let rc: u8 = run_blood(test_args, stage.ws, [], env_set)
+            if rc != 0u8 {
+                return rc
+            }
+        }
+        for target in ["procheiro", "procheiro-compositor"] {
+            let lint_args: [str; 2] = ["lint", target.clone()]
+            let rc: u8 = run_blood(lint_args, stage.ws, [], env_set)
+            if rc != 0u8 {
+                return rc
+            }
+        }
+        if options.check {
+            say("procheiro checks ok\n")
+            return 0u8
+        }
+    }
+    let built_path: str = std.path.join(stage.work, "procheiro")
+    let blood_args: [str; 4] = ["build", "procheiro", "-o", built_path.clone()]
+    let env_set: [(str, str); 1] = [("BLOOD_CC", cc)]
+    let rc: u8 = if announce {
+        run_blood(blood_args, stage.ws, [], env_set)
+    } else {
+        run_blood_quiet(blood_args, stage.ws, [], env_set)
+    }
+    if rc != 0u8 {
+        say_err("procheiro build failed")
+        return 1u8
+    }
+    if !is_executable_file(built_path) {
+        say_err("procheiro build did not produce an executable")
+        return 1u8
+    }
+    let copied: Result<(), std.sys.IoError> = try {
+        copy_executable(built_path, out)?
+        .Ok(())
+    } catch {
+        error => .Err(error),
+    }
+    if copied is .Err(error) {
+        say_err("cannot install procheiro: ${std.sys.IoKind.message(error.kind)} ${error.path}")
+        return 1u8
+    }
+    if announce {
+        say("procheiro built: ${out}\n")
+    }
+    0u8
+}
+
+pub fn cmd_build(repo: str, args: [str]) -> u8 needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+} {
+    let options: BuildOptions = match parse_build_options(args) {
+        .Ok(value) => value,
+        .Err(error) => {
+            if error.message.is_empty() || error.message == "USAGE" {
+                say_err(build_usage().clone())
+            } else {
+                say_err(error.message)
+                say_err(build_usage().clone())
+            }
+            return 2u8
+        },
+    }
+    if options.help {
+        say(build_usage())
+        return 0u8
+    }
+    if options.gallery {
+        let out_opt: Option<str> = gallery_out_path(repo, .None)
+        let .Some(out_dir) = out_opt else {
+            say_err("cannot resolve gallery output directory")
+            return 2u8
+        }
+        return render_gallery(repo, out_dir)
+    }
+    if options.compositor {
+        let out_opt: Option<str> = resolve_out(options.out, repo, "bin/procheiro-compositor")
+        let .Some(out) = out_opt else {
+            say_err("cannot resolve output path")
+            return 2u8
+        }
+        return build_compositor(repo, out)
+    }
+    let out_opt: Option<str> = resolve_out(options.out, repo, "bin/procheiro")
+    let .Some(out) = out_opt else {
+        say_err("cannot resolve output path")
+        return 2u8
+    }
+    build_normal(repo, options, out, true)
+}
+
+pub fn cmd_gallery(repo: str, args: [str]) -> u8 needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+} {
+    let explicit: Option<str> = match parse_gallery_out(args) {
+        .Ok(value) => value,
+        .Err(_) => {
+            say_err(gallery_usage().clone())
+            return 2u8
+        },
+    }
+    let out_opt: Option<str> = gallery_out_path(repo, explicit)
+    let .Some(out_dir) = out_opt else {
+        say_err("cannot resolve gallery output directory")
+        return 2u8
+    }
+    render_gallery(repo, out_dir)
+}
+
+pub fn cmd_check(repo: str, args: [str]) -> u8 needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+} {
+    if !args.is_empty() {
+        say_err("check accepts no arguments")
+        return 2u8
+    }
+    if !require_blood() {
+        return 2u8
+    }
+    say("== core checks: procheiro-core\n")
+    let check_cmd: std.sys.Command = make_command("blood", ["check"])
+    std.sys.in_dir(mut check_cmd, repo)
+    let rc1: u8 = run_inherited(mut check_cmd)
+    if rc1 != 0u8 {
+        return rc1
+    }
+    let test_cmd: std.sys.Command = make_command("blood", ["test"])
+    std.sys.in_dir(mut test_cmd, repo)
+    let rc2: u8 = run_inherited(mut test_cmd)
+    if rc2 != 0u8 {
+        return rc2
+    }
+    let lint_cmd: std.sys.Command = make_command("blood", ["lint"])
+    std.sys.in_dir(mut lint_cmd, repo)
+    let rc3: u8 = run_inherited(mut lint_cmd)
+    if rc3 != 0u8 {
+        return rc3
+    }
+    if env_or("PROCHEIRO_CORE_ONLY", "") == "1" {
+        say("verify ok: core checks\n")
+        return 0u8
+    }
+    say("== package checks: procheiro\n")
+    let options = BuildOptions { out: .None, check: true, verify: false, gallery: false, compositor: false, help: false }
+    let rc4: u8 = build_normal(repo, options, "", true)
+    if rc4 != 0u8 {
+        return rc4
+    }
+    say("verify ok: core and procheiro checks\n")
+    0u8
+}

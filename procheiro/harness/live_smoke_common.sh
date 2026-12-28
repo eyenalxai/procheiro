@@ -5,6 +5,19 @@
 BLOOD_SRC="${BLOOD_SRC:-}"
 BLOOD_CC="${BLOOD_CC:-}"
 PROCHEIRO_BIN="${PROCHEIRO_BIN:-}"
+PROCHEIRO_REPO_ROOT="${PROCHEIRO_REPO_ROOT:-$ROOT}"
+export PROCHEIRO_REPO_ROOT
+
+procheiro_dev_cmd() {
+    if [ -n "${PROCHEIRO_DEV_BIN:-}" ]; then
+        "$PROCHEIRO_DEV_BIN" "$@"
+    elif command -v procheiro-dev >/dev/null 2>&1; then
+        procheiro-dev "$@"
+    else
+        echo "procheiro-dev unavailable (run inside 'nix develop' or set PROCHEIRO_DEV_BIN)" >&2
+        exit 2
+    fi
+}
 
 live_require_prerequisites() {
     if [ -z "${WAYLAND_DISPLAY:-}" ] || [ -z "${XDG_RUNTIME_DIR:-}" ]; then
@@ -105,7 +118,7 @@ live_build_binaries() {
     if [ -z "$PROCHEIRO_BIN" ]; then
         PROCHEIRO_BIN="$WORK/procheiro"
         BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="$BLOOD_CC" PROCHEIRO_BUILD_TMP="${PROCHEIRO_BUILD_TMP:-$WORK}" \
-            "$ROOT/procheiro/build.sh" -o "$PROCHEIRO_BIN" >/dev/null
+            procheiro_dev_cmd build -o "$PROCHEIRO_BIN" >/dev/null
     fi
     if [ ! -x "$PROCHEIRO_BIN" ]; then
         echo "procheiro binary is not executable: $PROCHEIRO_BIN" >&2
@@ -122,8 +135,8 @@ live_build_harness_binary() {
         live_require_build_prerequisites "$label"
         BIN="$fallback"
         BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="$BLOOD_CC" \
-            PROCHEIRO_BUILD_TMP="${PROCHEIRO_BUILD_TMP:-${TMP:-$WORK}}" \
-            "$ROOT/procheiro/build.sh" -o "$BIN" >/dev/null
+            PROCHEIRO_BUILD_TMP="${PROCHEIRO_BUILD_TMP:-${TMPDIR:-$WORK}}" \
+            procheiro_dev_cmd build -o "$BIN" >/dev/null
     fi
 }
 

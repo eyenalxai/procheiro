@@ -2,7 +2,7 @@
 # End-to-end acceptance for Procheiro on a live Hyprland session.
 #
 # Builds the single procheiro binary in the isolated temporary workspace via
-# procheiro/build.sh (unless PROCHEIRO_BIN is supplied), then exercises first-use
+# procheiro-dev build (unless PROCHEIRO_BIN is supplied), then exercises first-use
 # auto-start with no pre-started server: `procheiro doctor` starts the background
 # server with one `Starting background server...` stderr notice against temporary
 # owner-only state/runtime/config directories and reports all checks, while JSON

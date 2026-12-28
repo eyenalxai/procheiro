@@ -1,7 +1,7 @@
 /// Scripted libwayland-server compositor for Procheiro headless Wayland tests.
 ///
 /// Implements the six deterministic scenarios used by
-/// `procheiro/harness/run_fake_compositor.sh` directly against
+/// `procheiro-dev headless` directly against
 /// `libwayland-server` and the shared `procheiro-wayland` runtime tables:
 /// dynamic seat globals, device finished, source cancellation, global removal,
 /// and 256/257-byte MIME boundaries on both ext and wlr protocol paths.

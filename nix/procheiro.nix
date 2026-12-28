@@ -23,9 +23,7 @@ let
     sway
     wtype
     grim
-    python3
     wl-clipboard
-    patchelf
   ];
   pinnedEnv = {
     BLOOD_TOOLCHAIN = "local";
@@ -93,11 +91,48 @@ let
     '';
   };
 
-  package = pkgs.stdenv.mkDerivation {
+  prepareWork = ''
+    export HOME="$TMPDIR/home"
+    mkdir -p "$HOME"
+    cp -r ${src} "$TMPDIR/repo"
+    chmod -R u+w "$TMPDIR/repo"
+    cp -r ${deps} "$TMPDIR/blood-deps"
+    chmod -R u+w "$TMPDIR/blood-deps"
+    export BLOOD_PKG_CACHE="$TMPDIR/blood-deps"
+  '';
+
+  procheiroDev = pkgs.stdenvNoCC.mkDerivation {
+    pname = "procheiro-dev";
+    inherit version src;
+    dontUnpack = true;
+    nativeBuildInputs = [ blood ];
+    env = pinnedEnv // {
+      BLOOD_OFFLINE = "1";
+    };
+    buildPhase = ''
+      runHook preBuild
+      ${prepareWork}
+      cd "$TMPDIR/repo"
+      blood build procheiro-dev -o "$TMPDIR/procheiro-dev"
+      runHook postBuild
+    '';
+    installPhase = ''
+      runHook preInstall
+      install -Dm755 "$TMPDIR/procheiro-dev" "$out/bin/procheiro-dev"
+      runHook postInstall
+    '';
+    meta = {
+      description = "Blood developer tool for Procheiro build, gallery, harness, preview, and fake daemon workflows";
+      mainProgram = "procheiro-dev";
+    };
+  };
+
+  package = pkgs.stdenvNoCC.mkDerivation {
     pname = "procheiro";
     inherit version src;
     nativeBuildInputs = [
       blood
+      procheiroDev
       pkgs.autoPatchelfHook
       pkgs.makeWrapper
     ];
@@ -112,7 +147,7 @@ let
       cp -r ${deps} "$TMPDIR/blood-deps"
       chmod -R u+w "$TMPDIR/blood-deps"
       export BLOOD_PKG_CACHE="$TMPDIR/blood-deps"
-      PROCHEIRO_BUILD_TMP="$TMPDIR" bash procheiro/build.sh -o "$TMPDIR/procheiro"
+      PROCHEIRO_BUILD_TMP="$TMPDIR" procheiro-dev build -o "$TMPDIR/procheiro"
       runHook postBuild
     '';
     installPhase = ''
@@ -130,28 +165,20 @@ let
     };
   };
 
-  prepareWork = ''
-    export HOME="$TMPDIR/home"
-    mkdir -p "$HOME"
-    cp -r ${src} "$TMPDIR/repo"
-    chmod -R u+w "$TMPDIR/repo"
-    cp -r ${deps} "$TMPDIR/blood-deps"
-    chmod -R u+w "$TMPDIR/blood-deps"
-    export BLOOD_PKG_CACHE="$TMPDIR/blood-deps"
-  '';
-
   mkCheck =
     name: script:
     pkgs.stdenvNoCC.mkDerivation {
       pname = "procheiro-check-${name}";
       inherit version;
       dontUnpack = true;
-      nativeBuildInputs = [ blood ];
+      nativeBuildInputs = [
+        blood
+        procheiroDev
+      ];
       env = pinnedEnv;
       buildPhase = ''
         runHook preBuild
         ${prepareWork}
-        cd "$TMPDIR/repo"
         ${script}
         runHook postBuild
       '';
@@ -164,13 +191,13 @@ let
     };
 
   coreCheck = mkCheck "core" ''
-    blood check
-    blood test
-    blood lint
+    cd "$TMPDIR/repo"
+    PROCHEIRO_CORE_ONLY=1 procheiro-dev check
   '';
 
   packageCheck = mkCheck "procheiro" ''
-    PROCHEIRO_BUILD_TMP="$TMPDIR" bash procheiro/build.sh --check
+    cd "$TMPDIR/repo"
+    PROCHEIRO_BUILD_TMP="$TMPDIR" procheiro-dev build --check
   '';
 
   devShell = pkgs.mkShell {
@@ -179,10 +206,12 @@ let
       [
         blood
         wgpuCC
+        procheiroDev
         deps
       ]
       ++ uiPackages
-      ++ headlessTools;
+      ++ headlessTools
+      ++ [ pkgs.python3 ]; # retained until the live smoke scripts move to Blood
     shellHook = ''
       ${exportToolEnv}
       defaultCache="''${XDG_CACHE_HOME:-$HOME/.cache}/procheiro/blood-pkgs-${depsKey}"
@@ -205,6 +234,7 @@ let
   appTools = [
     blood
     wgpuCC
+    procheiroDev
     pkgs.bash
     pkgs.coreutils
     pkgs.gnutar
@@ -231,14 +261,16 @@ let
       cp -r ${deps}/. "$WORK/pkgs"/
       chmod -R u+w "$WORK/pkgs"
       export BLOOD_PKG_CACHE="$WORK/pkgs"
+      cp -r ${src} "$WORK/repo"
+      chmod -R u+w "$WORK/repo"
+      export PROCHEIRO_REPO_ROOT="$WORK/repo"
+      export PROCHEIRO_BUILD_TMP="''${PROCHEIRO_BUILD_TMP:-$WORK}"
       ${body}
     '';
 
   apps = {
     check = mkAppScript "procheiro-check" ''
-      cp -r ${src} "$WORK/repo"
-      chmod -R u+w "$WORK/repo"
-      "$WORK/repo/procheiro/verify.sh" check
+      procheiro-dev check
     '';
     build = mkAppScript "procheiro-build" ''
       want_gallery=0
@@ -253,19 +285,19 @@ let
       done
       if [ "$want_gallery" = 1 ]; then
         PROCHEIRO_GALLERY_OUT="''${PROCHEIRO_GALLERY_OUT:-$PWD/bin/ui-gallery}" \
-          "${src}/procheiro/build.sh" "$@"
+          procheiro-dev build "$@"
       elif [ "$want_check" = 1 ] || [ "$has_out" = 1 ]; then
-        "${src}/procheiro/build.sh" "$@"
+        procheiro-dev build "$@"
       else
-        "${src}/procheiro/build.sh" -o "$PWD/bin/procheiro" "$@"
+        procheiro-dev build -o "$PWD/bin/procheiro" "$@"
       fi
     '';
     gallery = mkAppScript "procheiro-gallery" ''
       if [ "$#" -gt 0 ]; then
-        "${src}/procheiro/verify.sh" gallery "$@"
+        procheiro-dev gallery "$@"
       else
         PROCHEIRO_GALLERY_OUT="''${PROCHEIRO_GALLERY_OUT:-$PWD/bin/ui-gallery}" \
-          "${src}/procheiro/build.sh" --gallery
+          procheiro-dev gallery
       fi
     '';
     preview = mkAppScript "procheiro-preview" ''
@@ -276,9 +308,9 @@ let
         esac
       done
       if [ "$have_out" = 1 ]; then
-        "${src}/procheiro/harness/headless_picker_preview.sh" "$@"
+        procheiro-dev preview "$@"
       else
-        "${src}/procheiro/harness/headless_picker_preview.sh" -o "$PWD/bin/picker-preview.png" "$@"
+        procheiro-dev preview -o "$PWD/bin/picker-preview.png" "$@"
       fi
     '';
   };
@@ -289,6 +321,7 @@ in
     deps
     wgpuCC
     uiPackages
+    procheiroDev
     package
     coreCheck
     packageCheck

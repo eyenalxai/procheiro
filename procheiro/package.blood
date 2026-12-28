@@ -1,7 +1,7 @@
 /// Procheiro single binary: CLI, picker, and foreground server modes.
 /// The package links the UI/wgpu-native stack and uses Blood FFI for the
 /// Wayland data-control client; build it in the isolated workspace via
-/// `procheiro/build.sh`, which supplies pkg/ui, pkg/ui/tokens, pkg/toml, and
+/// `procheiro-dev build`, which supplies pkg/ui, pkg/ui/tokens, pkg/toml, and
 /// procheiro-wayland as workspace members.
 Package {
     name: "procheiro"

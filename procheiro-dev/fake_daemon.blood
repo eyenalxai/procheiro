@@ -1,0 +1,778 @@
+/// Test-only fake Procheiro daemon: deterministic fixtures over newline-JSON
+/// Unix sockets with typed filter/search behavior and command logging.
+namespace procheiro_dev
+
+/// Fixed 1x1 PNG thumbnail served for image previews.
+pub const FAKE_PNG_BASE64: str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOoWvT9PwAGwAMTz+NwKgAAAABJRU5ErkJggg=="
+
+/// Failsafe marker for connection slot reuse.
+@derive(Eq, Show)
+pub struct FakeSearchResult {
+    pub entries: Vec<procheiro_core.Entry>
+    pub issue: Option<str>
+}
+
+/// Deterministic fixture entries matching the former Python fake daemon.
+pub fn fake_entries() -> Vec<procheiro_core.Entry> {
+    let entries: Vec<procheiro_core.Entry> = Vec.with_capacity<procheiro_core.Entry>(4u64)
+    entries.push(procheiro_core.Entry {
+        id: 1u64
+        kind: procheiro_core.EntryKind.Text
+        mime: "text/plain;charset=utf-8"
+        preview: "git status --short"
+        fingerprint: "fp1"
+        byte_size: 18u64
+        created_at: 10u64
+        last_seen_at: 20u64
+        last_used_at: 0u64
+        seen_count: 1u64
+        use_count: 0u64
+        pinned: false
+    })
+    entries.push(procheiro_core.Entry {
+        id: 2u64
+        kind: procheiro_core.EntryKind.Url
+        mime: "text/uri-list"
+        preview: "https://example.com/docs/picker"
+        fingerprint: "fp2"
+        byte_size: 31u64
+        created_at: 11u64
+        last_seen_at: 21u64
+        last_used_at: 0u64
+        seen_count: 1u64
+        use_count: 0u64
+        pinned: false
+    })
+    entries.push(procheiro_core.Entry {
+        id: 3u64
+        kind: procheiro_core.EntryKind.Image
+        mime: "image/png"
+        preview: "screenshot.png"
+        fingerprint: "fp3"
+        byte_size: 100u64
+        created_at: 12u64
+        last_seen_at: 22u64
+        last_used_at: 0u64
+        seen_count: 1u64
+        use_count: 0u64
+        pinned: true
+    })
+    entries.push(procheiro_core.Entry {
+        id: 4u64
+        kind: procheiro_core.EntryKind.Text
+        mime: "text/plain;charset=utf-8"
+        preview: "git rebase -i origin/main"
+        fingerprint: "fp4"
+        byte_size: 25u64
+        created_at: 13u64
+        last_seen_at: 23u64
+        last_used_at: 0u64
+        seen_count: 1u64
+        use_count: 0u64
+        pinned: false
+        app_id: .Some("foot")
+    })
+    entries
+}
+
+priv fn fake_kind_name(kind: procheiro_core.EntryKind) -> str {
+    match kind {
+        .Text => "text",
+        .Url => "url",
+        .Image => "image",
+        .File => "file",
+    }
+}
+
+priv fn fake_entry_by_id(entries: [procheiro_core.Entry], id: u64) -> procheiro_core.Entry {
+    for entry in entries {
+        if entry.id == id {
+            return entry.clone()
+        }
+    }
+    if entries.len() > 0u64 {
+        return entries[0u64].clone()
+    }
+    procheiro_core.Entry {
+        id: id
+        kind: procheiro_core.EntryKind.Text
+        mime: "text/plain;charset=utf-8"
+        preview: ""
+        fingerprint: "fp0"
+        byte_size: 0u64
+        created_at: 0u64
+        last_seen_at: 0u64
+        last_used_at: 0u64
+        seen_count: 1u64
+        use_count: 0u64
+        pinned: false
+    }
+}
+
+/// Searches fixture entries with the picker filter grammar: whitespace tokens,
+/// `type:text|url|image|file`, `is:pinned`, `-` negation, substring/fuzzy
+/// smart/insensitive/sensitive matching, and regex mode through core.
+pub fn fake_search_in(
+    entries: [procheiro_core.Entry],
+    query: str,
+    pattern_mode: procheiro_core.SearchPatternMode,
+    case_mode: procheiro_core.SearchCaseMode,
+) -> FakeSearchResult {
+    let kinds: Vec<(str, bool)> = Vec.new<(str, bool)>()
+    let pinned_filter: Option<bool> = .None
+    let terms: Vec<str> = Vec.new<str>()
+    for token in std.text.split_whitespace(query) {
+        let low: str = std.text.lower(token)
+        let negate: bool = low.starts_with("-")
+        let body: str = if negate {
+            low[1u64..low.len()].clone()
+        } else {
+            low.clone()
+        }
+        if body.starts_with("type:") {
+            let kind: str = body[5u64..body.len()].clone()
+            if kind != "text" && kind != "url" && kind != "image" && kind != "file" {
+                return FakeSearchResult {
+                    entries: Vec.new<procheiro_core.Entry>()
+                    issue: .Some("unknown type filter: ${kind}")
+                }
+            }
+            kinds.push((kind, negate))
+        } else if body == "is:pinned" {
+            pinned_filter = .Some(!negate)
+        } else {
+            terms.push(token.clone())
+        }
+    }
+    let content: str = std.text.join(terms, " ")
+    let regex_mode: bool = pattern_mode is .Regex
+    let matched: Vec<procheiro_core.Entry> = Vec.with_capacity<procheiro_core.Entry>(entries.len())
+    for entry in entries {
+        if pinned_filter is .Some(want) && entry.pinned != want {
+            continue
+        }
+        let kind: str = fake_kind_name(entry.kind)
+        let kind_skip: bool = for pair in kinds {
+            let (filter_kind, negate) = pair
+            if (kind == filter_kind) == negate {
+                break true
+            }
+        } else {
+            false
+        }
+        if kind_skip {
+            continue
+        }
+        let content_ok: bool = if terms.is_empty() {
+            true
+        } else if regex_mode {
+            let fold: bool = match case_mode {
+                .Sensitive => false,
+                .Insensitive => true,
+                .Smart => std.text.lower(content) == content,
+            }
+            match procheiro_core.match_regex(content, entry.preview, fold) {
+                .Ok(value) => value,
+                .Err(error) => return FakeSearchResult {
+                    entries: Vec.new<procheiro_core.Entry>()
+                    issue: .Some(error.message)
+                },
+            }
+        } else if case_mode is .Sensitive {
+            entry.preview.contains(content)
+        } else {
+            std.text.lower(entry.preview).contains(std.text.lower(content))
+        }
+        if content_ok {
+            matched.push(entry.clone())
+        }
+    }
+    FakeSearchResult { entries: matched, issue: .None }
+}
+
+pub fn fake_search(
+    query: str,
+    pattern_mode: procheiro_core.SearchPatternMode,
+    case_mode: procheiro_core.SearchCaseMode,
+) -> FakeSearchResult {
+    let entries: Vec<procheiro_core.Entry> = fake_entries()
+    fake_search_in(entries.view_of(), query, pattern_mode, case_mode)
+}
+
+priv fn fake_response_with_flag(
+    entries: [procheiro_core.Entry],
+    move request: procheiro_core.Request,
+) -> (procheiro_core.Response, bool) {
+    let request_id: u64 = request.id
+    match move request.command {
+        .Search { query, limit: _, pattern_mode, case_mode } => {
+            let _ = entries
+            let is_git: bool = query == "git"
+            let result: FakeSearchResult = fake_search(query, pattern_mode, case_mode)
+            let response = procheiro_core.Response.ok(
+                request_id,
+                procheiro_core.ResultBody.Search(procheiro_core.SearchResults {
+                    entries: result.entries
+                    regex_error: result.issue
+                }),
+            )
+            (response, is_git)
+        },
+        .Subscribe => (
+            procheiro_core.Response.ok(
+                request_id,
+                procheiro_core.ResultBody.Subscribe(procheiro_core.SubscribeResult { subscribed: true }),
+            ),
+            false,
+        ),
+        .Preview { id: entry_id } => {
+            let entry: procheiro_core.Entry = fake_entry_by_id(entries, entry_id)
+            let info: procheiro_core.PreviewInfo = if entry.kind is .Image {
+                procheiro_core.PreviewInfo {
+                    entry
+                    text: .None
+                    thumbnail_base64: .Some(FAKE_PNG_BASE64.clone())
+                    thumbnail_mime: .Some("image/png")
+                }
+            } else {
+                procheiro_core.PreviewInfo {
+                    entry
+                    text: .Some("Preview for entry ${entry_id}\nsecond line")
+                    thumbnail_base64: .None
+                    thumbnail_mime: .None
+                }
+            }
+            (
+                procheiro_core.Response.ok(request_id, procheiro_core.ResultBody.Preview(info)),
+                false,
+            )
+        },
+        .Copy { id: entry_id } => (
+            procheiro_core.Response.ok(
+                request_id,
+                procheiro_core.ResultBody.Copy(procheiro_core.CopyResult { id: entry_id, copied: true }),
+            ),
+            false,
+        ),
+        .Pin { id: entry_id, pinned } => {
+            let entry: procheiro_core.Entry = fake_entry_by_id(entries, entry_id)
+            entry.pinned = pinned
+            (
+                procheiro_core.Response.ok(
+                    request_id,
+                    procheiro_core.ResultBody.Pin(procheiro_core.EntryResult { entry }),
+                ),
+                false,
+            )
+        },
+        .Delete { id: entry_id } => (
+            procheiro_core.Response.ok(
+                request_id,
+                procheiro_core.ResultBody.Delete(procheiro_core.DeleteResult { id: entry_id, deleted: true }),
+            ),
+            false,
+        ),
+        .Status | .Pause | .Resume | .Clear | .Doctor => (
+            procheiro_core.Response.err(
+                request_id,
+                procheiro_core.ErrorObject.new(procheiro_core.ErrorCode.Unsupported, "unsupported"),
+            ),
+            false,
+        ),
+    }
+}
+
+priv fn fake_log_append(path: str, text: str) needs { std.sys.Fs } {
+    let opened: Result<std.os.Fd, std.sys.IoError> = try {
+        .Ok(std.sys.Fs.open(path, std.sys.OpenHow.Append)?)
+    } catch {
+        error => .Err(error),
+    }
+    match opened {
+        .Ok(fd) => {
+            let bytes: Vec<u8> = std.bytes.of_str(text)
+            let written: Result<(), std.sys.IoError> = try {
+                std.sys.Fs.write_all(fd, bytes.view_of())?
+                .Ok(())
+            } catch {
+                error => .Err(error),
+            }
+            let _ = written
+            std.sys.Fs.close_quiet(move fd)
+        },
+        .Err(_) => (),
+    }
+}
+
+priv fn send_text(fd: std.os.Fd, text: str) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len())
+    bytes.push_str(text)
+    let offset: u64 = 0u64
+    let spins: u64 = 0u64
+    while offset < bytes.len() {
+        let sent: Result<u64, std.sys.IoError> = try {
+            .Ok(std.sys.Net.send_from(fd, bytes, offset)?)
+        } catch {
+            error => .Err(error),
+        }
+        match sent {
+            .Ok(count) => {
+                if count == 0u64 {
+                    return false
+                }
+                offset += count
+            },
+            .Err(error) => if error.kind is std.sys.IoKind.WouldBlock {
+                spins += 1u64
+                if spins > 2000u64 {
+                    return false
+                }
+                std.time.sleep(std.time.millis(1i64))
+            } else {
+                return false
+            },
+        }
+    }
+    true
+}
+
+@derive(Copy)
+struct FakeLineOutcome {
+    keep_open: bool
+    event_sent: bool
+}
+
+priv fn handle_fake_line(
+    fd: std.os.Fd,
+    frame: [u8],
+    log_path: str,
+    event_sent: bool,
+    entries: [procheiro_core.Entry],
+) -> FakeLineOutcome needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
+    let decoded: Result<procheiro_core.Request, procheiro_core.FrameError> = try {
+        .Ok(procheiro_core.decode_request_frame(frame)?)
+    } catch {
+        error => .Err(error),
+    }
+    let request: procheiro_core.Request = match decoded {
+        .Ok(value) => value,
+        .Err(_) => return FakeLineOutcome { keep_open: true, event_sent },
+    }
+    let line_text: str = std.text.from_utf8_lossy(frame[0u64..frame.len() - 1u64])
+    fake_log_append(log_path, "{\"received\": ${space_json(line_text)}}\n")
+    let (response, triggers_event): (procheiro_core.Response, bool) = fake_response_with_flag(entries, move request)
+    let encoded: Result<str, procheiro_core.FrameError> = try {
+        .Ok(procheiro_core.encode_response_frame(response)?)
+    } catch {
+        error => .Err(error),
+    }
+    let frame_text: str = match encoded {
+        .Ok(value) => value,
+        .Err(_) => return FakeLineOutcome { keep_open: false, event_sent },
+    }
+    if !send_text(fd, frame_text) {
+        return FakeLineOutcome { keep_open: false, event_sent }
+    }
+    let next_event_sent: bool = event_sent
+    if triggers_event && !event_sent {
+        next_event_sent = true
+        let event = procheiro_core.Event.new(procheiro_core.EventBody.Changed { revision: 1u64 })
+        let event_frame: Result<str, procheiro_core.FrameError> = try {
+            .Ok(procheiro_core.encode_event_frame(event)?)
+        } catch {
+            error => .Err(error),
+        }
+        let event_text: str = match event_frame {
+            .Ok(value) => value,
+            .Err(_) => return FakeLineOutcome { keep_open: false, event_sent: next_event_sent },
+        }
+        let event_json: str = event_text[0u64..event_text.len() - 1u64].clone()
+        fake_log_append(log_path, "{\"sent_event\": ${space_json(event_json)}}\n")
+        if !send_text(fd, event_text) {
+            return FakeLineOutcome { keep_open: false, event_sent: next_event_sent }
+        }
+    }
+    FakeLineOutcome { keep_open: true, event_sent: next_event_sent }
+}
+
+struct FakeConn {
+    fd: std.os.Fd
+    buf: std.bytes.Bytes
+}
+
+priv fn close_fake_conn(move conn: FakeConn, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
+    let FakeConn { fd, buf } = move conn
+    let _ = buf
+    let deregistered: Result<(), std.sys.IoError> = try {
+        std.sys.Poll.deregister_fd(mut poller, fd.borrow())?
+        .Ok(())
+    } catch {
+        error => .Err(error),
+    }
+    let _ = deregistered
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn fake_take_line(mut buf: std.bytes.Bytes) -> Option<std.bytes.Bytes> {
+    let view: [u8] = buf.view_of()
+    let newline: u64 = 0u64
+    let found: bool = for i in 0..view.len() {
+        if view[i] == 10u8 {
+            newline = i
+            break true
+        }
+    } else {
+        false
+    }
+    if !found {
+        return .None
+    }
+    let length: u64 = newline + 1u64
+    let line: std.bytes.Bytes = std.bytes.Bytes.with_capacity(length)
+    line.push_bytes(view[0u64..length])
+    buf.consume(length)
+    .Some(move line)
+}
+
+priv fn accept_fake_connections(
+    mut slots: Vec<Option<FakeConn>>,
+    mut poller: std.sys.Poller,
+    listener: std.os.Fd,
+) needs { std.sys.Net, std.sys.Poll } {
+    loop {
+        let accepted: Result<std.os.Fd, std.sys.IoError> = try {
+            .Ok(std.sys.Net.accept_nonblocking(listener)?)
+        } catch {
+            error => .Err(error),
+        }
+        match accepted {
+            .Ok(fd) => {
+                let free_slot: Option<u64> = for i in 0..slots.len_linear() {
+                    if slots[i] is .None {
+                        break .Some(i)
+                    }
+                } else {
+                    .None
+                }
+                let slot_index: u64 = match free_slot {
+                    .Some(index) => index,
+                    .None => slots.len_linear(),
+                }
+                let token: u64 = 2u64 + slot_index
+                let registered: Result<(), std.sys.IoError> = try {
+                    std.sys.Poll.register_fd(
+                        mut poller,
+                        fd.borrow(),
+                        std.sys.Token { raw: token },
+                        std.sys.Interest.of(.Readable),
+                    )?
+                    .Ok(())
+                } catch {
+                    error => .Err(error),
+                }
+                if registered is .Err(_) {
+                    std.sys.Net.close_quiet(move fd)
+                    continue
+                }
+                let conn: FakeConn = FakeConn { fd, buf: std.bytes.Bytes.new() }
+                if free_slot is .Some(_) {
+                    let old = std.mem.replace<Option<FakeConn>>(mut slots[slot_index], .Some(move conn))
+                    if move old is .Some(stale) {
+                        close_fake_conn(move stale, mut poller)
+                    }
+                } else {
+                    slots.push_linear(.Some(move conn))
+                }
+            },
+            .Err(_) => break,
+        }
+    }
+}
+
+priv fn process_fake_slot(
+    slot: u64,
+    mut slots: Vec<Option<FakeConn>>,
+    mut poller: std.sys.Poller,
+    log_path: str,
+    event_sent: bool,
+    entries: [procheiro_core.Entry],
+) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    if slot >= slots.len_linear() {
+        return event_sent
+    }
+    let held = std.mem.replace<Option<FakeConn>>(mut slots[slot], .None)
+    let .Some(conn) = held else {
+        return event_sent
+    }
+    let conn = conn
+    let received: Result<u64, std.sys.IoError> = try {
+        .Ok(std.sys.Net.recv_upto(conn.fd, mut conn.buf, 4096u64)?)
+    } catch {
+        error => .Err(error),
+    }
+    match received {
+        .Err(error) => {
+            if error.kind is std.sys.IoKind.WouldBlock {
+                let old = std.mem.replace<Option<FakeConn>>(mut slots[slot], .Some(move conn))
+                if move old is .Some(stale) {
+                    close_fake_conn(move stale, mut poller)
+                }
+                return event_sent
+            }
+            close_fake_conn(move conn, mut poller)
+            event_sent
+        },
+        .Ok(0u64) => {
+            close_fake_conn(move conn, mut poller)
+            event_sent
+        },
+        .Ok(_) => {
+            let current_event_sent: bool = event_sent
+            let keep_open: bool = true
+            while keep_open {
+                match fake_take_line(mut conn.buf) {
+                    .Some(line) => {
+                        let outcome: FakeLineOutcome = handle_fake_line(
+                            conn.fd,
+                            line.view_of(),
+                            log_path,
+                            current_event_sent,
+                            entries,
+                        )
+                        current_event_sent = outcome.event_sent
+                        if !outcome.keep_open {
+                            keep_open = false
+                        }
+                    },
+                    .None => break,
+                }
+            }
+            if keep_open {
+                let old = std.mem.replace<Option<FakeConn>>(mut slots[slot], .Some(move conn))
+                if move old is .Some(stale) {
+                    close_fake_conn(move stale, mut poller)
+                }
+            } else {
+                close_fake_conn(move conn, mut poller)
+            }
+            current_event_sent
+        },
+    }
+}
+
+priv fn fake_close_poller_quiet(mut poller: std.sys.Poller) needs { std.sys.Poll } {
+    let result: Result<(), std.sys.IoError> = try {
+        std.sys.Poll.close(mut poller)?
+        .Ok(())
+    } catch {
+        error => .Err(error),
+    }
+    let _ = result
+}
+
+priv fn fake_close_watcher_quiet(move watcher: std.sys.SignalWatcher) needs { std.sys.Signals } {
+    let result: Result<(), std.sys.IoError> = try {
+        std.sys.Signals.close(move watcher)?
+        .Ok(())
+    } catch {
+        error => .Err(error),
+    }
+    let _ = result
+}
+
+priv fn fake_drain_stop(watcher: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
+    let stop: bool = false
+    let running: bool = true
+    while running {
+        let next: Result<Option<std.sys.Signal>, std.sys.IoError> = try {
+            .Ok(std.sys.Signals.try_recv(watcher)?)
+        } catch {
+            error => .Err(error),
+        }
+        match next {
+            .Ok(.Some(signal)) => if signal == std.sys.Signal.Int || signal == std.sys.Signal.Term {
+                stop = true
+            },
+            .Ok(.None {}) | .Err(_) => running = false,
+        }
+    }
+    stop
+}
+
+pub fn run_fake_daemon(args: [str]) -> u8 needs {
+    std.sys.Stdio,
+    std.sys.Fs,
+    std.sys.Unix,
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Signals,
+    std.sys.Clock,
+} {
+    if args.len() != 2u64 {
+        say_err("usage: procheiro-dev fake-daemon SOCKET LOG_PATH")
+        return 2u8
+    }
+    let socket_path: str = args[0u64].clone()
+    let log_path: str = args[1u64].clone()
+    let parent_opt: Option<str> = try {
+        .Some(std.path.parent(socket_path)?)
+    } catch {
+        std.NotFound { .. } => .None,
+    }
+    if parent_opt is .Some(parent) && !parent.is_empty() {
+        let made: Result<(), std.sys.IoError> = try {
+            std.sys.Fs.make_dir_all(parent)?
+            .Ok(())
+        } catch {
+            error => .Err(error),
+        }
+        if made is .Err(error) {
+            say_err("fake-daemon: cannot create socket directory: ${std.sys.IoKind.message(error.kind)}")
+            return 1u8
+        }
+    }
+    let stale: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.remove(socket_path)?
+        .Ok(())
+    } catch {
+        error => .Err(error),
+    }
+    if stale is .Err(error) && !(error.kind is std.sys.IoKind.NotFound) {
+        say_err("fake-daemon: cannot remove stale socket: ${std.sys.IoKind.message(error.kind)}")
+        return 1u8
+    }
+    let listener_opt: Option<std.os.Fd> = try {
+        .Some(std.sys.Unix.listen_with_mode(socket_path, 4i32, 384u32)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let .Some(listener) = listener_opt else {
+        say_err("fake-daemon: cannot bind ${socket_path}")
+        return 1u8
+    }
+    defer remove_socket_quiet(socket_path)
+    defer std.sys.Net.close_quiet(move listener)
+    let nonblocking: Result<(), std.sys.IoError> = try {
+        std.sys.Net.set_nonblocking(listener, true)?
+        .Ok(())
+    } catch {
+        error => .Err(error),
+    }
+    if nonblocking is .Err(error) {
+        say_err("fake-daemon: cannot configure socket: ${std.sys.IoKind.message(error.kind)}")
+        return 1u8
+    }
+    let listening_line: str = std.json.encode("listening")
+    let _ = listening_line
+    let socket_json: str = std.json.encode(socket_path.clone())
+    fake_log_append(log_path, "{\"event\": \"listening\", \"path\": ${socket_json}}\n")
+
+    let poller_opt: Option<std.sys.Poller> = try {
+        .Some(std.sys.Poll.open()?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let .Some(poller) = poller_opt else {
+        say_err("fake-daemon: event loop unavailable")
+        return 1u8
+    }
+    defer fake_close_poller_quiet(mut poller)
+    let signals: Vec<std.sys.Signal> = [std.sys.Signal.Int, std.sys.Signal.Term]
+    let watcher_opt: Option<std.sys.SignalWatcher> = try {
+        .Some(std.sys.Signals.open(signals)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let .Some(watcher) = watcher_opt else {
+        say_err("fake-daemon: signal handling unavailable")
+        return 1u8
+    }
+    defer fake_close_watcher_quiet(move watcher)
+
+    let listener_registered: Result<(), std.sys.IoError> = try {
+        std.sys.Poll.register_fd(
+            mut poller,
+            listener.borrow(),
+            std.sys.Token { raw: 1u64 },
+            std.sys.Interest.of(.Readable),
+        )?
+        .Ok(())
+    } catch {
+        error => .Err(error),
+    }
+    if listener_registered is .Err(_) {
+        say_err("fake-daemon: cannot watch socket")
+        return 1u8
+    }
+    if std.sys.Signals.poll_fd(watcher) is .Some(signal_fd) {
+        let signal_registered: Result<(), std.sys.IoError> = try {
+            std.sys.Poll.register_fd(
+                mut poller,
+                signal_fd,
+                std.sys.Token { raw: 0u64 },
+                std.sys.Interest.of(.Readable),
+            )?
+            .Ok(())
+        } catch {
+            error => .Err(error),
+        }
+        if signal_registered is .Err(_) {
+            say_err("fake-daemon: cannot watch signals")
+            return 1u8
+        }
+    }
+    let entries: Vec<procheiro_core.Entry> = fake_entries()
+    let slots: Vec<Option<FakeConn>> = Vec.new_linear<Option<FakeConn>>()
+    let events: Vec<std.sys.PollEvent> = Vec.new<std.sys.PollEvent>()
+    let running: bool = true
+    let event_sent: bool = false
+    while running {
+        events.clear()
+        let waited: Result<u64, std.sys.IoError> = try {
+            .Ok(std.sys.Poll.wait(mut poller, mut events, .None)?)
+        } catch {
+            error => .Err(error),
+        }
+        if waited is .Err(_) {
+            running = false
+        } else {
+            for event in events {
+                let token: u64 = event.token.raw
+                if token == 0u64 {
+                    if fake_drain_stop(watcher) {
+                        running = false
+                    }
+                } else if token == 1u64 {
+                    accept_fake_connections(mut slots, mut poller, listener)
+                } else {
+                    event_sent = process_fake_slot(
+                        token - 2u64,
+                        mut slots,
+                        mut poller,
+                        log_path,
+                        event_sent,
+                        entries.view_of(),
+                    )
+                }
+            }
+        }
+    }
+    std.Vec.drain_with<Option<FakeConn>>(move slots) { move held =>
+        if move held is .Some(conn) {
+            let FakeConn { fd, buf } = move conn
+            let _ = buf
+            std.sys.Net.close_quiet(move fd)
+        }
+    }
+    0u8
+}
+
+priv fn remove_socket_quiet(path: str) needs { std.sys.Fs } {
+    let removed: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.remove(path)?
+        .Ok(())
+    } catch {
+        error => .Err(error),
+    }
+    let _ = removed
+}

@@ -1,0 +1,54 @@
+/// Procheiro developer tool entry and subcommand dispatch.
+namespace procheiro_dev
+
+pub fn usage() -> str {
+    "usage: procheiro-dev <check|build|gallery|headless|preview|fake-daemon> [args]\n  check                 run core and isolated package check/test/lint\n  build [args]          build procheiro, run checks, gallery, or compositor\n  gallery [-o DIR]      render every manifest gallery capture headlessly\n  headless              run scripted compositor and headless Sway harnesses\n  preview [args]        capture the picker in isolated headless Sway\n  fake-daemon SOCK LOG  serve deterministic fixtures for picker smoke tests\n"
+}
+
+pub fn main() -> u8 needs {
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Net,
+    std.sys.Unix,
+    std.sys.Poll,
+    std.sys.Signals,
+} {
+    let args: Vec<str> = std.os.args()
+    if args.is_empty() {
+        say_err(usage().clone())
+        return 2u8
+    }
+    let command: str = args[0u64].clone()
+    if command == "-h" || command == "--help" || command == "help" {
+        say(usage())
+        return 0u8
+    }
+    let rest: Vec<str> = Vec.with_capacity<str>(args.len())
+    for i in 1u64..args.len() {
+        rest.push(args[i].clone())
+    }
+    if command == "fake-daemon" {
+        return run_fake_daemon(rest.view_of())
+    }
+    let repo_opt: Option<str> = repo_root()
+    let .Some(repo) = repo_opt else {
+        say_err("cannot locate Procheiro repository root (run inside the repo or set PROCHEIRO_REPO_ROOT)")
+        return 2u8
+    }
+    match command {
+        "check" => cmd_check(repo, rest.view_of()),
+        "build" => cmd_build(repo, rest.view_of()),
+        "gallery" => cmd_gallery(repo, rest.view_of()),
+        "headless" => cmd_headless(repo, rest.view_of()),
+        "preview" => cmd_preview(repo, rest.view_of()),
+        _ => {
+            say_err("unknown command: ${command}")
+            say_err(usage().clone())
+            2u8
+        },
+    }
+}

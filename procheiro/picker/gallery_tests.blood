@@ -1,9 +1,9 @@
 /// Opt-in headless picker gallery: renders every capture defined in
 /// `procheiro/picker/gallery_manifest.tsv` at its requested logical size and scale
 /// through the real wgpu-native host with no Wayland/X11 surface or visible window.
-/// Run `procheiro/harness/render_ui_gallery.sh` or set `PROCHEIRO_GALLERY_OUT`
-/// and invoke `blood test procheiro -k gallery --show-output` in the isolated
-/// workspace created by `procheiro/build.sh`.
+/// Run `procheiro-dev gallery` or set `PROCHEIRO_GALLERY_OUT` and invoke
+/// `blood test procheiro -k gallery --show-output` in the isolated workspace
+/// created by `procheiro-dev`
 namespace procheiro
 
 priv const MAX_SCREENSHOT_PATH_BYTES: u64 = 3900u64
@@ -21,31 +21,6 @@ priv fn gallery_require(cond: bool, name: str, message: str) needs { std.r#test.
     if !cond {
         std.r#test.fail_msg("gallery: ${name}: ${message}")
     }
-}
-
-priv fn gallery_png_dimensions(path: str) -> Option<(u32, u32)> needs { std.sys.Fs } {
-    let bytes = try {
-        std.sys.Fs.read(path)?
-    } catch {
-        std.sys.IoError { .. } => return .None,
-    }
-    if bytes.len() < 24u64 { return .None }
-    let signature: [u8; 8] = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8]
-    for i in 0..8u64 {
-        if bytes[i] != signature[i] { return .None }
-    }
-    if bytes[12u64] != 73u8 || bytes[13u64] != 72u8 || bytes[14u64] != 68u8 || bytes[15u64] != 82u8 {
-        return .None
-    }
-    let width = (bytes[16u64].to_u32() << 24u32)
-        | (bytes[17u64].to_u32() << 16u32)
-        | (bytes[18u64].to_u32() << 8u32)
-        | bytes[19u64].to_u32()
-    let height = (bytes[20u64].to_u32() << 24u32)
-        | (bytes[21u64].to_u32() << 16u32)
-        | (bytes[22u64].to_u32() << 8u32)
-        | bytes[23u64].to_u32()
-    .Some((width, height))
 }
 
 priv fn gallery_rect_inside(outer: ui.Rect, inner: ui.Rect) -> bool {
@@ -107,14 +82,14 @@ priv fn gallery_row_id(entry_id: u64) -> ui.Id {
     gallery_row_slot_id(entry_id).child("surface")
 }
 
-priv fn gallery_expected_layout_name(capture: GalleryCapture) -> str {
+priv fn gallery_expected_layout_name(capture: procheiro_core.GalleryCapture) -> str {
     match capture.fixture {
         "grid-text" | "preview-sheet" | "stacked-text" | "collapsed-short" | "side-text" | "side-image" | "trigger-fallback" => capture.fixture.clone(),
         _ => "baseline",
     }
 }
 
-priv fn gallery_assert_layout(s: PickerState, w: ui.Scene<Msg>, capture: GalleryCapture) needs { std.r#test.Asserts } {
+priv fn gallery_assert_layout(s: PickerState, w: ui.Scene<Msg>, capture: procheiro_core.GalleryCapture) needs { std.r#test.Asserts } {
     let name = capture.name
     let layout = s.layout
     gallery_require(layout.width == capture.width.to_f32(), name, "layout width ${layout.width} != requested ${capture.width}")
@@ -159,7 +134,7 @@ priv fn gallery_assert_layout(s: PickerState, w: ui.Scene<Msg>, capture: Gallery
     }
 }
 
-priv fn gallery_assert_filter_bounds(w: ui.Scene<Msg>, s: PickerState, capture: GalleryCapture, filters: ui.Rect) needs { std.r#test.Asserts } {
+priv fn gallery_assert_filter_bounds(w: ui.Scene<Msg>, s: PickerState, capture: procheiro_core.GalleryCapture, filters: ui.Rect) needs { std.r#test.Asserts } {
     let name = capture.name
     match s.layout.filter_layout {
         .Row => {
@@ -211,7 +186,7 @@ priv fn gallery_assert_filter_bounds(w: ui.Scene<Msg>, s: PickerState, capture: 
     }
 }
 
-priv fn gallery_assert_selection(w: ui.Scene<Msg>, s: PickerState, capture: GalleryCapture, pal: Palette, listpane: Option<ui.Rect>) needs { std.r#test.Asserts } {
+priv fn gallery_assert_selection(w: ui.Scene<Msg>, s: PickerState, capture: procheiro_core.GalleryCapture, pal: Palette, listpane: Option<ui.Rect>) needs { std.r#test.Asserts } {
     let name = capture.name
     if s.list_state() is .Content && listpane is .Some(_) {
         let list_rect = listpane ?? ui.Rect.zero()
@@ -242,7 +217,7 @@ priv fn gallery_assert_selection(w: ui.Scene<Msg>, s: PickerState, capture: Gall
     }
 }
 
-priv fn gallery_assert_bounds_and_states(w: ui.Scene<Msg>, s: PickerState, capture: GalleryCapture, viewport: ui.Rect) needs { std.r#test.Asserts } {
+priv fn gallery_assert_bounds_and_states(w: ui.Scene<Msg>, s: PickerState, capture: procheiro_core.GalleryCapture, viewport: ui.Rect) needs { std.r#test.Asserts } {
     let name = capture.name
     let layout = s.layout
     let pal = s.palette
@@ -365,7 +340,7 @@ priv fn gallery_assert_bounds_and_states(w: ui.Scene<Msg>, s: PickerState, captu
     gallery_require(copy_inventory_row_count(name) > 0u64, name, "missing copy inventory rows")
 }
 
-priv fn gallery_assert_zero_borders(w: ui.Scene<Msg>, capture: GalleryCapture) needs { std.r#test.Asserts } {
+priv fn gallery_assert_zero_borders(w: ui.Scene<Msg>, capture: procheiro_core.GalleryCapture) needs { std.r#test.Asserts } {
     let name = capture.name
     let styles = w.slab.v.decl.styles
     gallery_require(styles.len() > 0u64, name, "no styles were built")
@@ -400,7 +375,7 @@ priv fn gallery_assert_zero_borders(w: ui.Scene<Msg>, capture: GalleryCapture) n
     }
 }
 
-priv fn gallery_check_scroll_preservation(mut s: PickerState, capture: GalleryCapture) needs { std.r#test.Asserts } {
+priv fn gallery_check_scroll_preservation(mut s: PickerState, capture: procheiro_core.GalleryCapture) needs { std.r#test.Asserts } {
     let name = capture.name
     let query_before = s.query.clone()
     let selected_before = s.selected_id()
@@ -423,7 +398,7 @@ priv fn gallery_capture(
     mut sh: ui.Window,
     kind: ui.engine.FrameKind,
     out_dir: str,
-    capture: GalleryCapture,
+    capture: procheiro_core.GalleryCapture,
 ) needs { ui.WindowHost, std.r#test.Asserts, std.sys.Stdio, std.sys.Fs } {
     let name = capture.name
     if sh.present_offscreen(mut sc, kind, false) == 0u64 {
@@ -450,7 +425,7 @@ priv fn gallery_capture(
     }
     let expected_w = capture.width * capture.scale
     let expected_h = capture.height * capture.scale
-    match gallery_png_dimensions(path) {
+    match procheiro_core.read_png_dimensions(path) {
         .Some(dimensions) => {
             gallery_require(dimensions.0 == expected_w, name,
                 "screenshot PNG width is ${dimensions.0}, expected ${expected_w} for ${capture.width}x${capture.height} Scale${capture.scale}x")

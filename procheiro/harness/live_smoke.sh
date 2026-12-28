@@ -1,8 +1,8 @@
 #!/bin/sh
 # Live Hyprland layer-shell smoke for the Procheiro picker mode.
 #
-# Builds the single procheiro binary in a temporary isolated workspace (BLOOD_SRC
-# and BLOOD_CC from `nix develop`) when PROCHEIRO_BIN is not supplied, opens a fake server socket in a
+# Builds the single procheiro binary in a temporary isolated workspace via
+# `procheiro-dev build` (BLOOD_SRC and BLOOD_CC from `nix develop`) when PROCHEIRO_BIN is not supplied, opens a fake server socket in a
 # temporary runtime directory, launches `procheiro` with no arguments, verifies the layer
 # appears, types into the focused search field with wtype, verifies the search
 # query and Changed event, presses Enter to copy, then runs a second picker to
@@ -12,13 +12,24 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-BUILD_SH="$ROOT/../build.sh"
+PROCHEIRO_REPO_ROOT="${PROCHEIRO_REPO_ROOT:-$(CDPATH= cd -- "$ROOT/../.." && pwd)}"
+export PROCHEIRO_REPO_ROOT
 BLOOD_SRC="${BLOOD_SRC:-}"
 BLOOD_CC="${BLOOD_CC:-}"
 
+procheiro_dev_cmd() {
+    if [ -n "${PROCHEIRO_DEV_BIN:-}" ]; then
+        "$PROCHEIRO_DEV_BIN" "$@"
+    elif command -v procheiro-dev >/dev/null 2>&1; then
+        procheiro-dev "$@"
+    else
+        echo "procheiro-dev unavailable (run inside 'nix develop' or set PROCHEIRO_DEV_BIN)" >&2
+        exit 2
+    fi
+}
+
 command -v hyprctl >/dev/null 2>&1 || { echo "skip: hyprctl unavailable" >&2; exit 2; }
 command -v wtype >/dev/null 2>&1 || { echo "skip: wtype unavailable" >&2; exit 2; }
-command -v python3 >/dev/null 2>&1 || { echo "skip: python3 unavailable" >&2; exit 2; }
 [ -n "${WAYLAND_DISPLAY:-}" ] || { echo "skip: WAYLAND_DISPLAY unset" >&2; exit 2; }
 
 WORK_BASE="${PROCHEIRO_LIVE_TMP:-${TMPDIR:-/tmp}}"
@@ -44,7 +55,7 @@ if [ -n "${PROCHEIRO_BIN:-}" ]; then
 else
     PROCHEIRO_BIN="$WORK/procheiro"
     BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="$BLOOD_CC" PROCHEIRO_BUILD_TMP="${PROCHEIRO_BUILD_TMP:-$WORK}" \
-        "$BUILD_SH" -o "$PROCHEIRO_BIN" >/dev/null
+        procheiro_dev_cmd build -o "$PROCHEIRO_BIN" >/dev/null
 fi
 
 case "$WAYLAND_DISPLAY" in
@@ -53,7 +64,7 @@ case "$WAYLAND_DISPLAY" in
 esac
 
 LOG="$WORK/fake.log"
-python3 "$ROOT/live_fake_daemon.py" "$RUN/procheiro/procheiro.sock" "$LOG" >"$WORK/fake.out" 2>&1 &
+procheiro_dev_cmd fake-daemon "$RUN/procheiro/procheiro.sock" "$LOG" >"$WORK/fake.out" 2>&1 &
 FAKE_PID=$!
 i=0
 while [ "$i" -lt 50 ]; do

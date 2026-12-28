@@ -1,0 +1,175 @@
+namespace procheiro_dev_tests
+
+test "positive dimensions and size pairs reject invalid and oversized values" {
+    assert procheiro_dev.parse_positive_dimension("1") == .Some(1u32)
+    assert procheiro_dev.parse_positive_dimension("000320") == .Some(320u32)
+    assert procheiro_dev.parse_positive_dimension("999999999") == .Some(999999999u32)
+    assert procheiro_dev.parse_positive_dimension("0") is .None
+    assert procheiro_dev.parse_positive_dimension("000") is .None
+    assert procheiro_dev.parse_positive_dimension("1000000000") is .None
+    assert procheiro_dev.parse_positive_dimension("-5") is .None
+    assert procheiro_dev.parse_positive_dimension("12a") is .None
+    assert procheiro_dev.parse_positive_dimension("") is .None
+    assert procheiro_dev.parse_positive_dimension("+5") is .None
+
+    assert procheiro_dev.parse_size_pair("320x280") == .Some((320u32, 280u32))
+    assert procheiro_dev.parse_size_pair("000320x000280") == .Some((320u32, 280u32))
+    assert procheiro_dev.parse_size_pair("0x280") is .None
+    assert procheiro_dev.parse_size_pair("320x0") is .None
+    assert procheiro_dev.parse_size_pair("320") is .None
+    assert procheiro_dev.parse_size_pair("320x280x10") is .None
+    assert procheiro_dev.parse_size_pair("320X280") is .None
+    assert procheiro_dev.parse_size_pair("x280") is .None
+    assert procheiro_dev.parse_size_pair("320x") is .None
+}
+
+priv fn preview_error(args: [str]) -> str {
+    match procheiro_dev.parse_preview_options(args) {
+        .Ok(_) => "",
+        .Err(error) => error.message.clone(),
+    }
+}
+
+test "preview argument parser enforces size forms and legacy errors" {
+    let defaults = match procheiro_dev.parse_preview_options([]) {
+        .Ok(value) => value,
+        .Err(_) => {
+            assert false
+            procheiro_dev.PreviewOptions { out: .None, picker_width: 0u32, picker_height: 0u32, explicit_size: false, type_text: .None, key: .None, help: false }
+        },
+    }
+    assert defaults.picker_width == 720u32
+    assert defaults.picker_height == 480u32
+    assert !defaults.explicit_size
+    assert defaults.out is .None
+
+    let sized = match procheiro_dev.parse_preview_options(["--size", "0320x0280", "-o", "out.png", "--type", "git", "--key", "F1"]) {
+        .Ok(value) => value,
+        .Err(_) => {
+            assert false
+            defaults
+        },
+    }
+    assert sized.explicit_size
+    assert sized.picker_width == 320u32
+    assert sized.picker_height == 280u32
+    assert sized.out == .Some("out.png")
+    assert sized.type_text == .Some("git")
+    assert sized.key == .Some("F1")
+
+    let dims = match procheiro_dev.parse_preview_options(["--width", "1024", "--height", "768", "--key", "F1"]) {
+        .Ok(value) => value,
+        .Err(_) => {
+            assert false
+            defaults
+        },
+    }
+    assert dims.explicit_size
+    assert dims.picker_width == 1024u32
+    assert dims.picker_height == 768u32
+
+    assert preview_error(["--size", "0x480"]) == "invalid size: 0x480 (expected WxH positive integers)"
+    assert preview_error(["--size", "720X480"]) == "invalid size: 720X480 (expected WxH positive integers)"
+    assert preview_error(["--width", "0"]) == "invalid width: 0 (expected positive integer)"
+    assert preview_error(["--height", "abc"]) == "invalid height: abc (expected positive integer)"
+    assert preview_error(["--size", "320x280", "--width", "320", "--height", "280"]) == "--size cannot be combined with --width or --height"
+    assert preview_error(["--width", "320"]) == "--width and --height must be provided together"
+    assert preview_error(["--height", "280"]) == "--width and --height must be provided together"
+    assert preview_error(["--unknown"]) == "unknown argument: --unknown"
+    assert preview_error(["-o"]) == ""
+    assert preview_error(["--size"]) == ""
+    assert preview_error(["--type"]) == ""
+    assert preview_error(["--key"]) == ""
+    let help = match procheiro_dev.parse_preview_options(["--help", "--bogus"]) {
+        .Ok(value) => value,
+        .Err(_) => {
+            assert false
+            defaults
+        },
+    }
+    assert help.help
+}
+
+priv fn build_error(args: [str]) -> str {
+    match procheiro_dev.parse_build_options(args) {
+        .Ok(_) => "",
+        .Err(error) => error.message.clone(),
+    }
+}
+
+test "build argument parser preserves conflict and usage errors" {
+    assert build_error(["--gallery", "--check"]) == "--gallery cannot be combined with --check or --verify"
+    assert build_error(["--compositor", "--verify"]) == "--compositor cannot be combined with --check, --verify, or --gallery"
+    assert build_error(["--compositor", "--gallery"]) == "--compositor cannot be combined with --check, --verify, or --gallery"
+    assert build_error(["--check", "--verify"]) == "--check and --verify are mutually exclusive"
+    assert build_error(["--gallery", "-o", "out"]) == "-o cannot be used with --gallery; set PROCHEIRO_GALLERY_OUT instead"
+    assert build_error(["--check", "-o", "out"]) == "-o cannot be used with --check"
+    assert build_error(["--bogus"]) == "unknown argument: --bogus"
+    assert build_error(["-o"]) == "USAGE"
+    let built = match procheiro_dev.parse_build_options(["-o", "bin/procheiro", "--verify", "--compositor"]) {
+        .Ok(_) => false,
+        .Err(_) => false,
+    }
+    assert !built
+    let ok = match procheiro_dev.parse_build_options(["-o", "bin/procheiro", "--verify"]) {
+        .Ok(value) => value,
+        .Err(_) => {
+            assert false
+            procheiro_dev.BuildOptions { out: .None, check: false, verify: false, gallery: false, compositor: false, help: false }
+        },
+    }
+    assert ok.verify
+    assert ok.out == .Some("bin/procheiro")
+    assert match procheiro_dev.parse_gallery_out([]) { .Ok(value) => value is .None, .Err(_) => false }
+    assert match procheiro_dev.parse_gallery_out(["-o", "dir"]) { .Ok(value) => value == .Some("dir"), .Err(_) => false }
+    assert match procheiro_dev.parse_gallery_out(["-o"]) { .Err(error) => error.message == "USAGE", .Ok(_) => false }
+    assert match procheiro_dev.parse_gallery_out(["dir"]) { .Err(error) => error.message == "USAGE", .Ok(_) => false }
+}
+
+test "environment builder removes, replaces, and appends entries" {
+    let pairs: [(str, str); 3] = [("PATH", "/bin"), ("WAYLAND_DISPLAY", "wayland-9"), ("DISPLAY", ":0")]
+    let unset: [str; 2] = ["DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE"]
+    let set: [(str, str); 2] = [("WAYLAND_DISPLAY", "wayland-1"), ("BLOOD_JOBS", "1")]
+    let entries: Vec<str> = procheiro_dev.build_env_entries(pairs, unset, set)
+    assert entries.len() == 3u64
+    assert entries[0u64] == "PATH=/bin"
+    assert entries[1u64] == "WAYLAND_DISPLAY=wayland-1"
+    assert entries[2u64] == "BLOOD_JOBS=1"
+}
+
+test "picker trace parser validates fields structurally without regex" {
+    let good = "picker: layer_shell=true theme=fallback contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=1440 physical_h=960"
+    let trace = match procheiro_dev.parse_picker_trace_line(good) {
+        .Some(value) => value,
+        .None => {
+            assert false
+            procheiro_dev.PickerTrace { theme: "", font_set: "", motion: "", logical_w: 0u32, logical_h: 0u32, physical_w: 0u32, physical_h: 0u32 }
+        },
+    }
+    assert trace.theme == "fallback"
+    assert trace.font_set == "geist"
+    assert trace.motion == "full"
+    assert trace.logical_w == 720u32
+    assert trace.logical_h == 480u32
+    assert trace.physical_w == 1440u32
+    assert trace.physical_h == 960u32
+    let preview_line = "picker: layer_shell=true theme=fallback contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480"
+    assert procheiro_dev.text_has_picker_trace("noise\n${preview_line}\nmore", 720u32, 480u32)
+    assert !procheiro_dev.text_has_picker_trace(preview_line, 720u32, 481u32)
+    assert procheiro_dev.parse_picker_trace_line("picker: layer_shell=false theme=fallback contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480") is .None
+    assert procheiro_dev.parse_picker_trace_line("picker: layer_shell=true theme=other contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480") is .None
+    assert procheiro_dev.parse_picker_trace_line("picker: layer_shell=true theme=omarchy contrast_ok=false font_set=builtin motion=reduced rendered_pairs=ok logical_w=320 logical_h=280 physical_w=320 physical_h=280") is .None
+    assert procheiro_dev.parse_picker_trace_line("picker: layer_shell=true theme=omarchy contrast_ok=true font_set=other motion=instant rendered_pairs=ok logical_w=320 logical_h=280 physical_w=320 physical_h=280") is .None
+    assert procheiro_dev.parse_picker_trace_line("picker: layer_shell=true theme=omarchy contrast_ok=true font_set=builtin motion=other rendered_pairs=ok logical_w=320 logical_h=280 physical_w=320 physical_h=280") is .None
+    assert procheiro_dev.parse_picker_trace_line("picker: layer_shell=true theme=omarchy contrast_ok=true font_set=builtin motion=instant rendered_pairs=bad logical_w=320 logical_h=280 physical_w=320 physical_h=280") is .None
+    assert procheiro_dev.parse_picker_trace_line("picker: layer_shell=true theme=omarchy contrast_ok=true font_set=builtin motion=instant rendered_pairs=ok logical_w=0 logical_h=280 physical_w=320 physical_h=280") is .None
+    assert procheiro_dev.parse_picker_trace_line("random text") is .None
+}
+
+test "json spacing matches python-style command log separators" {
+    assert procheiro_dev.space_json("{\"version\":1,\"command\":{\"search\":{\"query\":\"git\"}}}") == "{\"version\": 1, \"command\": {\"search\": {\"query\": \"git\"}}}"
+    assert procheiro_dev.space_json("{\"a\":1,\"b\":2}") == "{\"a\": 1, \"b\": 2}"
+    let already = "{\"a\": 1, \"b\": 2}"
+    assert procheiro_dev.space_json(already) == already
+    assert procheiro_dev.space_json("{\"s\":\"a,b:c\"}") == "{\"s\": \"a,b:c\"}"
+}
