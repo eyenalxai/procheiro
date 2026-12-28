@@ -1,7 +1,7 @@
 # Procheiro package
 
 Single-binary Procheiro package (`procheiro.main`) built with Blood, `pkg/ui`, and
-the Wayland data-control shim. With no arguments it opens the layer-shell clipboard
+the Blood FFI Wayland data-control client. With no arguments it opens the layer-shell clipboard
 history picker; `serve` runs the foreground clipboard server; other arguments use
 the CLI command surface. Every client invocation, including `doctor` and the picker,
 reuses a running server or auto-starts `procheiro serve` detached in the background.
@@ -15,7 +15,7 @@ reuses a running server or auto-starts `procheiro serve` detached in the backgro
   (`ensure.blood`), redacted output formats (`format.blood`), and doctor
   diagnostics (`doctor.blood`).
 - `daemon/` – server mode entry and event loop (`serve.blood`), Wayland data-control
-  shim (`shim.c`, `shim.h`, `wayland_shim.blood`, checked-in protocol bindings), capture
+  client (`wayland_shim.blood`, shared `procheiro-wayland` tables, checked-in protocol bindings for the harness), capture
   and restore state machine (`clipboard.blood`, `session.blood`, `backend.blood`),
   storage/router/policy wiring (`runtime.blood`), source app-id attribution
   (`app_id.blood`), and the Wayland harness entry (`harness.blood`).
@@ -161,7 +161,7 @@ nix flake check
 `procheiro-core`/`procheiro` plus the pinned Blood source packages at
 `BLOOD_SRC` (`pkg/abi`, `pkg/color`, `pkg/gpu`, `pkg/motion`, `pkg/ui`,
 `pkg/toml`, optional `pkg/verify`), compiles with `BLOOD_CC`, and links the
-UI/wgpu-native stack and Wayland data-control shim. `--check` runs package
+UI/wgpu-native stack and Blood FFI Wayland client. `--check` runs package
 checks only, `--verify` adds a build, and `--gallery` renders the gallery.
 Outside Nix, set `BLOOD_SRC` and `BLOOD_CC` explicitly; no per-user wrapper
 paths are assumed.

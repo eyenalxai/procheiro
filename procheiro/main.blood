@@ -21,13 +21,17 @@ pub fn main() -> u8 needs {
     std.sys.Clock,
 } {
     if harness_mode() {
-        provide {
-            procheiro.Shim,
-            std.sys.SystemStdio,
-            std.sys.SystemEnv,
-            std.sys.SystemFs,
-        } {
-            procheiro.run_harness()
+        provide { std.Unsafe } {
+            provide {
+                procheiro.Shim.Live,
+                procheiro.WaylandClient,
+                procheiro_wayland.Mem,
+                std.sys.SystemStdio,
+                std.sys.SystemEnv,
+                std.sys.SystemFs,
+            } {
+                procheiro.run_harness()
+            }
         }
     } else {
         let args = std.os.args()
@@ -38,20 +42,24 @@ pub fn main() -> u8 needs {
         } else {
             std.sys.Process.ignore_sigpipe()
             match procheiro.dispatch(args.view_of()) {
-                .Serve => provide {
-                    std.sys.SystemFs,
-                    std.sys.SystemEnv,
-                    std.sys.SystemStdio,
-                    std.sys.Clock.Live,
-                    std.sys.Net.Live,
-                    std.sys.Unix.Live,
-                    std.sys.Poll.Live,
-                    std.sys.Signals.Live,
-                    std.mem.Arena,
-                    procheiro_core.FilePermissions.Live,
-                    procheiro.Shim,
-                } {
-                    procheiro.serve_entry()
+                .Serve => provide { std.Unsafe } {
+                    provide {
+                        std.sys.SystemFs,
+                        std.sys.SystemEnv,
+                        std.sys.SystemStdio,
+                        std.sys.Clock.Live,
+                        std.sys.Net.Live,
+                        std.sys.Unix.Live,
+                        std.sys.Poll.Live,
+                        std.sys.Signals.Live,
+                        std.mem.Arena,
+                        procheiro_core.FilePermissions.Live,
+                        procheiro.Shim.Live,
+                        procheiro.WaylandClient,
+                        procheiro_wayland.Mem,
+                    } {
+                        procheiro.serve_entry()
+                    }
                 },
                 .Exit { code } => code,
             }

@@ -1,0 +1,129 @@
+namespace procheiro_wayland
+
+priv fn read_cstr(p: std.ffi.Ptr<u8>) -> str needs { std.Unsafe } {
+    let bytes = std.bytes.Bytes.new()
+    let i = 0u64
+    let running = true
+    while running {
+        let byte = p.read_at<u8>(i)
+        if byte == 0u8 {
+            running = false
+        } else {
+            bytes.push_byte(byte)
+            i += 1u64
+        }
+    }
+    bytes.to_str() ?? "invalid"
+}
+
+priv fn make_seat_stub() -> Option<(std.ffi.MutPtr<()>, std.ffi.Ptr<WlInterface>)> needs { Mem, std.Unsafe } {
+    let raw = Mem.calloc(
+        std.ffi.CSize.from_u64(1u64),
+        std.ffi.CSize.from_u64(std.mem.size_of<WlInterface>()),
+    )?
+    let iface = std.ffi.MutPtr.from_raw<WlInterface>(raw.raw())
+    iface.write(WlInterface {
+        name: std.ffi.Ptr.from_raw<u8>(std.ffi.CStr.as_ptr(c"wl_seat")),
+        version: 2i32,
+        method_count: 0i32,
+        methods: std.ffi.Ptr.null<WlMessage>(),
+        event_count: 0i32,
+        events: std.ffi.Ptr.null<WlMessage>(),
+    })
+    .Some((raw, std.ffi.Ptr.as_const(iface)))
+}
+
+test "runtime protocol table sizes match libwayland ABI" {
+    assert std.mem.size_of<WlMessage>() == 24u64
+    assert std.mem.size_of<WlInterface>() == 40u64
+    assert std.mem.size_of<WlProxy>() == 8u64
+}
+
+test "ext protocol table matches wayland-scanner layout" {
+    provide { procheiro_wayland.Mem, std.Unsafe } {
+        let stub_opt = make_seat_stub()
+        let .Some(stub) = stub_opt else {
+            assert false
+            return
+        }
+        let seat_raw = stub.0
+        let seat = stub.1
+        let table_opt = build_ext(seat)
+        let .Some(table) = table_opt else {
+            assert false
+            Mem.free(seat_raw)
+            return
+        }
+
+        let manager = table.manager.read()
+        let device = table.device.read()
+        let source = table.source.read()
+        let offer = table.offer.read()
+        assert read_cstr(manager.name) == "ext_data_control_manager_v1"
+        assert manager.version == 1i32
+        assert manager.method_count == 3i32
+        assert manager.event_count == 0i32
+        assert read_cstr(device.name) == "ext_data_control_device_v1"
+        assert device.version == 1i32
+        assert device.method_count == 3i32
+        assert device.event_count == 4i32
+        assert read_cstr(source.name) == "ext_data_control_source_v1"
+        assert source.method_count == 2i32 && source.event_count == 2i32
+        assert read_cstr(offer.name) == "ext_data_control_offer_v1"
+        assert offer.method_count == 2i32 && offer.event_count == 1i32
+
+        let msgs = std.ffi.Ptr.as_const(table.msgs)
+        for i in 0..17u64 {
+            let msg = msgs.add(i).read()
+            let name = read_cstr(msg.name)
+            let sig = read_cstr(msg.signature)
+            if i == 0u64 { assert name == "create_data_source" && sig == "n" }
+            if i == 3u64 { assert name == "set_selection" && sig == "?o" }
+            if i == 5u64 { assert name == "set_primary_selection" && sig == "?o" }
+            if i == 12u64 { assert name == "send" && sig == "sh" }
+            if i == 16u64 { assert name == "offer" && sig == "s" }
+        }
+        let types = std.ffi.Ptr.as_const(table.types)
+        assert types.read_at(4u64).raw() == seat.raw()
+        assert types.read_at(2u64).raw() == table.source.raw()
+        assert types.read_at(3u64).raw() == table.device.raw()
+        assert types.read_at(9u64).raw() == table.offer.raw()
+
+        table.release()
+        Mem.free(seat_raw)
+    }
+}
+
+test "wlr protocol table binds version 2 and marks since-2 primary messages" {
+    provide { procheiro_wayland.Mem, std.Unsafe } {
+        let stub_opt = make_seat_stub()
+        let .Some(stub) = stub_opt else {
+            assert false
+            return
+        }
+        let seat_raw = stub.0
+        let seat = stub.1
+        let table_opt = build_wlr(seat)
+        let .Some(table) = table_opt else {
+            assert false
+            Mem.free(seat_raw)
+            return
+        }
+
+        let manager = table.manager.read()
+        let device = table.device.read()
+        assert read_cstr(manager.name) == "zwlr_data_control_manager_v1"
+        assert manager.version == 2i32
+        assert read_cstr(device.name) == "zwlr_data_control_device_v1"
+        assert device.version == 2i32
+
+        let msgs = std.ffi.Ptr.as_const(table.msgs)
+        assert read_cstr(msgs.add(5u64).read().signature) == "2?o"
+        assert read_cstr(msgs.add(9u64).read().signature) == "2?o"
+        assert read_cstr(msgs.add(3u64).read().signature) == "?o"
+        assert read_cstr(msgs.add(7u64).read().signature) == "?o"
+
+        table.release()
+        Mem.free(seat_raw)
+    }
+}

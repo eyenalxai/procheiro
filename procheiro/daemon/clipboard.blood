@@ -4,7 +4,7 @@
 namespace procheiro
 
 /// Bounds applied to untrusted MIME lists and strings. `MAX_MIME_BYTES` is the
-/// maximum MIME payload length and must match `MAX_MIME_BYTES` in `shim.c`.
+/// maximum MIME payload length and matches the shim `MAX_MIME_BYTES` bound.
 pub const MAX_MIME_BYTES: u64 = 256u64
 pub const MAX_MIMES_PER_OFFER: u64 = 64u64
 pub const MAX_TRACKED_OFFERS: u64 = 256u64

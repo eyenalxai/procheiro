@@ -1,5 +1,5 @@
 #!/bin/sh
-# Isolated headless compositor harness for the Wayland data-control shim and state machine.
+# Isolated headless compositor harness for the Wayland data-control client and state machine.
 # Runs all scenarios in a private XDG_RUNTIME_DIR against a headless Sway compositor;
 # the host session, clipboard, and configuration are untouched.
 set -eu

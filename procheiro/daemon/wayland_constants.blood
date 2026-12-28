@@ -1,4 +1,5 @@
-/// Generated from shim.h by harness/regen_wayland_bindings.sh; do not edit.
+/// Wayland data-control shim protocol/event/readiness constants.
+/// Keep in sync with `wayland_shim.blood` and the daemon transport behavior.
 namespace procheiro
 
 pub const PREFER_AUTO: i32 = 0i32

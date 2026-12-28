@@ -132,14 +132,15 @@ nix run .#gallery              # writes bin/ui-gallery/*.png
 nix run .#preview -- -o bin/picker-preview.png --type git
 ```
 
-`blood check`, `blood test`, and `blood lint` at the repository root cover only
-`procheiro-core`; `verify.sh check` runs those and the isolated `procheiro`
-package checks, without opening a window or touching the clipboard.
+`blood check`, `blood test`, and `blood lint` at the repository root cover
+`procheiro-core` and `procheiro-wayland`; `verify.sh check` runs those and the
+isolated `procheiro` package checks, without opening a window or touching the
+clipboard.
 `procheiro/build.sh` remains the isolated-workspace builder used by the flake
 and scripts: `--check` runs package checks only, `--verify` adds a build, and
 `--gallery` renders the gallery. `verify.sh build` passes arguments to
 `build.sh`, writes `bin/procheiro` by default (`-o OUT` overrides the path), and
-links both the UI/wgpu-native stack and the Wayland data-control shim.
+links both the UI/wgpu-native stack and the Blood FFI Wayland data-control client.
 
 `verify.sh` subcommands: `check` (default), `build`, `gallery`, `headless`,
 `preview`, `live`, and `acceptance`. Only `live` and `acceptance` open a

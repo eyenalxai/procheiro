@@ -1,0 +1,26 @@
+namespace procheiro
+
+test "MIME validation keeps the shim 256-byte bound and rejects NULs" {
+    let empty: [u8] = []
+    assert copy_mime_input(empty) is .None
+
+    let ok: [u8; 256] = [97u8; 256]
+    assert copy_mime_input(ok[0..256u64]) is .Some(_)
+
+    let too_long: [u8; 257] = [97u8; 257]
+    assert copy_mime_input(too_long[0..257u64]) is .None
+
+    let embedded_nul: [u8; 5] = [97u8, 98u8, 0u8, 99u8, 100u8]
+    assert copy_mime_input(embedded_nul[0..5u64]) is .None
+}
+
+test "storage layout alignment and shim bounds stay within fixed limits" {
+    assert align_up(0u64, 8u64) == 0u64
+    assert align_up(1u64, 8u64) == 8u64
+    assert align_up(7u64, 1u64) == 7u64
+    assert MAX_SEATS == 16i32
+    assert MAX_EVENTS == 512i32
+    assert MAX_MIME_BUFFER == 257u64
+    assert MAX_ERROR == 512u64
+    assert storage_total() > 0u64
+}

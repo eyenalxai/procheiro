@@ -1,5 +1,5 @@
-/// Real Wayland session adapter: connects the C shim to the pure clipboard state
-/// machine, translates shim events to machine inputs, executes machine actions
+/// Real Wayland session adapter: connects the Blood Wayland transport to the pure clipboard state
+/// machine, translates transport events to machine inputs, executes machine actions
 /// against the shim, and pumps nonblocking captures and async send writes.
 namespace procheiro
 

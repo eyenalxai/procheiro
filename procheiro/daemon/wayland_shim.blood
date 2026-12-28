@@ -1,42 +1,2582 @@
-/// Thin FFI boundary for the libwayland-client data-control shim.
-/// Shim event, kind, preference, protocol, and readiness constants are generated
-/// from `shim.h` into `wayland_constants.blood`.
+/// Thin libwayland-client data-control transport for Procheiro.
+///
+/// Wayland proxies, listeners, the bounded event queue, and descriptor helpers
+/// live behind the Blood `Shim` service. Protocol interface tables are built at
+/// runtime by `procheiro-wayland`; listener tables are heap allocated for the
+/// lifetime of the connection. The capture/restore state machine stays in
+/// Blood (`session.blood` / `clipboard.blood`).
 namespace procheiro
 
-/// C shim owning Wayland proxies, listeners, the event queue, and fd helpers.
-pub extern service Shim {
-    fn connect(prefer: i32) -> u64 = "proch_wl_connect"
-    fn destroy(handle: u64) = "proch_wl_destroy"
-    fn protocol(handle: u64) -> i32 = "proch_wl_protocol"
-    fn wlr_version(handle: u64) -> i32 = "proch_wl_wlr_version"
-    fn seat_count(handle: u64) -> i32 = "proch_wl_seat_count"
-    fn seat_name(handle: u64, seat: i32, mut out: [u8]) -> i32 = "proch_wl_seat_name"
-    fn error(handle: u64, mut out: [u8]) -> i32 = "proch_wl_error"
+/// FFI boundary for libwayland-client, libc helpers, and exported Blood callbacks.
+pub extern service WaylandClient {
+    fn display_connect(name: Option<std.ffi.CStr>) -> Option<procheiro_wayland.WlProxy> = "wl_display_connect";
+    fn display_disconnect(display: procheiro_wayland.WlProxy) = "wl_display_disconnect";
+    fn display_roundtrip(display: procheiro_wayland.WlProxy) -> i32 = "wl_display_roundtrip";
+    fn display_get_fd(display: procheiro_wayland.WlProxy) -> i32 = "wl_display_get_fd";
+    fn display_prepare_read(display: procheiro_wayland.WlProxy) -> i32 = "wl_display_prepare_read";
+    fn display_cancel_read(display: procheiro_wayland.WlProxy) = "wl_display_cancel_read";
+    fn display_read_events(display: procheiro_wayland.WlProxy) -> i32 = "wl_display_read_events";
+    fn display_dispatch_pending(display: procheiro_wayland.WlProxy) -> i32 = "wl_display_dispatch_pending";
+    fn display_flush(display: procheiro_wayland.WlProxy) -> i32 fails { std.os.Errno } = "wl_display_flush";
+    fn display_get_error(display: procheiro_wayland.WlProxy) -> i32 = "wl_display_get_error";
+    fn proxy_get_version(proxy: procheiro_wayland.WlProxy) -> u32 = "wl_proxy_get_version";
+    fn proxy_destroy(proxy: procheiro_wayland.WlProxy) = "wl_proxy_destroy";
+    fn proxy_add_listener(
+        proxy: procheiro_wayland.WlProxy,
+        listener: std.ffi.Ptr<()>,
+        data: Option<std.ffi.MutPtr<()>>,
+    ) -> i32 = "wl_proxy_add_listener";
 
-    fn wait(handle: u64, timeout_ms: i32, watch_fd: i32) -> i32 = "proch_wl_wait"
-    fn pending(handle: u64) -> i32 = "proch_wl_pending"
-    fn next(handle: u64) -> i32 = "proch_wl_next"
-    fn ev_selection_kind(handle: u64) -> i32 = "proch_wl_ev_selection_kind"
-    fn ev_seat(handle: u64) -> i32 = "proch_wl_ev_seat"
-    fn ev_offer(handle: u64) -> u64 = "proch_wl_ev_offer"
-    fn ev_source(handle: u64) -> u64 = "proch_wl_ev_source"
-    fn ev_fd(handle: u64) -> i32 = "proch_wl_ev_fd"
-    fn ev_mime(handle: u64, mut out: [u8]) -> i32 = "proch_wl_ev_mime"
-    fn ev_code(handle: u64) -> i32 = "proch_wl_ev_code"
+    fn marshal_new_id(
+        proxy: procheiro_wayland.WlProxy,
+        opcode: u32,
+        iface: Option<std.ffi.Ptr<procheiro_wayland.WlInterface>>,
+        version: u32,
+        flags: u32,
+        ...placeholder: Option<std.ffi.Ptr<()>>,
+    ) -> Option<procheiro_wayland.WlProxy> = "wl_proxy_marshal_flags";
+    fn marshal_bind(
+        proxy: procheiro_wayland.WlProxy,
+        opcode: u32,
+        iface: std.ffi.Ptr<procheiro_wayland.WlInterface>,
+        version: u32,
+        flags: u32,
+        ...name: u32,
+        iface_name: std.ffi.CStr,
+        bound_version: u32,
+        placeholder: Option<std.ffi.Ptr<()>>,
+    ) -> Option<procheiro_wayland.WlProxy> = "wl_proxy_marshal_flags";
+    fn marshal_new_id_obj(
+        proxy: procheiro_wayland.WlProxy,
+        opcode: u32,
+        iface: std.ffi.Ptr<procheiro_wayland.WlInterface>,
+        version: u32,
+        flags: u32,
+        ...placeholder: Option<std.ffi.Ptr<()>>,
+        obj: procheiro_wayland.WlProxy,
+    ) -> Option<procheiro_wayland.WlProxy> = "wl_proxy_marshal_flags";
+    fn marshal_object(
+        proxy: procheiro_wayland.WlProxy,
+        opcode: u32,
+        iface: Option<std.ffi.Ptr<procheiro_wayland.WlInterface>>,
+        version: u32,
+        flags: u32,
+        ...obj: Option<procheiro_wayland.WlProxy>,
+    ) = "wl_proxy_marshal_flags";
+    fn marshal_destroy(
+        proxy: procheiro_wayland.WlProxy,
+        opcode: u32,
+        iface: Option<std.ffi.Ptr<procheiro_wayland.WlInterface>>,
+        version: u32,
+        flags: u32,
+    ) = "wl_proxy_marshal_flags";
+    fn marshal_string(
+        proxy: procheiro_wayland.WlProxy,
+        opcode: u32,
+        iface: Option<std.ffi.Ptr<procheiro_wayland.WlInterface>>,
+        version: u32,
+        flags: u32,
+        ...@ptr text: [u8],
+    ) = "wl_proxy_marshal_flags";
+    fn marshal_string_fd(
+        proxy: procheiro_wayland.WlProxy,
+        opcode: u32,
+        iface: Option<std.ffi.Ptr<procheiro_wayland.WlInterface>>,
+        version: u32,
+        flags: u32,
+        ...@ptr text: [u8],
+        fd: i32,
+    ) = "wl_proxy_marshal_flags";
 
-    fn offer_destroy(handle: u64, offer: u64) -> i32 = "proch_wl_offer_destroy"
-    fn receive(handle: u64, offer: u64, mime: [u8]) -> i32 = "proch_wl_receive"
+    @c_symbol("wl_seat_interface")
+    fn seat_interface() -> std.ffi.Ptr<procheiro_wayland.WlInterface>;
+    @c_symbol("wl_registry_interface")
+    fn registry_interface() -> std.ffi.Ptr<procheiro_wayland.WlInterface>;
 
-    fn source_new(handle: u64, seat: i32, kind: i32, source: u64) -> i32 = "proch_wl_source_new"
-    fn source_offer(handle: u64, source: u64, mime: [u8]) -> i32 = "proch_wl_source_offer"
-    fn source_commit(handle: u64, source: u64) -> i32 = "proch_wl_source_commit"
-    fn source_destroy(handle: u64, source: u64) -> i32 = "proch_wl_source_destroy"
-    fn clear_selection(handle: u64, seat: i32, kind: i32) -> i32 = "proch_wl_clear_selection"
+    @c_symbol("proch_cb_registry_global")
+    fn cb_registry_global() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, u32, Option<std.ffi.CStr>, u32) -> ()>;
+    @c_symbol("proch_cb_registry_global_remove")
+    fn cb_registry_global_remove() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, u32) -> ()>;
+    @c_symbol("proch_cb_seat_capabilities")
+    fn cb_seat_capabilities() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, u32) -> ()>;
+    @c_symbol("proch_cb_seat_name")
+    fn cb_seat_name() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>) -> ()>;
+    @c_symbol("proch_cb_ext_device_data_offer")
+    fn cb_ext_device_data_offer() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>;
+    @c_symbol("proch_cb_ext_device_selection")
+    fn cb_ext_device_selection() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>;
+    @c_symbol("proch_cb_ext_device_finished")
+    fn cb_ext_device_finished() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>) -> ()>;
+    @c_symbol("proch_cb_ext_device_primary")
+    fn cb_ext_device_primary() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>;
+    @c_symbol("proch_cb_wlr_device_data_offer")
+    fn cb_wlr_device_data_offer() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>;
+    @c_symbol("proch_cb_wlr_device_selection")
+    fn cb_wlr_device_selection() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>;
+    @c_symbol("proch_cb_wlr_device_finished")
+    fn cb_wlr_device_finished() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>) -> ()>;
+    @c_symbol("proch_cb_wlr_device_primary")
+    fn cb_wlr_device_primary() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>;
+    @c_symbol("proch_cb_ext_offer_offer")
+    fn cb_ext_offer_offer() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>) -> ()>;
+    @c_symbol("proch_cb_wlr_offer_offer")
+    fn cb_wlr_offer_offer() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>) -> ()>;
+    @c_symbol("proch_cb_ext_source_send")
+    fn cb_ext_source_send() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>, i32) -> ()>;
+    @c_symbol("proch_cb_ext_source_cancelled")
+    fn cb_ext_source_cancelled() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>) -> ()>;
+    @c_symbol("proch_cb_wlr_source_send")
+    fn cb_wlr_source_send() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>, i32) -> ()>;
+    @c_symbol("proch_cb_wlr_source_cancelled")
+    fn cb_wlr_source_cancelled() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>) -> ()>;
 
-    fn try_read(fd: i32, mut buf: [u8]) -> i32 = "proch_wl_try_read"
-    fn try_write(fd: i32, data: [u8]) -> i32 = "proch_wl_try_write"
-    fn close_fd(fd: i32) = "proch_wl_close_fd"
-    fn now_ms() -> u64 = "proch_wl_now_ms"
+    fn calloc(count: std.ffi.CSize, size: std.ffi.CSize) -> Option<std.ffi.MutPtr<()>> = "calloc";
+    fn free(p: std.ffi.MutPtr<()>) = "free";
+    fn close(fd: i32) -> i32 = "close";
+    fn read(fd: i32, @ptr mut buf: [u8], len: std.ffi.CSize) -> i64 fails { std.os.Errno } = "read";
+    fn write(fd: i32, @ptr data: [u8], len: std.ffi.CSize) -> i64 fails { std.os.Errno } = "write";
+    fn pipe2(@ptr mut fds: [i32], flags: i32) -> i32 fails { std.os.Errno } = "pipe2";
+    fn fcntl_get(fd: i32, cmd: i32) -> i32 = "fcntl";
+    fn fcntl_set(fd: i32, cmd: i32, arg: i32) -> i32 = "fcntl";
+    fn poll(@ptr mut fds: [PollFd], nfds: std.ffi.CNfds, timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll";
+    fn clock_gettime(clock_id: i32, mut ts: Timespec) -> i32 fails { std.os.Errno } = "clock_gettime";
+    fn signal(signum: i32, handler: u64) -> u64 = "signal";
+}
+
+@repr(C) @derive(Copy)
+priv struct PollFd {
+    pub fd: i32,
+    pub events: i16,
+    pub revents: i16,
+}
+
+@repr(C) @derive(Copy)
+priv struct Timespec {
+    pub sec: i64,
+    pub nsec: i64,
+}
+
+@repr(C) @derive(Copy)
+priv struct RegistryListener {
+    pub global: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, u32, Option<std.ffi.CStr>, u32) -> ()>,
+    pub global_remove: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, u32) -> ()>,
+}
+
+@repr(C) @derive(Copy)
+priv struct SeatListener {
+    pub capabilities: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, u32) -> ()>,
+    pub name: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>) -> ()>,
+}
+
+@repr(C) @derive(Copy)
+priv struct DeviceListener {
+    pub data_offer: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>,
+    pub selection: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>,
+    pub finished: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>) -> ()>,
+    pub primary_selection: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>,
+}
+
+@repr(C) @derive(Copy)
+priv struct OfferListener {
+    pub offer: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>) -> ()>,
+}
+
+@repr(C) @derive(Copy)
+priv struct SourceListener {
+    pub send: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>, i32) -> ()>,
+    pub cancelled: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>) -> ()>,
+}
+
+priv const MAX_SEATS: i32 = 16i32
+priv const MAX_SEATS_U: u64 = 16u64
+priv const MAX_OFFERS_U: u64 = 128u64
+priv const MAX_SOURCES_U: u64 = 64u64
+priv const MAX_EVENTS: i32 = 512i32
+priv const MAX_EVENTS_U: u64 = 512u64
+priv const MAX_MIME_BUFFER: u64 = 257u64
+priv const MAX_ERROR: u64 = 512u64
+priv const MAX_NAME: u64 = 64u64
+priv const FLUSH_BUDGET_MS: u64 = 500u64
+
+priv const POLLIN: i16 = 0x001i16
+priv const POLLOUT: i16 = 0x004i16
+priv const POLLERR: i16 = 0x008i16
+priv const POLLHUP: i16 = 0x010i16
+priv const POLLNVAL: i16 = 0x020i16
+priv const CLOCK_MONOTONIC: i32 = 1i32
+priv const SIGPIPE: i32 = 13i32
+priv const SIG_IGN_VALUE: u64 = 1u64
+priv const O_CLOEXEC: i32 = 0o2000000i32
+priv const O_NONBLOCK: i32 = 0o4000i32
+priv const F_GETFD: i32 = 1i32
+priv const F_SETFD: i32 = 2i32
+priv const F_GETFL: i32 = 3i32
+priv const F_SETFL: i32 = 4i32
+priv const FD_CLOEXEC: i32 = 1i32
+priv const WL_MARSHAL_FLAG_DESTROY: u32 = 1u32
+
+@derive(Copy)
+priv struct Seat {
+    pub global_name: u32,
+    pub version: u32,
+    pub global_active: i32,
+    pub seat: u64,
+    pub device: u64,
+    pub device_ext: i32,
+    pub device_dead: i32,
+    pub name: [u8; 64],
+    pub shim: u64,
+    pub seat_index: i32,
+    pub current_offer_regular: u64,
+    pub current_offer_primary: u64,
+}
+
+@derive(Copy)
+priv struct Offer {
+    pub in_use: i32,
+    pub dead: i32,
+    pub is_ext: i32,
+    pub seat: i32,
+    pub id: u64,
+    pub proxy: u64,
+    pub shim: u64,
+}
+
+@derive(Copy)
+priv struct Source {
+    pub in_use: i32,
+    pub active: i32,
+    pub is_ext: i32,
+    pub seat: i32,
+    pub kind: i32,
+    pub used: i32,
+    pub id: u64,
+    pub proxy: u64,
+    pub shim: u64,
+}
+
+@derive(Copy)
+priv struct Event {
+    pub ev_type: i32,
+    pub seat: i32,
+    pub kind: i32,
+    pub fd: i32,
+    pub code: i32,
+    pub offer: u64,
+    pub source: u64,
+    pub mime: [u8; 257],
+}
+
+@derive(Copy)
+priv struct ShimState {
+    pub display: u64,
+    pub registry: u64,
+    pub ext_name: u32,
+    pub ext_version: u32,
+    pub wlr_name: u32,
+    pub wlr_version: u32,
+    pub have_ext: i32,
+    pub have_wlr: i32,
+    pub chosen: i32,
+    pub wlr_bound_version: i32,
+    pub manager: u64,
+    pub seat_count: i32,
+    pub fatal: i32,
+    pub seats: std.ffi.MutPtr<Seat>,
+    pub offers: std.ffi.MutPtr<Offer>,
+    pub sources: std.ffi.MutPtr<Source>,
+    pub next_offer_id: u64,
+    pub events: std.ffi.MutPtr<Event>,
+    pub ev_head: i32,
+    pub ev_tail: i32,
+    pub ev_count: i32,
+    pub current: std.ffi.MutPtr<Event>,
+    pub error: std.ffi.MutPtr<u8>,
+    pub global_error: u64,
+    pub storage: u64,
+    pub registry_listener: std.ffi.MutPtr<RegistryListener>,
+    pub seat_listener: std.ffi.MutPtr<SeatListener>,
+    pub ext_device_listener: std.ffi.MutPtr<DeviceListener>,
+    pub wlr_device_listener: std.ffi.MutPtr<DeviceListener>,
+    pub ext_offer_listener: std.ffi.MutPtr<OfferListener>,
+    pub wlr_offer_listener: std.ffi.MutPtr<OfferListener>,
+    pub ext_source_listener: std.ffi.MutPtr<SourceListener>,
+    pub wlr_source_listener: std.ffi.MutPtr<SourceListener>,
+    pub ext_proto: procheiro_wayland.ProtocolTable,
+    pub wlr_proto: procheiro_wayland.ProtocolTable,
+}
+
+@derive(Copy)
+priv struct Carver {
+    pub base: u64,
+    pub offset: u64,
+}
+
+priv fn empty_event() -> Event {
+    Event {
+        ev_type: 0i32,
+        seat: 0i32,
+        kind: 0i32,
+        fd: -1i32,
+        code: 0i32,
+        offer: 0u64,
+        source: 0u64,
+        mime: [0u8; 257],
+    }
+}
+
+priv fn align_up(value: u64, align: u64) -> u64 {
+    if align <= 1u64 {
+        return value
+    }
+    let rem = value % align
+    if rem == 0u64 { value } else { value + (align - rem) }
+}
+
+priv fn carve<T>(mut c: Carver, count: u64) -> std.ffi.MutPtr<T> needs { std.Unsafe } {
+    let align = std.mem.align_of<T>()
+    let offset = align_up(c.offset, align)
+    let ptr = std.ffi.MutPtr.from_raw<T>(c.base + offset)
+    c.offset = offset + std.mem.size_of<T>() * count
+    ptr
+}
+
+priv fn storage_total() -> u64 {
+    let fixed = std.mem.size_of<Seat>() * MAX_SEATS_U
+        + std.mem.size_of<Offer>() * MAX_OFFERS_U
+        + std.mem.size_of<Source>() * MAX_SOURCES_U
+        + std.mem.size_of<Event>() * MAX_EVENTS_U
+        + std.mem.size_of<Event>()
+        + MAX_ERROR
+        + std.mem.size_of<RegistryListener>()
+        + std.mem.size_of<SeatListener>()
+        + std.mem.size_of<DeviceListener>() * 2u64
+        + std.mem.size_of<OfferListener>() * 2u64
+        + std.mem.size_of<SourceListener>() * 2u64
+    fixed + 14u64 * 16u64
+}
+
+priv fn read_state(addr: u64) -> ShimState needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<ShimState>(addr).read()
+}
+
+priv fn write_state(addr: u64, st: ShimState) needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<ShimState>(addr).write(st)
+}
+
+priv fn copy_bytes_to_ptr(addr: u64, bytes: [u8], cap: u64) needs { std.Unsafe } {
+    let p = std.ffi.MutPtr.from_raw<u8>(addr)
+    let n = if bytes.len() >= cap { cap - 1u64 } else { bytes.len() }
+    let i = 0u64
+    while i < n {
+        p.add(i).write(bytes[i])
+        i += 1u64
+    }
+    p.add(n).write(0u8)
+}
+
+priv fn write_error_ptr(addr: u64, message: str) needs { std.Unsafe } {
+    let bytes: [u8] = message
+    copy_bytes_to_ptr(addr, bytes, MAX_ERROR)
+}
+
+priv fn set_error(s_addr: u64, message: str) needs { std.Unsafe } {
+    let st = read_state(s_addr)
+    if !st.error.is_null() {
+        write_error_ptr(st.error.raw(), message)
+    }
+    if st.global_error != 0u64 {
+        write_error_ptr(st.global_error, message)
+    }
+}
+
+priv fn errno_text(code: i32) -> str {
+    std.os.Errno.message(std.os.Errno { code })
+}
+
+priv fn copy_cstr_to_buf257(src: Option<std.ffi.CStr>) -> [u8; 257] needs { std.Unsafe } {
+    let out: [u8; 257] = [0u8; 257]
+    if src is .Some(cs) {
+        let addr = std.ffi.CStr.as_ptr(cs)
+        let len = std.ffi.CStr.len(cs)
+        let n = if len >= MAX_MIME_BUFFER { MAX_MIME_BYTES } else { len }
+        let p = std.ffi.Ptr.from_raw<u8>(addr)
+        let i = 0u64
+        while i < n {
+            out[i] = p.read_at<u8>(i)
+            i += 1u64
+        }
+    }
+    out
+}
+
+priv fn copy_cstr_to_buf64(src: Option<std.ffi.CStr>) -> [u8; 64] needs { std.Unsafe } {
+    let out: [u8; 64] = [0u8; 64]
+    if src is .Some(cs) {
+        let addr = std.ffi.CStr.as_ptr(cs)
+        let len = std.ffi.CStr.len(cs)
+        let n = if len >= MAX_NAME { MAX_NAME - 1u64 } else { len }
+        let p = std.ffi.Ptr.from_raw<u8>(addr)
+        let i = 0u64
+        while i < n {
+            out[i] = p.read_at<u8>(i)
+            i += 1u64
+        }
+    }
+    out
+}
+
+priv fn copy_cstr_ptr_to_slice(src: std.ffi.Ptr<u8>, mut out: [u8]) -> i32 needs { std.Unsafe } {
+    let cap = out.len()
+    if cap == 0u64 {
+        return -1i32
+    }
+    let i = 0u64
+    let running = true
+    while running && i < cap {
+        let byte = src.read_at<u8>(i)
+        if byte == 0u8 {
+            running = false
+        } else {
+            out[i] = byte
+            i += 1u64
+        }
+    }
+    i.to_i32()
+}
+
+priv fn read_error_buffer(addr: u64, mut out: [u8]) -> i32 needs { std.Unsafe } {
+    if addr == 0u64 || out.len() == 0u64 {
+        return -1i32
+    }
+    copy_cstr_ptr_to_slice(std.ffi.Ptr.from_raw<u8>(addr), mut out)
+}
+
+priv fn copy_str_to_slice(text: str, mut out: [u8]) -> i32 {
+    let bytes: [u8] = text
+    let cap = out.len()
+    if cap == 0u64 {
+        return -1i32
+    }
+    let n = if bytes.len() > cap { cap } else { bytes.len() }
+    let i = 0u64
+    while i < n {
+        out[i] = bytes[i]
+        i += 1u64
+    }
+    n.to_i32()
+}
+
+priv fn ensure_global_error(slot: std.cell.Cell<u64>) -> u64 needs { WaylandClient, std.Unsafe } {
+    let current = slot.get()
+    if current != 0u64 {
+        return current
+    }
+    let raw_opt = WaylandClient.calloc(std.ffi.CSize.from_u64(1u64), std.ffi.CSize.from_u64(MAX_ERROR))
+    let .Some(raw) = raw_opt else {
+        return 0u64
+    }
+    let addr = raw.raw()
+    write_error_ptr(addr, "no shim")
+    slot.set(addr)
+    addr
+}
+
+priv fn write_layer_error(slot: std.cell.Cell<u64>, message: str) needs { WaylandClient, std.Unsafe } {
+    let addr = ensure_global_error(slot)
+    if addr != 0u64 {
+        write_error_ptr(addr, message)
+    }
+}
+
+priv fn read_layer_error(slot: std.cell.Cell<u64>, mut out: [u8]) -> i32 needs { std.Unsafe } {
+    if out.len() == 0u64 {
+        return -1i32
+    }
+    let addr = slot.get()
+    if addr == 0u64 {
+        return copy_str_to_slice("no shim", mut out)
+    }
+    copy_cstr_ptr_to_slice(std.ffi.Ptr.from_raw<u8>(addr), mut out)
+}
+
+priv fn free_raw(p: std.ffi.MutPtr<()>) needs { WaylandClient } {
+    WaylandClient.free(p)
+}
+
+priv fn init_state(
+    global_error: u64,
+    seat_iface: std.ffi.Ptr<procheiro_wayland.WlInterface>,
+) -> Option<u64> needs { WaylandClient, procheiro_wayland.Mem, std.Unsafe } {
+    let storage_opt = WaylandClient.calloc(
+        std.ffi.CSize.from_u64(1u64),
+        std.ffi.CSize.from_u64(storage_total()),
+    )
+    let .Some(storage_raw) = storage_opt else {
+        return .None
+    }
+    let state_opt = WaylandClient.calloc(
+        std.ffi.CSize.from_u64(1u64),
+        std.ffi.CSize.from_u64(std.mem.size_of<ShimState>()),
+    )
+    let .Some(state_mem) = state_opt else {
+        free_raw(storage_raw)
+        return .None
+    }
+
+    let carver = Carver { base: storage_raw.raw(), offset: 0u64 }
+    let seats = carve<Seat>(mut carver, MAX_SEATS_U)
+    let offers = carve<Offer>(mut carver, MAX_OFFERS_U)
+    let sources = carve<Source>(mut carver, MAX_SOURCES_U)
+    let events = carve<Event>(mut carver, MAX_EVENTS_U)
+    let current = carve<Event>(mut carver, 1u64)
+    let error = carve<u8>(mut carver, MAX_ERROR)
+    let registry_listener = carve<RegistryListener>(mut carver, 1u64)
+    let seat_listener = carve<SeatListener>(mut carver, 1u64)
+    let ext_device_listener = carve<DeviceListener>(mut carver, 1u64)
+    let wlr_device_listener = carve<DeviceListener>(mut carver, 1u64)
+    let ext_offer_listener = carve<OfferListener>(mut carver, 1u64)
+    let wlr_offer_listener = carve<OfferListener>(mut carver, 1u64)
+    let ext_source_listener = carve<SourceListener>(mut carver, 1u64)
+    let wlr_source_listener = carve<SourceListener>(mut carver, 1u64)
+
+    let ext_proto_opt = procheiro_wayland.build_ext(seat_iface)
+    let .Some(ext_proto) = ext_proto_opt else {
+        free_raw(storage_raw)
+        free_raw(state_mem)
+        return .None
+    }
+    let wlr_proto_opt = procheiro_wayland.build_wlr(seat_iface)
+    let .Some(wlr_proto) = wlr_proto_opt else {
+        ext_proto.release()
+        free_raw(storage_raw)
+        free_raw(state_mem)
+        return .None
+    }
+
+    registry_listener.write(RegistryListener {
+        global: WaylandClient.cb_registry_global(),
+        global_remove: WaylandClient.cb_registry_global_remove(),
+    })
+    seat_listener.write(SeatListener {
+        capabilities: WaylandClient.cb_seat_capabilities(),
+        name: WaylandClient.cb_seat_name(),
+    })
+    ext_device_listener.write(DeviceListener {
+        data_offer: WaylandClient.cb_ext_device_data_offer(),
+        selection: WaylandClient.cb_ext_device_selection(),
+        finished: WaylandClient.cb_ext_device_finished(),
+        primary_selection: WaylandClient.cb_ext_device_primary(),
+    })
+    wlr_device_listener.write(DeviceListener {
+        data_offer: WaylandClient.cb_wlr_device_data_offer(),
+        selection: WaylandClient.cb_wlr_device_selection(),
+        finished: WaylandClient.cb_wlr_device_finished(),
+        primary_selection: WaylandClient.cb_wlr_device_primary(),
+    })
+    ext_offer_listener.write(OfferListener {
+        offer: WaylandClient.cb_ext_offer_offer(),
+    })
+    wlr_offer_listener.write(OfferListener {
+        offer: WaylandClient.cb_wlr_offer_offer(),
+    })
+    ext_source_listener.write(SourceListener {
+        send: WaylandClient.cb_ext_source_send(),
+        cancelled: WaylandClient.cb_ext_source_cancelled(),
+    })
+    wlr_source_listener.write(SourceListener {
+        send: WaylandClient.cb_wlr_source_send(),
+        cancelled: WaylandClient.cb_wlr_source_cancelled(),
+    })
+
+    let i = 0u64
+    while i < MAX_EVENTS_U {
+        events.add(i).write(empty_event())
+        i += 1u64
+    }
+    current.write(empty_event())
+    write_error_ptr(error.raw(), "no shim error")
+
+    let st = ShimState {
+        display: 0u64,
+        registry: 0u64,
+        ext_name: 0u32,
+        ext_version: 0u32,
+        wlr_name: 0u32,
+        wlr_version: 0u32,
+        have_ext: 0i32,
+        have_wlr: 0i32,
+        chosen: 0i32,
+        wlr_bound_version: 0i32,
+        manager: 0u64,
+        seat_count: 0i32,
+        fatal: 0i32,
+        seats,
+        offers,
+        sources,
+        next_offer_id: 0u64,
+        events,
+        ev_head: 0i32,
+        ev_tail: 0i32,
+        ev_count: 0i32,
+        current,
+        error,
+        global_error,
+        storage: storage_raw.raw(),
+        registry_listener,
+        seat_listener,
+        ext_device_listener,
+        wlr_device_listener,
+        ext_offer_listener,
+        wlr_offer_listener,
+        ext_source_listener,
+        wlr_source_listener,
+        ext_proto,
+        wlr_proto,
+    }
+    std.ffi.MutPtr.from_raw<ShimState>(state_mem.raw()).write(st)
+    .Some(state_mem.raw())
+}
+
+priv fn destroy_request(proxy_raw: u64, opcode: u32) needs { WaylandClient, std.Unsafe } {
+    if proxy_raw == 0u64 {
+        return
+    }
+    let proxy = procheiro_wayland.WlProxy.from_raw(proxy_raw)
+    let version = WaylandClient.proxy_get_version(proxy)
+    WaylandClient.marshal_destroy(proxy, opcode, Option.None, version, WL_MARSHAL_FLAG_DESTROY)
+}
+
+priv fn cleanup_failed_state(s_addr: u64) needs { WaylandClient, procheiro_wayland.Mem, std.Unsafe } {
+    let st = read_state(s_addr)
+    if st.display != 0u64 {
+        WaylandClient.display_disconnect(procheiro_wayland.WlProxy.from_raw(st.display))
+    }
+    st.ext_proto.release()
+    st.wlr_proto.release()
+    if st.storage != 0u64 {
+        free_raw(std.ffi.MutPtr.from_raw<()>(st.storage))
+    }
+    free_raw(std.ffi.MutPtr.from_raw<()>(s_addr))
+}
+
+priv fn destroy_connection(s_addr: u64) needs { WaylandClient, procheiro_wayland.Mem, std.Unsafe } {
+    if s_addr == 0u64 {
+        return
+    }
+    let st = read_state(s_addr)
+    let i = 0u64
+    while i < MAX_EVENTS_U {
+        let ev = st.events.add(i).read()
+        if ev.fd >= 0i32 {
+            let _ = WaylandClient.close(ev.fd)
+        }
+        i += 1u64
+    }
+    let cur = st.current.read()
+    if cur.fd >= 0i32 {
+        let _ = WaylandClient.close(cur.fd)
+    }
+    let oi = 0u64
+    while oi < MAX_OFFERS_U {
+        let offer = st.offers.add(oi).read()
+        if offer.in_use != 0i32 && offer.proxy != 0u64 {
+            destroy_request(offer.proxy, procheiro_wayland.OFFER_DESTROY)
+        }
+        oi += 1u64
+    }
+    let si = 0u64
+    while si < MAX_SOURCES_U {
+        let source = st.sources.add(si).read()
+        if source.in_use != 0i32 && source.proxy != 0u64 {
+            destroy_request(source.proxy, procheiro_wayland.SOURCE_DESTROY)
+        }
+        si += 1u64
+    }
+    let seat_i = 0u64
+    let seat_limit = st.seat_count.to_u64()
+    while seat_i < seat_limit {
+        let seat = st.seats.add(seat_i).read()
+        if seat.device != 0u64 {
+            destroy_request(seat.device, procheiro_wayland.DEVICE_DESTROY)
+        }
+        if seat.seat != 0u64 {
+            let _ = WaylandClient.proxy_destroy(procheiro_wayland.WlProxy.from_raw(seat.seat))
+        }
+        seat_i += 1u64
+    }
+    if st.manager != 0u64 {
+        destroy_request(st.manager, procheiro_wayland.MANAGER_DESTROY)
+    }
+    if st.registry != 0u64 {
+        let _ = WaylandClient.proxy_destroy(procheiro_wayland.WlProxy.from_raw(st.registry))
+    }
+    if st.display != 0u64 {
+        WaylandClient.display_disconnect(procheiro_wayland.WlProxy.from_raw(st.display))
+    }
+    st.ext_proto.release()
+    st.wlr_proto.release()
+    if st.storage != 0u64 {
+        free_raw(std.ffi.MutPtr.from_raw<()>(st.storage))
+    }
+    free_raw(std.ffi.MutPtr.from_raw<()>(s_addr))
+}
+
+priv fn now_ms_impl() -> u64 needs { WaylandClient } {
+    let ts = Timespec { sec: 0i64, nsec: 0i64 }
+    let res: Result<i32, std.os.Errno> = try {
+        .Ok(WaylandClient.clock_gettime(CLOCK_MONOTONIC, mut ts)?)
+    } catch {
+        error => .Err(error),
+    }
+    match res {
+        .Ok(_) => ts.sec.to_u64() * 1000u64 + ts.nsec.to_u64() / 1_000_000u64,
+        .Err(_) => 0u64,
+    }
+}
+
+priv fn flush_bounded(display_raw: u64) -> i32 needs { WaylandClient, std.Unsafe } {
+    let display = procheiro_wayland.WlProxy.from_raw(display_raw)
+    let deadline = now_ms_impl() + FLUSH_BUDGET_MS
+    let running = true
+    let result = 0i32
+    while running {
+        let res: Result<i32, std.os.Errno> = try {
+            .Ok(WaylandClient.display_flush(display)?)
+        } catch {
+            error => .Err(error),
+        }
+        match res {
+            .Ok(_) => {
+                result = 0i32
+                running = false
+            },
+            .Err(std.os.Errno { code }) => {
+                if code == std.os.EINTR {
+                } else if code != std.os.EAGAIN {
+                    result = code
+                    running = false
+                } else {
+                    let now = now_ms_impl()
+                    if now >= deadline {
+                        result = std.os.EAGAIN
+                        running = false
+                    } else {
+                        let pfd: [PollFd; 1] = [PollFd {
+                            fd: WaylandClient.display_get_fd(display),
+                            events: POLLOUT,
+                            revents: 0i16,
+                        }]
+                        let poll_res: Result<i32, std.os.Errno> = try {
+                            .Ok(WaylandClient.poll(
+                                mut pfd,
+                                std.ffi.CNfds.from_u64(1u64),
+                                (deadline - now).to_i32(),
+                            )?)
+                        } catch {
+                            error => .Err(error),
+                        }
+                        match poll_res {
+                            .Ok(pr) => {
+                                if pr <= 0i32 {
+                                    result = std.os.EAGAIN
+                                    running = false
+                                }
+                            },
+                            .Err(std.os.Errno { code: poll_code }) => {
+                                if poll_code != std.os.EINTR {
+                                    result = poll_code
+                                    running = false
+                                }
+                            },
+                        }
+                    }
+                }
+            },
+        }
+    }
+    result
+}
+
+priv fn close_raw_fd(fd: i32) needs { WaylandClient } {
+    if fd >= 0i32 {
+        let _ = WaylandClient.close(fd)
+    }
+}
+
+priv fn push_simple(
+    s_addr: u64,
+    ev_type: i32,
+    seat: i32,
+    kind: i32,
+    offer: u64,
+    source: u64,
+    fd: i32,
+    code: i32,
+    mime: Option<std.ffi.CStr>,
+) needs { WaylandClient, std.Unsafe } {
+    let st = read_state(s_addr)
+    if st.ev_count >= MAX_EVENTS {
+        let full = ShimState { fatal: 1i32, ..st }
+        write_state(s_addr, full)
+        set_error(s_addr, "event queue full")
+        close_raw_fd(fd)
+        return
+    }
+    let ev = Event {
+        ev_type,
+        seat,
+        kind,
+        fd,
+        code,
+        offer,
+        source,
+        mime: copy_cstr_to_buf257(mime),
+    }
+    st.events.add(st.ev_tail.to_u64()).write(ev)
+    let next_tail = if st.ev_tail + 1i32 >= MAX_EVENTS { 0i32 } else { st.ev_tail + 1i32 }
+    let queued = ShimState { ev_tail: next_tail, ev_count: st.ev_count + 1i32, ..st }
+    write_state(s_addr, queued)
+}
+
+priv fn find_offer_id(s_addr: u64, id: u64) -> Option<std.ffi.MutPtr<Offer>> needs { std.Unsafe } {
+    if id == 0u64 {
+        return .None
+    }
+    let st = read_state(s_addr)
+    let i = 0u64
+    while i < MAX_OFFERS_U {
+        let offer = st.offers.add(i).read()
+        if offer.in_use != 0i32 && offer.id == id {
+            return .Some(st.offers.add(i))
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn find_offer_proxy(s_addr: u64, proxy: u64) -> Option<std.ffi.MutPtr<Offer>> needs { std.Unsafe } {
+    if proxy == 0u64 {
+        return .None
+    }
+    let st = read_state(s_addr)
+    let i = 0u64
+    while i < MAX_OFFERS_U {
+        let offer = st.offers.add(i).read()
+        if offer.in_use != 0i32 && offer.proxy == proxy {
+            return .Some(st.offers.add(i))
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn find_source_id(s_addr: u64, id: u64) -> Option<std.ffi.MutPtr<Source>> needs { std.Unsafe } {
+    if id == 0u64 {
+        return .None
+    }
+    let st = read_state(s_addr)
+    let i = 0u64
+    while i < MAX_SOURCES_U {
+        let source = st.sources.add(i).read()
+        if source.in_use != 0i32 && source.id == id {
+            return .Some(st.sources.add(i))
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn on_offer_mime(offer_addr: u64, mime: Option<std.ffi.CStr>) needs { WaylandClient, std.Unsafe } {
+    let offer_ptr = std.ffi.MutPtr.from_raw<Offer>(offer_addr)
+    let offer = offer_ptr.read()
+    if offer.shim == 0u64 {
+        return
+    }
+    if mime is .Some(cs) {
+        if std.ffi.CStr.len(cs) > MAX_MIME_BYTES {
+            return
+        }
+        push_simple(offer.shim, EV_MIME, offer.seat, 0i32, offer.id, 0u64, -1i32, 0i32, .Some(cs))
+    }
+}
+
+priv fn on_source_send(source_addr: u64, mime: Option<std.ffi.CStr>, fd: i32) needs { WaylandClient, std.Unsafe } {
+    if fd >= 0i32 {
+        let flags = WaylandClient.fcntl_get(fd, F_GETFL)
+        if flags >= 0i32 {
+            let _ = WaylandClient.fcntl_set(fd, F_SETFL, flags | O_NONBLOCK)
+        }
+        let fd_flags = WaylandClient.fcntl_get(fd, F_GETFD)
+        if fd_flags >= 0i32 {
+            let _ = WaylandClient.fcntl_set(fd, F_SETFD, fd_flags | FD_CLOEXEC)
+        }
+    }
+    let source_ptr = std.ffi.MutPtr.from_raw<Source>(source_addr)
+    let source = source_ptr.read()
+    if source.shim == 0u64 {
+        close_raw_fd(fd)
+        return
+    }
+    let safe_mime: Option<std.ffi.CStr> = match mime {
+        .Some(cs) => if std.ffi.CStr.len(cs) <= MAX_MIME_BYTES { .Some(cs) } else { .None },
+        .None => .None,
+    }
+    push_simple(source.shim, EV_SOURCE_SEND, source.seat, source.kind, 0u64, source.id, fd, 0i32, safe_mime)
+}
+
+priv fn on_source_cancelled(source_addr: u64) needs { WaylandClient, std.Unsafe } {
+    let source_ptr = std.ffi.MutPtr.from_raw<Source>(source_addr)
+    let source = source_ptr.read()
+    if source.shim == 0u64 {
+        return
+    }
+    let cancelled = Source { active: 0i32, ..source }
+    source_ptr.write(cancelled)
+    push_simple(source.shim, EV_SOURCE_CANCELLED, source.seat, source.kind, 0u64, source.id, -1i32, 0i32, .None)
+}
+
+priv fn remove_seat(s_addr: u64, seat_idx: i32) needs { WaylandClient, std.Unsafe } {
+    let st = read_state(s_addr)
+    if seat_idx < 0i32 || seat_idx >= st.seat_count {
+        return
+    }
+    let seat_ptr = st.seats.add(seat_idx.to_u64())
+    let seat = seat_ptr.read()
+    if seat.global_active == 0i32 && seat.device == 0u64 && seat.seat == 0u64 {
+        return
+    }
+    let was_dead = seat.device_dead
+    if seat.device != 0u64 {
+        destroy_request(seat.device, procheiro_wayland.DEVICE_DESTROY)
+    }
+    if seat.seat != 0u64 {
+        let _ = WaylandClient.proxy_destroy(procheiro_wayland.WlProxy.from_raw(seat.seat))
+    }
+    let removed = Seat {
+        device: 0u64,
+        seat: 0u64,
+        device_dead: 1i32,
+        global_active: 0i32,
+        global_name: 0u32,
+        name: [0u8; 64],
+        ..seat
+    }
+    seat_ptr.write(removed)
+    if was_dead == 0i32 {
+        push_simple(s_addr, EV_DEVICE_REMOVED, seat_idx, 0i32, 0u64, 0u64, -1i32, 0i32, .None)
+    }
+}
+
+priv fn on_selection(
+    s_addr: u64,
+    seat_addr: u64,
+    offer_proxy: Option<procheiro_wayland.WlProxy>,
+    kind: i32,
+) needs { WaylandClient, std.Unsafe } {
+    let seat_ptr = std.ffi.MutPtr.from_raw<Seat>(seat_addr)
+    let seat = seat_ptr.read()
+    let seat_idx = seat.seat_index
+    if seat_idx < 0i32 || seat_idx >= MAX_SEATS {
+        return
+    }
+    let new_id = 0u64
+    if offer_proxy is .Some(proxy) {
+        match find_offer_proxy(s_addr, proxy.raw()) {
+            .Some(offer_ptr) => {
+                new_id = offer_ptr.read().id
+            },
+            .None => {
+                set_error(s_addr, "selection offer proxy was not announced by data_offer")
+            },
+        }
+    }
+    let old_id = if kind == KIND_PRIMARY { seat.current_offer_primary } else { seat.current_offer_regular }
+    if old_id != 0u64 {
+        match find_offer_id(s_addr, old_id) {
+            .Some(old_ptr) => {
+                let old = old_ptr.read()
+                old_ptr.write(Offer { dead: 1i32, ..old })
+            },
+            .None => (),
+        }
+    }
+    let updated = if kind == KIND_PRIMARY {
+        Seat { current_offer_primary: new_id, ..seat }
+    } else {
+        Seat { current_offer_regular: new_id, ..seat }
+    }
+    seat_ptr.write(updated)
+    push_simple(s_addr, EV_SELECTION, seat_idx, kind, new_id, 0u64, -1i32, 0i32, .None)
+}
+
+priv fn register_offer(
+    s_addr: u64,
+    seat_addr: u64,
+    proxy: procheiro_wayland.WlProxy,
+    is_ext: i32,
+) needs { WaylandClient, std.Unsafe } {
+    let proxy_raw = proxy.raw()
+    if proxy_raw == 0u64 {
+        return
+    }
+    let seat = std.ffi.MutPtr.from_raw<Seat>(seat_addr).read()
+    let st = read_state(s_addr)
+    let slot = 0u64
+    let found = false
+    let i = 0u64
+    while i < MAX_OFFERS_U {
+        if st.offers.add(i).read().in_use == 0i32 {
+            slot = i
+            found = true
+            break
+        }
+        i += 1u64
+    }
+    if !found {
+        set_error(s_addr, "offer table full")
+        return
+    }
+    let base = st.next_offer_id
+    let bumped = if base == std.u64.MAX { 0u64 } else { base + 1u64 }
+    let id = if bumped == 0u64 { 1u64 } else { bumped }
+    let next_id = if bumped == 0u64 { 1u64 } else { bumped }
+    let offer_ptr = st.offers.add(slot)
+    offer_ptr.write(Offer {
+        in_use: 1i32,
+        dead: 0i32,
+        is_ext,
+        seat: seat.seat_index,
+        id,
+        proxy: proxy_raw,
+        shim: s_addr,
+    })
+    let with_next = ShimState { next_offer_id: next_id, ..st }
+    write_state(s_addr, with_next)
+    let listener = if is_ext == 1i32 { st.ext_offer_listener } else { st.wlr_offer_listener }
+    let _ = WaylandClient.proxy_add_listener(
+        proxy,
+        std.ffi.Ptr.from_raw<()>(listener.raw()),
+        Option.Some(std.ffi.MutPtr.from_raw<()>(offer_ptr.raw())),
+    )
+    push_simple(s_addr, EV_OFFER, seat.seat_index, 0i32, id, 0u64, -1i32, 0i32, .None)
+}
+
+priv fn create_device_for_seat(s_addr: u64, seat_idx: i32) -> i32 needs { WaylandClient, std.Unsafe } {
+    let st = read_state(s_addr)
+    if seat_idx < 0i32 || seat_idx >= st.seat_count {
+        return -1i32
+    }
+    let seat_ptr = st.seats.add(seat_idx.to_u64())
+    let seat = seat_ptr.read()
+    if seat.seat == 0u64 || st.manager == 0u64 {
+        set_error(s_addr, "cannot create data device without seat or manager")
+        return -1i32
+    }
+    if seat.device != 0u64 {
+        return 0i32
+    }
+    let manager = procheiro_wayland.WlProxy.from_raw(st.manager)
+    let version = WaylandClient.proxy_get_version(manager)
+    let is_ext = st.chosen == PROTO_EXT
+    let created = if is_ext {
+        WaylandClient.marshal_new_id_obj(
+            manager,
+            procheiro_wayland.MANAGER_GET_DATA_DEVICE,
+            st.ext_proto.device,
+            version,
+            0u32,
+            Option.None,
+            procheiro_wayland.WlProxy.from_raw(seat.seat),
+        )
+    } else {
+        WaylandClient.marshal_new_id_obj(
+            manager,
+            procheiro_wayland.MANAGER_GET_DATA_DEVICE,
+            st.wlr_proto.device,
+            version,
+            0u32,
+            Option.None,
+            procheiro_wayland.WlProxy.from_raw(seat.seat),
+        )
+    }
+    match created {
+        .None => {
+            let failed = Seat {
+                device: 0u64,
+                device_ext: if is_ext { 1i32 } else { 0i32 },
+                ..seat
+            }
+            seat_ptr.write(failed)
+            set_error(s_addr, "get_data_device failed for seat ${seat.seat_index}")
+            -1i32
+        },
+        .Some(device) => {
+            let attached = Seat {
+                device: device.raw(),
+                device_ext: if is_ext { 1i32 } else { 0i32 },
+                ..seat
+            }
+            seat_ptr.write(attached)
+            let listener = if is_ext { st.ext_device_listener } else { st.wlr_device_listener }
+            let _ = WaylandClient.proxy_add_listener(
+                device,
+                std.ffi.Ptr.from_raw<()>(listener.raw()),
+                Option.Some(std.ffi.MutPtr.from_raw<()>(seat_ptr.raw())),
+            )
+            let live = seat_ptr.read()
+            seat_ptr.write(Seat { device_dead: 0i32, ..live })
+            0i32
+        },
+    }
+}
+
+priv fn cstr_equals(value: Option<std.ffi.CStr>, expected: str) -> bool needs { std.Unsafe } {
+    match value {
+        .Some(cs) => {
+            let expected_bytes: [u8] = expected
+            let len = std.ffi.CStr.len(cs)
+            if len != expected_bytes.len() {
+                return false
+            }
+            let ptr = std.ffi.Ptr.from_raw<u8>(std.ffi.CStr.as_ptr(cs))
+            let i = 0u64
+            while i < len {
+                if ptr.read_at<u8>(i) != expected_bytes[i] {
+                    return false
+                }
+                i += 1u64
+            }
+            true
+        },
+        .None => false,
+    }
+}
+
+priv fn copy_mime_input(src: [u8]) -> Option<[u8; 257]> {
+    if src.len() == 0u64 || src.len() >= MAX_MIME_BUFFER {
+        return .None
+    }
+    let out: [u8; 257] = [0u8; 257]
+    let i = 0u64
+    while i < src.len() {
+        let byte = src[i]
+        if byte == 0u8 {
+            return .None
+        }
+        out[i] = byte
+        i += 1u64
+    }
+    .Some(out)
+}
+
+priv fn copy_fixed_name_to_slice(name: [u8; 64], mut out: [u8]) -> i32 {
+    let cap = out.len()
+    if cap == 0u64 {
+        return -1i32
+    }
+    let len = 0u64
+    let measuring = true
+    while measuring && len < MAX_NAME {
+        if name[len] == 0u8 {
+            measuring = false
+        } else {
+            len += 1u64
+        }
+    }
+    let n = if len > cap { cap } else { len }
+    let i = 0u64
+    while i < n {
+        out[i] = name[i]
+        i += 1u64
+    }
+    n.to_i32()
+}
+
+priv fn copy_event_mime_to_slice(mime: [u8; 257], mut out: [u8]) -> i32 {
+    let cap = out.len()
+    if cap == 0u64 {
+        return -1i32
+    }
+    let len = 0u64
+    let measuring = true
+    while measuring && len < MAX_MIME_BUFFER {
+        if mime[len] == 0u8 {
+            measuring = false
+        } else {
+            len += 1u64
+        }
+    }
+    let n = if len > cap { cap } else { len }
+    let i = 0u64
+    while i < n {
+        out[i] = mime[i]
+        i += 1u64
+    }
+    n.to_i32()
+}
+
+priv fn registry_global_impl(
+    data: Option<std.ffi.MutPtr<()>>,
+    registry_opt: Option<procheiro_wayland.WlProxy>,
+    name: u32,
+    iface: Option<std.ffi.CStr>,
+    version: u32,
+) needs { WaylandClient, std.Unsafe } {
+    let .Some(data_raw) = data else {
+        return
+    }
+    let s_addr = data_raw.raw()
+    if cstr_equals(iface, "wl_seat") {
+        let st = read_state(s_addr)
+        if st.seat_count >= MAX_SEATS {
+            write_state(s_addr, ShimState { fatal: 1i32, ..st })
+            set_error(s_addr, "too many wl_seat globals")
+            return
+        }
+        let .Some(registry) = registry_opt else {
+            return
+        }
+        let seat_idx = st.seat_count
+        let seat_version = if version < 2u32 { version } else { 2u32 }
+        let bound = WaylandClient.marshal_bind(
+            registry,
+            0u32,
+            WaylandClient.seat_interface(),
+            seat_version,
+            0u32,
+            name,
+            c"wl_seat",
+            seat_version,
+            Option.None,
+        )
+        let .Some(seat_proxy) = bound else {
+            let fresh = read_state(s_addr)
+            write_state(s_addr, ShimState { fatal: 1i32, ..fresh })
+            set_error(s_addr, "binding wl_seat failed")
+            return
+        }
+        let seat_ptr = st.seats.add(seat_idx.to_u64())
+        seat_ptr.write(Seat {
+            global_name: name,
+            version: seat_version,
+            global_active: 1i32,
+            seat: seat_proxy.raw(),
+            device: 0u64,
+            device_ext: 0i32,
+            device_dead: 0i32,
+            name: [0u8; 64],
+            shim: s_addr,
+            seat_index: seat_idx,
+            current_offer_regular: 0u64,
+            current_offer_primary: 0u64,
+        })
+        let _ = WaylandClient.proxy_add_listener(
+            seat_proxy,
+            std.ffi.Ptr.from_raw<()>(st.seat_listener.raw()),
+            Option.Some(std.ffi.MutPtr.from_raw<()>(seat_ptr.raw())),
+        )
+        let fresh = read_state(s_addr)
+        write_state(s_addr, ShimState { seat_count: seat_idx + 1i32, ..fresh })
+        if fresh.manager != 0u64 && fresh.chosen != PROTO_NONE {
+            if create_device_for_seat(s_addr, seat_idx) == 0i32 {
+                push_simple(s_addr, EV_SEAT_ADDED, seat_idx, 0i32, 0u64, 0u64, -1i32, 0i32, Option.None)
+            } else {
+                let current = read_state(s_addr)
+                let seat_cur_ptr = current.seats.add(seat_idx.to_u64())
+                let seat_cur = seat_cur_ptr.read()
+                if seat_cur.seat != 0u64 {
+                    let _ = WaylandClient.proxy_destroy(procheiro_wayland.WlProxy.from_raw(seat_cur.seat))
+                }
+                seat_cur_ptr.write(Seat {
+                    seat: 0u64,
+                    device: 0u64,
+                    global_active: 0i32,
+                    global_name: 0u32,
+                    device_dead: 1i32,
+                    ..seat_cur
+                })
+                let latest = read_state(s_addr)
+                write_state(s_addr, ShimState { fatal: 1i32, ..latest })
+            }
+        }
+    } else if cstr_equals(iface, "ext_data_control_manager_v1") {
+        let st = read_state(s_addr)
+        if st.have_ext == 0i32 {
+            write_state(s_addr, ShimState {
+                have_ext: 1i32,
+                ext_name: name,
+                ext_version: version,
+                ..st
+            })
+        }
+    } else if cstr_equals(iface, "zwlr_data_control_manager_v1") {
+        let st = read_state(s_addr)
+        if st.have_wlr == 0i32 {
+            write_state(s_addr, ShimState {
+                have_wlr: 1i32,
+                wlr_name: name,
+                wlr_version: version,
+                ..st
+            })
+        }
+    }
+}
+
+priv fn registry_global_remove_impl(
+    data: Option<std.ffi.MutPtr<()>>,
+    name: u32,
+) needs { WaylandClient, std.Unsafe } {
+    let .Some(data_raw) = data else {
+        return
+    }
+    let s_addr = data_raw.raw()
+    let st = read_state(s_addr)
+    let i = 0i32
+    while i < st.seat_count {
+        let seat = st.seats.add(i.to_u64()).read()
+        if seat.global_active != 0i32 && seat.global_name == name {
+            remove_seat(s_addr, i)
+            return
+        }
+        i += 1i32
+    }
+}
+
+priv fn seat_name_impl(data: Option<std.ffi.MutPtr<()>>, name: Option<std.ffi.CStr>) needs { std.Unsafe } {
+    let .Some(data_raw) = data else {
+        return
+    }
+    let seat_ptr = std.ffi.MutPtr.from_raw<Seat>(data_raw.raw())
+    let seat = seat_ptr.read()
+    seat_ptr.write(Seat { name: copy_cstr_to_buf64(name), ..seat })
+}
+
+priv fn device_data_offer_impl(
+    data: Option<std.ffi.MutPtr<()>>,
+    offer: Option<procheiro_wayland.WlProxy>,
+    is_ext: i32,
+) needs { WaylandClient, std.Unsafe } {
+    let .Some(data_raw) = data else {
+        return
+    }
+    let seat_addr = data_raw.raw()
+    let seat = std.ffi.MutPtr.from_raw<Seat>(seat_addr).read()
+    if seat.shim == 0u64 {
+        return
+    }
+    if offer is .Some(proxy) {
+        register_offer(seat.shim, seat_addr, proxy, is_ext)
+    }
+}
+
+priv fn device_selection_impl(
+    data: Option<std.ffi.MutPtr<()>>,
+    offer: Option<procheiro_wayland.WlProxy>,
+    kind: i32,
+) needs { WaylandClient, std.Unsafe } {
+    let .Some(data_raw) = data else {
+        return
+    }
+    let seat_addr = data_raw.raw()
+    let seat = std.ffi.MutPtr.from_raw<Seat>(seat_addr).read()
+    if seat.shim == 0u64 {
+        return
+    }
+    on_selection(seat.shim, seat_addr, offer, kind)
+}
+
+priv fn device_finished_impl(data: Option<std.ffi.MutPtr<()>>) needs { WaylandClient, std.Unsafe } {
+    let .Some(data_raw) = data else {
+        return
+    }
+    let seat_addr = data_raw.raw()
+    let seat = std.ffi.MutPtr.from_raw<Seat>(seat_addr).read()
+    if seat.shim == 0u64 {
+        return
+    }
+    remove_seat(seat.shim, seat.seat_index)
+}
+
+priv fn offer_mime_cb_impl(
+    data: Option<std.ffi.MutPtr<()>>,
+    mime: Option<std.ffi.CStr>,
+) needs { WaylandClient, std.Unsafe } {
+    let .Some(data_raw) = data else {
+        return
+    }
+    on_offer_mime(data_raw.raw(), mime)
+}
+
+priv fn source_send_cb_impl(
+    data: Option<std.ffi.MutPtr<()>>,
+    mime: Option<std.ffi.CStr>,
+    fd: i32,
+) needs { WaylandClient, std.Unsafe } {
+    let .Some(data_raw) = data else {
+        close_raw_fd(fd)
+        return
+    }
+    on_source_send(data_raw.raw(), mime, fd)
+}
+
+priv fn source_cancelled_cb_impl(data: Option<std.ffi.MutPtr<()>>) needs { WaylandClient, std.Unsafe } {
+    let .Some(data_raw) = data else {
+        return
+    }
+    on_source_cancelled(data_raw.raw())
+}
+
+@c_fn("proch_cb_registry_global")
+fn on_registry_global(
+    data: Option<std.ffi.MutPtr<()>>,
+    registry: Option<procheiro_wayland.WlProxy>,
+    name: u32,
+    iface: Option<std.ffi.CStr>,
+    version: u32,
+) {
+    provide { WaylandClient, std.Unsafe } {
+        registry_global_impl(data, registry, name, iface, version)
+    }
+}
+
+@c_fn("proch_cb_registry_global_remove")
+fn on_registry_global_remove(
+    data: Option<std.ffi.MutPtr<()>>,
+    registry: Option<procheiro_wayland.WlProxy>,
+    name: u32,
+) {
+    let _ = registry
+    provide { WaylandClient, std.Unsafe } {
+        registry_global_remove_impl(data, name)
+    }
+}
+
+@c_fn("proch_cb_seat_capabilities")
+fn on_seat_capabilities(
+    data: Option<std.ffi.MutPtr<()>>,
+    seat: Option<procheiro_wayland.WlProxy>,
+    capabilities: u32,
+) {
+    let _ = data
+    let _ = seat
+    let _ = capabilities
+}
+
+@c_fn("proch_cb_seat_name")
+fn on_seat_name(
+    data: Option<std.ffi.MutPtr<()>>,
+    seat: Option<procheiro_wayland.WlProxy>,
+    name: Option<std.ffi.CStr>,
+) {
+    let _ = seat
+    provide { std.Unsafe } {
+        seat_name_impl(data, name)
+    }
+}
+
+@c_fn("proch_cb_ext_device_data_offer")
+fn on_ext_device_data_offer(
+    data: Option<std.ffi.MutPtr<()>>,
+    device: Option<procheiro_wayland.WlProxy>,
+    offer: Option<procheiro_wayland.WlProxy>,
+) {
+    let _ = device
+    provide { WaylandClient, std.Unsafe } {
+        device_data_offer_impl(data, offer, 1i32)
+    }
+}
+
+@c_fn("proch_cb_ext_device_selection")
+fn on_ext_device_selection(
+    data: Option<std.ffi.MutPtr<()>>,
+    device: Option<procheiro_wayland.WlProxy>,
+    offer: Option<procheiro_wayland.WlProxy>,
+) {
+    let _ = device
+    provide { WaylandClient, std.Unsafe } {
+        device_selection_impl(data, offer, KIND_REGULAR)
+    }
+}
+
+@c_fn("proch_cb_ext_device_finished")
+fn on_ext_device_finished(
+    data: Option<std.ffi.MutPtr<()>>,
+    device: Option<procheiro_wayland.WlProxy>,
+) {
+    let _ = device
+    provide { WaylandClient, std.Unsafe } {
+        device_finished_impl(data)
+    }
+}
+
+@c_fn("proch_cb_ext_device_primary")
+fn on_ext_device_primary(
+    data: Option<std.ffi.MutPtr<()>>,
+    device: Option<procheiro_wayland.WlProxy>,
+    offer: Option<procheiro_wayland.WlProxy>,
+) {
+    let _ = device
+    provide { WaylandClient, std.Unsafe } {
+        device_selection_impl(data, offer, KIND_PRIMARY)
+    }
+}
+
+@c_fn("proch_cb_wlr_device_data_offer")
+fn on_wlr_device_data_offer(
+    data: Option<std.ffi.MutPtr<()>>,
+    device: Option<procheiro_wayland.WlProxy>,
+    offer: Option<procheiro_wayland.WlProxy>,
+) {
+    let _ = device
+    provide { WaylandClient, std.Unsafe } {
+        device_data_offer_impl(data, offer, 0i32)
+    }
+}
+
+@c_fn("proch_cb_wlr_device_selection")
+fn on_wlr_device_selection(
+    data: Option<std.ffi.MutPtr<()>>,
+    device: Option<procheiro_wayland.WlProxy>,
+    offer: Option<procheiro_wayland.WlProxy>,
+) {
+    let _ = device
+    provide { WaylandClient, std.Unsafe } {
+        device_selection_impl(data, offer, KIND_REGULAR)
+    }
+}
+
+@c_fn("proch_cb_wlr_device_finished")
+fn on_wlr_device_finished(
+    data: Option<std.ffi.MutPtr<()>>,
+    device: Option<procheiro_wayland.WlProxy>,
+) {
+    let _ = device
+    provide { WaylandClient, std.Unsafe } {
+        device_finished_impl(data)
+    }
+}
+
+@c_fn("proch_cb_wlr_device_primary")
+fn on_wlr_device_primary(
+    data: Option<std.ffi.MutPtr<()>>,
+    device: Option<procheiro_wayland.WlProxy>,
+    offer: Option<procheiro_wayland.WlProxy>,
+) {
+    let _ = device
+    provide { WaylandClient, std.Unsafe } {
+        device_selection_impl(data, offer, KIND_PRIMARY)
+    }
+}
+
+@c_fn("proch_cb_ext_offer_offer")
+fn on_ext_offer_offer(
+    data: Option<std.ffi.MutPtr<()>>,
+    offer: Option<procheiro_wayland.WlProxy>,
+    mime: Option<std.ffi.CStr>,
+) {
+    let _ = offer
+    provide { WaylandClient, std.Unsafe } {
+        offer_mime_cb_impl(data, mime)
+    }
+}
+
+@c_fn("proch_cb_wlr_offer_offer")
+fn on_wlr_offer_offer(
+    data: Option<std.ffi.MutPtr<()>>,
+    offer: Option<procheiro_wayland.WlProxy>,
+    mime: Option<std.ffi.CStr>,
+) {
+    let _ = offer
+    provide { WaylandClient, std.Unsafe } {
+        offer_mime_cb_impl(data, mime)
+    }
+}
+
+@c_fn("proch_cb_ext_source_send")
+fn on_ext_source_send(
+    data: Option<std.ffi.MutPtr<()>>,
+    source: Option<procheiro_wayland.WlProxy>,
+    mime: Option<std.ffi.CStr>,
+    fd: i32,
+) {
+    let _ = source
+    provide { WaylandClient, std.Unsafe } {
+        source_send_cb_impl(data, mime, fd)
+    }
+}
+
+@c_fn("proch_cb_ext_source_cancelled")
+fn on_ext_source_cancelled(
+    data: Option<std.ffi.MutPtr<()>>,
+    source: Option<procheiro_wayland.WlProxy>,
+) {
+    let _ = source
+    provide { WaylandClient, std.Unsafe } {
+        source_cancelled_cb_impl(data)
+    }
+}
+
+@c_fn("proch_cb_wlr_source_send")
+fn on_wlr_source_send(
+    data: Option<std.ffi.MutPtr<()>>,
+    source: Option<procheiro_wayland.WlProxy>,
+    mime: Option<std.ffi.CStr>,
+    fd: i32,
+) {
+    let _ = source
+    provide { WaylandClient, std.Unsafe } {
+        source_send_cb_impl(data, mime, fd)
+    }
+}
+
+@c_fn("proch_cb_wlr_source_cancelled")
+fn on_wlr_source_cancelled(
+    data: Option<std.ffi.MutPtr<()>>,
+    source: Option<procheiro_wayland.WlProxy>,
+) {
+    let _ = source
+    provide { WaylandClient, std.Unsafe } {
+        source_cancelled_cb_impl(data)
+    }
+}
+
+priv fn connect_impl(slot: std.cell.Cell<u64>, prefer: i32) -> u64 needs { WaylandClient, procheiro_wayland.Mem, std.Unsafe } {
+    let global = ensure_global_error(slot)
+    if global == 0u64 {
+        return 0u64
+    }
+    if prefer < PREFER_AUTO || prefer > PREFER_WLR {
+        write_error_ptr(global, "bad protocol preference ${prefer}")
+        return 0u64
+    }
+    let _ = WaylandClient.signal(SIGPIPE, SIG_IGN_VALUE)
+    let seat_iface = WaylandClient.seat_interface()
+    let state_opt = init_state(global, seat_iface)
+    let .Some(s_addr) = state_opt else {
+        write_error_ptr(global, "out of memory")
+        return 0u64
+    }
+    let display_opt = WaylandClient.display_connect(Option.None)
+    let .Some(display) = display_opt else {
+        set_error(s_addr, "wl_display_connect failed")
+        cleanup_failed_state(s_addr)
+        return 0u64
+    }
+    let st = read_state(s_addr)
+    write_state(s_addr, ShimState { display: display.raw(), ..st })
+    let display_version = WaylandClient.proxy_get_version(display)
+    let registry_opt = WaylandClient.marshal_new_id(
+        display,
+        1u32,
+        Option.Some(WaylandClient.registry_interface()),
+        display_version,
+        0u32,
+        Option.None,
+    )
+    let .Some(registry) = registry_opt else {
+        set_error(s_addr, "wl_display_get_registry failed")
+        cleanup_failed_state(s_addr)
+        return 0u64
+    }
+    let st = read_state(s_addr)
+    write_state(s_addr, ShimState { registry: registry.raw(), ..st })
+    let _ = WaylandClient.proxy_add_listener(
+        registry,
+        std.ffi.Ptr.from_raw<()>(st.registry_listener.raw()),
+        Option.Some(std.ffi.MutPtr.from_raw<()>(s_addr)),
+    )
+    if WaylandClient.display_roundtrip(display) < 0i32 {
+        set_error(s_addr, "first wl_display_roundtrip failed")
+        cleanup_failed_state(s_addr)
+        return 0u64
+    }
+    if read_state(s_addr).fatal != 0i32 {
+        cleanup_failed_state(s_addr)
+        return 0u64
+    }
+    if read_state(s_addr).seat_count == 0i32 {
+        set_error(s_addr, "no wl_seat advertised")
+        cleanup_failed_state(s_addr)
+        return 0u64
+    }
+
+    let st = read_state(s_addr)
+    let chosen = if prefer == PREFER_EXT {
+        if st.have_ext == 0i32 {
+            set_error(s_addr, "ext_data_control_manager_v1 not advertised")
+            cleanup_failed_state(s_addr)
+            return 0u64
+        }
+        PROTO_EXT
+    } else if prefer == PREFER_WLR {
+        if st.have_wlr == 0i32 {
+            set_error(s_addr, "zwlr_data_control_manager_v1 not advertised")
+            cleanup_failed_state(s_addr)
+            return 0u64
+        }
+        PROTO_WLR
+    } else if st.have_ext != 0i32 {
+        PROTO_EXT
+    } else if st.have_wlr != 0i32 {
+        PROTO_WLR
+    } else {
+        set_error(s_addr, "no data-control manager advertised")
+        cleanup_failed_state(s_addr)
+        return 0u64
+    }
+    write_state(s_addr, ShimState { chosen, ..st })
+
+    if chosen == PROTO_EXT {
+        if st.ext_version < 1u32 {
+            set_error(s_addr, "ext_data_control_manager_v1 version 0")
+            cleanup_failed_state(s_addr)
+            return 0u64
+        }
+        let bound = WaylandClient.marshal_bind(
+            registry,
+            0u32,
+            st.ext_proto.manager,
+            1u32,
+            0u32,
+            st.ext_name,
+            c"ext_data_control_manager_v1",
+            1u32,
+            Option.None,
+        )
+        let .Some(manager) = bound else {
+            set_error(s_addr, "binding data-control manager failed")
+            cleanup_failed_state(s_addr)
+            return 0u64
+        }
+        let fresh = read_state(s_addr)
+        write_state(s_addr, ShimState { manager: manager.raw(), ..fresh })
+    } else {
+        let version = if st.wlr_version < 2u32 { st.wlr_version } else { 2u32 }
+        if version < 1u32 {
+            set_error(s_addr, "zwlr_data_control_manager_v1 version 0")
+            cleanup_failed_state(s_addr)
+            return 0u64
+        }
+        let fresh = read_state(s_addr)
+        write_state(s_addr, ShimState { wlr_bound_version: version.to_i32(), ..fresh })
+        let bound = WaylandClient.marshal_bind(
+            registry,
+            0u32,
+            st.wlr_proto.manager,
+            version,
+            0u32,
+            st.wlr_name,
+            c"zwlr_data_control_manager_v1",
+            version,
+            Option.None,
+        )
+        let .Some(manager) = bound else {
+            set_error(s_addr, "binding data-control manager failed")
+            cleanup_failed_state(s_addr)
+            return 0u64
+        }
+        let fresh = read_state(s_addr)
+        write_state(s_addr, ShimState { manager: manager.raw(), ..fresh })
+    }
+
+    let seat_total = read_state(s_addr).seat_count
+    let i = 0i32
+    while i < seat_total {
+        let seat = read_state(s_addr).seats.add(i.to_u64()).read()
+        if seat.seat != 0u64 {
+            if create_device_for_seat(s_addr, i) != 0i32 {
+                let fresh = read_state(s_addr)
+                write_state(s_addr, ShimState { fatal: 1i32, ..fresh })
+                cleanup_failed_state(s_addr)
+                return 0u64
+            }
+        }
+        i += 1i32
+    }
+    let j = 0i32
+    while j < seat_total {
+        let seat = read_state(s_addr).seats.add(j.to_u64()).read()
+        if seat.global_active != 0i32 && seat.device != 0u64 && seat.device_dead == 0i32 {
+            push_simple(s_addr, EV_SEAT_ADDED, j, 0i32, 0u64, 0u64, -1i32, 0i32, Option.None)
+        }
+        j += 1i32
+    }
+    if WaylandClient.display_roundtrip(display) < 0i32 {
+        set_error(s_addr, "initial selection roundtrip failed")
+        cleanup_failed_state(s_addr)
+        return 0u64
+    }
+    if read_state(s_addr).fatal != 0i32 {
+        cleanup_failed_state(s_addr)
+        return 0u64
+    }
+    s_addr
+}
+
+priv fn wait_impl(s_addr: u64, timeout_ms: i32, watch_fd: i32) -> i32 needs { WaylandClient, std.Unsafe } {
+    if s_addr == 0u64 {
+        return -1i32
+    }
+    let st = read_state(s_addr)
+    if st.display == 0u64 {
+        return -1i32
+    }
+    if st.fatal != 0i32 {
+        set_error(s_addr, "shim is in a failed state")
+        return -1i32
+    }
+    let display = procheiro_wayland.WlProxy.from_raw(st.display)
+    let timeout = if timeout_ms < 0i32 { 0i32 } else { timeout_ms }
+    while WaylandClient.display_prepare_read(display) != 0i32 {
+        if WaylandClient.display_dispatch_pending(display) < 0i32 {
+            set_error(s_addr, "wl_display_dispatch_pending failed")
+            return -1i32
+        }
+    }
+    let flush_res: Result<i32, std.os.Errno> = try {
+        .Ok(WaylandClient.display_flush(display)?)
+    } catch {
+        error => .Err(error),
+    }
+    match flush_res {
+        .Ok(_) => (),
+        .Err(std.os.Errno { code }) => {
+            if code != std.os.EAGAIN {
+                WaylandClient.display_cancel_read(display)
+                set_error(s_addr, "wl_display_flush failed: ${errno_text(code)}")
+                return -1i32
+            }
+        },
+    }
+
+    let pfds: [PollFd; 2] = [
+        PollFd {
+            fd: WaylandClient.display_get_fd(display),
+            events: POLLIN,
+            revents: 0i16,
+        },
+        PollFd {
+            fd: 0i32,
+            events: POLLIN,
+            revents: 0i16,
+        },
+    ]
+    let nfds = 1u64
+    let watch_idx = -1i32
+    if watch_fd >= 0i32 {
+        pfds[1].fd = watch_fd
+        nfds = 2u64
+        watch_idx = 1i32
+    }
+    let poll_res: Result<i32, std.os.Errno> = try {
+        .Ok(WaylandClient.poll(mut pfds, std.ffi.CNfds.from_u64(nfds), timeout)?)
+    } catch {
+        error => .Err(error),
+    }
+    match poll_res {
+        .Err(std.os.Errno { code }) => {
+            WaylandClient.display_cancel_read(display)
+            if code == std.os.EINTR {
+                return 0i32
+            }
+            set_error(s_addr, "poll failed: ${errno_text(code)}")
+            return -1i32
+        },
+        .Ok(pr) => {
+            let ready = 0i32
+            let p0_rev = pfds[0].revents
+            if pr > 0i32 && (p0_rev & POLLIN) != 0i16 {
+                if WaylandClient.display_read_events(display) < 0i32 {
+                    set_error(s_addr, "wl_display_read_events failed")
+                    return -1i32
+                }
+                if WaylandClient.display_dispatch_pending(display) < 0i32 {
+                    set_error(s_addr, "wl_display_dispatch_pending failed")
+                    return -1i32
+                }
+                ready |= READY_WAYLAND
+            } else {
+                WaylandClient.display_cancel_read(display)
+                if pr > 0i32 && (p0_rev & (POLLERR | POLLHUP | POLLNVAL)) != 0i16 {
+                    set_error(s_addr, "wayland socket closed or failed")
+                    return -1i32
+                }
+            }
+            if watch_idx >= 0i32 && pr > 0i32 && (pfds[1].revents & POLLIN) != 0i16 {
+                ready |= READY_WATCH
+            }
+            if (ready & READY_WAYLAND) != 0i32 {
+                let err = WaylandClient.display_get_error(display)
+                if err != 0i32 {
+                    set_error(s_addr, "wayland display error ${err}")
+                    return -1i32
+                }
+            }
+            let latest = read_state(s_addr)
+            if latest.fatal != 0i32 {
+                set_error(s_addr, "shim event queue failed")
+                return -1i32
+            }
+            ready
+        },
+    }
+}
+
+priv fn next_impl(s_addr: u64) -> i32 needs { WaylandClient, std.Unsafe } {
+    if s_addr == 0u64 {
+        return EV_NONE
+    }
+    let st = read_state(s_addr)
+    let current_ptr = st.current
+    let current = current_ptr.read()
+    if current.fd >= 0i32 {
+        let _ = WaylandClient.close(current.fd)
+    }
+    current_ptr.write(empty_event())
+    if st.ev_count == 0i32 {
+        return EV_NONE
+    }
+    let head_ptr = st.events.add(st.ev_head.to_u64())
+    let ev = head_ptr.read()
+    current_ptr.write(ev)
+    head_ptr.write(Event { fd: -1i32, ..ev })
+    let next_head = if st.ev_head + 1i32 >= MAX_EVENTS { 0i32 } else { st.ev_head + 1i32 }
+    let updated = ShimState { ev_head: next_head, ev_count: st.ev_count - 1i32, ..st }
+    write_state(s_addr, updated)
+    ev.ev_type
+}
+
+priv fn current_event(s_addr: u64) -> Event needs { std.Unsafe } {
+    read_state(s_addr).current.read()
+}
+
+priv fn ev_fd_impl(s_addr: u64) -> i32 needs { std.Unsafe } {
+    if s_addr == 0u64 {
+        return -1i32
+    }
+    let current_ptr = read_state(s_addr).current
+    let ev = current_ptr.read()
+    if ev.fd >= 0i32 {
+        current_ptr.write(Event { fd: -1i32, ..ev })
+    }
+    ev.fd
+}
+
+priv fn ev_mime_impl(s_addr: u64, mut out: [u8]) -> i32 needs { std.Unsafe } {
+    if s_addr == 0u64 || out.len() == 0u64 {
+        return -1i32
+    }
+    let ev = current_event(s_addr)
+    copy_event_mime_to_slice(ev.mime, mut out)
+}
+
+priv fn seat_name_impl_api(s_addr: u64, seat_index: i32, mut out: [u8]) -> i32 needs { std.Unsafe } {
+    if s_addr == 0u64 || out.len() == 0u64 {
+        return -1i32
+    }
+    let st = read_state(s_addr)
+    if seat_index < 0i32 || seat_index >= st.seat_count {
+        return -1i32
+    }
+    let seat = st.seats.add(seat_index.to_u64()).read()
+    if seat.global_active == 0i32 || seat.seat == 0u64 {
+        return 0i32
+    }
+    copy_fixed_name_to_slice(seat.name, mut out)
+}
+
+priv fn error_impl(slot: std.cell.Cell<u64>, s_addr: u64, mut out: [u8]) -> i32 needs { std.Unsafe } {
+    if out.len() == 0u64 {
+        return -1i32
+    }
+    if s_addr == 0u64 {
+        return read_layer_error(slot, mut out)
+    }
+    let st = read_state(s_addr)
+    if st.error.is_null() {
+        return -1i32
+    }
+    read_error_buffer(st.error.raw(), mut out)
+}
+
+priv fn offer_destroy_impl(s_addr: u64, offer_id: u64) -> i32 needs { WaylandClient, std.Unsafe } {
+    if s_addr == 0u64 || offer_id == 0u64 {
+        return -1i32
+    }
+    let offer_ptr_opt = find_offer_id(s_addr, offer_id)
+    let .Some(offer_ptr) = offer_ptr_opt else {
+        return -1i32
+    }
+    let offer = offer_ptr.read()
+    if offer.proxy != 0u64 {
+        destroy_request(offer.proxy, procheiro_wayland.OFFER_DESTROY)
+    }
+    let st = read_state(s_addr)
+    let i = 0i32
+    while i < st.seat_count {
+        let seat_ptr = st.seats.add(i.to_u64())
+        let seat = seat_ptr.read()
+        let regular = if seat.current_offer_regular == offer_id { 0u64 } else { seat.current_offer_regular }
+        let primary = if seat.current_offer_primary == offer_id { 0u64 } else { seat.current_offer_primary }
+        if regular != seat.current_offer_regular || primary != seat.current_offer_primary {
+            seat_ptr.write(Seat {
+                current_offer_regular: regular,
+                current_offer_primary: primary,
+                ..seat
+            })
+        }
+        i += 1i32
+    }
+    offer_ptr.write(Offer {
+        in_use: 0i32,
+        dead: 1i32,
+        proxy: 0u64,
+        shim: 0u64,
+        ..offer
+    })
+    0i32
+}
+
+priv fn receive_impl(s_addr: u64, offer_id: u64, mime: [u8]) -> i32 needs { WaylandClient, std.Unsafe } {
+    if s_addr == 0u64 {
+        return -1i32
+    }
+    let offer_ptr_opt = find_offer_id(s_addr, offer_id)
+    let .Some(offer_ptr) = offer_ptr_opt else {
+        set_error(s_addr, "receive on missing or stale offer")
+        return -1i32
+    }
+    let offer = offer_ptr.read()
+    if offer.proxy == 0u64 || offer.dead != 0i32 {
+        set_error(s_addr, "receive on missing or stale offer")
+        return -1i32
+    }
+    let mime_opt = copy_mime_input(mime)
+    let .Some(mime_buf) = mime_opt else {
+        set_error(s_addr, "bad MIME string")
+        return -1i32
+    }
+    let fds: [i32; 2] = [0i32, 0i32]
+    let pipe_res: Result<i32, std.os.Errno> = try {
+        .Ok(WaylandClient.pipe2(mut fds, O_CLOEXEC)?)
+    } catch {
+        error => .Err(error),
+    }
+    match pipe_res {
+        .Err(std.os.Errno { code }) => {
+            set_error(s_addr, "pipe2 failed: ${errno_text(code)}")
+            return -1i32
+        },
+        .Ok(_) => (),
+    }
+    let flags = WaylandClient.fcntl_get(fds[0], F_GETFL)
+    if flags >= 0i32 {
+        let _ = WaylandClient.fcntl_set(fds[0], F_SETFL, flags | O_NONBLOCK)
+    }
+    let offer_proxy = procheiro_wayland.WlProxy.from_raw(offer.proxy)
+    let version = WaylandClient.proxy_get_version(offer_proxy)
+    WaylandClient.marshal_string_fd(
+        offer_proxy,
+        procheiro_wayland.OFFER_RECEIVE,
+        Option.None,
+        version,
+        0u32,
+        mime_buf[0u64..MAX_MIME_BUFFER],
+        fds[1],
+    )
+    let display_raw = read_state(s_addr).display
+    let fr = flush_bounded(display_raw)
+    let _ = WaylandClient.close(fds[1])
+    if fr != 0i32 {
+        let _ = WaylandClient.close(fds[0])
+        set_error(s_addr, "flush after receive failed: ${errno_text(fr)}")
+        return -1i32
+    }
+    fds[0]
+}
+
+priv fn source_new_impl(s_addr: u64, seat_index: i32, kind: i32, source_id: u64) -> i32 needs { WaylandClient, std.Unsafe } {
+    if s_addr == 0u64 {
+        return -1i32
+    }
+    let st = read_state(s_addr)
+    if st.manager == 0u64 || seat_index < 0i32 || seat_index >= st.seat_count {
+        set_error(s_addr, "source_new: bad seat")
+        return -1i32
+    }
+    if source_id == 0u64 {
+        set_error(s_addr, "source_new: source id 0")
+        return -1i32
+    }
+    if kind != KIND_REGULAR && kind != KIND_PRIMARY {
+        set_error(s_addr, "source_new: bad selection kind")
+        return -1i32
+    }
+    let seat = st.seats.add(seat_index.to_u64()).read()
+    if seat.global_active == 0i32 || seat.device == 0u64 || seat.device_dead != 0i32 {
+        set_error(s_addr, "source_new: seat device is gone")
+        return -1i32
+    }
+    if kind == KIND_PRIMARY && st.chosen == PROTO_WLR && st.wlr_bound_version < 2i32 {
+        set_error(s_addr, "primary selection requires wlr data-control version 2")
+        return -1i32
+    }
+    if find_source_id(s_addr, source_id) is .Some(_) {
+        set_error(s_addr, "source_new: source id already in use")
+        return -1i32
+    }
+    let slot = 0u64
+    let found = false
+    let i = 0u64
+    while i < MAX_SOURCES_U {
+        if st.sources.add(i).read().in_use == 0i32 {
+            slot = i
+            found = true
+            break
+        }
+        i += 1u64
+    }
+    if !found {
+        set_error(s_addr, "source table full")
+        return -1i32
+    }
+    let is_ext = if st.chosen == PROTO_EXT { 1i32 } else { 0i32 }
+    let source_ptr = st.sources.add(slot)
+    let source = Source {
+        in_use: 1i32,
+        active: 1i32,
+        is_ext,
+        seat: seat_index,
+        kind,
+        used: 0i32,
+        id: source_id,
+        proxy: 0u64,
+        shim: s_addr,
+    }
+    let manager = procheiro_wayland.WlProxy.from_raw(st.manager)
+    let version = WaylandClient.proxy_get_version(manager)
+    let created = if is_ext == 1i32 {
+        WaylandClient.marshal_new_id(
+            manager,
+            procheiro_wayland.MANAGER_CREATE_DATA_SOURCE,
+            Option.Some(st.ext_proto.source),
+            version,
+            0u32,
+            Option.None,
+        )
+    } else {
+        WaylandClient.marshal_new_id(
+            manager,
+            procheiro_wayland.MANAGER_CREATE_DATA_SOURCE,
+            Option.Some(st.wlr_proto.source),
+            version,
+            0u32,
+            Option.None,
+        )
+    }
+    match created {
+        .None => {
+            source_ptr.write(Source { in_use: 0i32, ..source })
+            set_error(s_addr, "create_data_source failed")
+            -1i32
+        },
+        .Some(proxy) => {
+            source_ptr.write(Source { proxy: proxy.raw(), ..source })
+            let listener = if is_ext == 1i32 { st.ext_source_listener } else { st.wlr_source_listener }
+            let _ = WaylandClient.proxy_add_listener(
+                proxy,
+                std.ffi.Ptr.from_raw<()>(listener.raw()),
+                Option.Some(std.ffi.MutPtr.from_raw<()>(source_ptr.raw())),
+            )
+            0i32
+        },
+    }
+}
+
+priv fn source_offer_impl(s_addr: u64, source_id: u64, mime: [u8]) -> i32 needs { WaylandClient, std.Unsafe } {
+    if s_addr == 0u64 {
+        return -1i32
+    }
+    let source_ptr_opt = find_source_id(s_addr, source_id)
+    let .Some(source_ptr) = source_ptr_opt else {
+        set_error(s_addr, "source_offer: source is not active")
+        return -1i32
+    }
+    let source = source_ptr.read()
+    if source.active == 0i32 || source.proxy == 0u64 {
+        set_error(s_addr, "source_offer: source is not active")
+        return -1i32
+    }
+    if source.used != 0i32 {
+        set_error(s_addr, "offer after commit refused by shim")
+        return -1i32
+    }
+    let mime_opt = copy_mime_input(mime)
+    let .Some(mime_buf) = mime_opt else {
+        set_error(s_addr, "source_offer: bad MIME string")
+        return -1i32
+    }
+    let proxy = procheiro_wayland.WlProxy.from_raw(source.proxy)
+    let version = WaylandClient.proxy_get_version(proxy)
+    WaylandClient.marshal_string(
+        proxy,
+        procheiro_wayland.SOURCE_OFFER,
+        Option.None,
+        version,
+        0u32,
+        mime_buf[0u64..MAX_MIME_BUFFER],
+    )
+    0i32
+}
+
+priv fn source_commit_impl(s_addr: u64, source_id: u64) -> i32 needs { WaylandClient, std.Unsafe } {
+    if s_addr == 0u64 {
+        return -1i32
+    }
+    let source_ptr_opt = find_source_id(s_addr, source_id)
+    let .Some(source_ptr) = source_ptr_opt else {
+        set_error(s_addr, "source_commit: source is not active")
+        return -1i32
+    }
+    let source = source_ptr.read()
+    if source.active == 0i32 || source.proxy == 0u64 {
+        set_error(s_addr, "source_commit: source is not active")
+        return -1i32
+    }
+    if source.used != 0i32 {
+        set_error(s_addr, "source reuse refused by shim")
+        return -1i32
+    }
+    let st = read_state(s_addr)
+    let seat_opt: Option<Seat> = if source.seat >= 0i32 && source.seat < st.seat_count {
+        .Some(st.seats.add(source.seat.to_u64()).read())
+    } else {
+        .None
+    }
+    let .Some(seat) = seat_opt else {
+        set_error(s_addr, "source_commit: seat device is gone")
+        return -1i32
+    }
+    if seat.global_active == 0i32 || seat.device == 0u64 || seat.device_dead != 0i32 {
+        set_error(s_addr, "source_commit: seat device is gone")
+        return -1i32
+    }
+    let primary = source.kind == KIND_PRIMARY
+    if source.is_ext == 0i32 && primary && st.wlr_bound_version < 2i32 {
+        set_error(s_addr, "wlr primary selection requires device version 2")
+        return -1i32
+    }
+    let opcode = if primary { procheiro_wayland.DEVICE_SET_PRIMARY_SELECTION } else { procheiro_wayland.DEVICE_SET_SELECTION }
+    let device = procheiro_wayland.WlProxy.from_raw(seat.device)
+    let device_version = WaylandClient.proxy_get_version(device)
+    let source_proxy = procheiro_wayland.WlProxy.from_raw(source.proxy)
+    WaylandClient.marshal_object(device, opcode, Option.None, device_version, 0u32, Option.Some(source_proxy))
+    source_ptr.write(Source { used: 1i32, ..source })
+    let fr = flush_bounded(st.display)
+    if fr != 0i32 {
+        set_error(s_addr, "flush after set_selection failed: ${errno_text(fr)}")
+        return -1i32
+    }
+    0i32
+}
+
+priv fn source_destroy_impl(s_addr: u64, source_id: u64) -> i32 needs { WaylandClient, std.Unsafe } {
+    if s_addr == 0u64 || source_id == 0u64 {
+        return -1i32
+    }
+    let source_ptr_opt = find_source_id(s_addr, source_id)
+    let .Some(source_ptr) = source_ptr_opt else {
+        return -1i32
+    }
+    let source = source_ptr.read()
+    if source.proxy != 0u64 {
+        destroy_request(source.proxy, procheiro_wayland.SOURCE_DESTROY)
+    }
+    source_ptr.write(Source {
+        in_use: 0i32,
+        active: 0i32,
+        used: 0i32,
+        proxy: 0u64,
+        shim: 0u64,
+        ..source
+    })
+    0i32
+}
+
+priv fn clear_selection_impl(s_addr: u64, seat_index: i32, kind: i32) -> i32 needs { WaylandClient, std.Unsafe } {
+    if s_addr == 0u64 {
+        return -1i32
+    }
+    let st = read_state(s_addr)
+    if st.manager == 0u64 || seat_index < 0i32 || seat_index >= st.seat_count {
+        set_error(s_addr, "clear_selection: bad seat")
+        return -1i32
+    }
+    if kind != KIND_REGULAR && kind != KIND_PRIMARY {
+        set_error(s_addr, "clear_selection: bad selection kind")
+        return -1i32
+    }
+    let seat = st.seats.add(seat_index.to_u64()).read()
+    if seat.global_active == 0i32 || seat.device == 0u64 || seat.device_dead != 0i32 {
+        set_error(s_addr, "clear_selection: seat device is gone")
+        return -1i32
+    }
+    let primary = kind == KIND_PRIMARY
+    if st.chosen == PROTO_EXT {
+        let opcode = if primary { procheiro_wayland.DEVICE_SET_PRIMARY_SELECTION } else { procheiro_wayland.DEVICE_SET_SELECTION }
+        let device = procheiro_wayland.WlProxy.from_raw(seat.device)
+        let device_version = WaylandClient.proxy_get_version(device)
+        WaylandClient.marshal_object(device, opcode, Option.None, device_version, 0u32, Option.None)
+    } else if st.chosen == PROTO_WLR {
+        if primary && st.wlr_bound_version < 2i32 {
+            set_error(s_addr, "clear_selection: wlr primary selection requires device version 2")
+            return -1i32
+        }
+        let opcode = if primary { procheiro_wayland.DEVICE_SET_PRIMARY_SELECTION } else { procheiro_wayland.DEVICE_SET_SELECTION }
+        let device = procheiro_wayland.WlProxy.from_raw(seat.device)
+        let device_version = WaylandClient.proxy_get_version(device)
+        WaylandClient.marshal_object(device, opcode, Option.None, device_version, 0u32, Option.None)
+    } else {
+        set_error(s_addr, "clear_selection: no data-control manager bound")
+        return -1i32
+    }
+    let fr = flush_bounded(st.display)
+    if fr != 0i32 {
+        set_error(s_addr, "flush after clear_selection failed: ${errno_text(fr)}")
+        return -1i32
+    }
+    0i32
+}
+
+priv fn try_read_impl(fd: i32, mut buf: [u8]) -> i32 needs { WaylandClient, std.Unsafe } {
+    if fd < 0i32 {
+        return -1i32
+    }
+    if buf.len() == 0u64 {
+        return 0i32
+    }
+    let running = true
+    let result = -1i32
+    while running {
+        let res: Result<i64, std.os.Errno> = try {
+            .Ok(WaylandClient.read(fd, mut buf, std.ffi.CSize.from_u64(buf.len()))?)
+        } catch {
+            error => .Err(error),
+        }
+        match res {
+            .Ok(n) => {
+                result = n.to_i32()
+                running = false
+            },
+            .Err(std.os.Errno { code }) => {
+                if code == std.os.EINTR {
+                } else if code == std.os.EAGAIN {
+                    result = -2i32
+                    running = false
+                } else {
+                    result = -1i32
+                    running = false
+                }
+            },
+        }
+    }
+    result
+}
+
+priv fn try_write_impl(fd: i32, data: [u8]) -> i32 needs { WaylandClient, std.Unsafe } {
+    if fd < 0i32 {
+        return -1i32
+    }
+    if data.len() == 0u64 {
+        return 0i32
+    }
+    let running = true
+    let result = -1i32
+    while running {
+        let res: Result<i64, std.os.Errno> = try {
+            .Ok(WaylandClient.write(fd, data, std.ffi.CSize.from_u64(data.len()))?)
+        } catch {
+            error => .Err(error),
+        }
+        match res {
+            .Ok(n) => {
+                if n > 0i64 {
+                    result = n.to_i32()
+                } else if n == 0i64 {
+                    result = -2i32
+                } else {
+                    result = -1i32
+                }
+                running = false
+            },
+            .Err(std.os.Errno { code }) => {
+                if code == std.os.EINTR {
+                } else if code == std.os.EAGAIN {
+                    result = -2i32
+                    running = false
+                } else {
+                    result = -1i32
+                    running = false
+                }
+            },
+        }
+    }
+    result
+}
+
+/// Wayland data-control transport service consumed by the session and harness.
+pub service Shim {
+    fn connect(prefer: i32) -> u64;
+    fn destroy(handle: u64) -> ();
+    fn protocol(handle: u64) -> i32;
+    fn wlr_version(handle: u64) -> i32;
+    fn seat_count(handle: u64) -> i32;
+    fn seat_name(handle: u64, seat: i32, mut out: [u8]) -> i32;
+    fn error(handle: u64, mut out: [u8]) -> i32;
+
+    fn wait(handle: u64, timeout_ms: i32, watch_fd: i32) -> i32;
+    fn pending(handle: u64) -> i32;
+    fn next(handle: u64) -> i32;
+    fn ev_selection_kind(handle: u64) -> i32;
+    fn ev_seat(handle: u64) -> i32;
+    fn ev_offer(handle: u64) -> u64;
+    fn ev_source(handle: u64) -> u64;
+    fn ev_fd(handle: u64) -> i32;
+    fn ev_mime(handle: u64, mut out: [u8]) -> i32;
+    fn ev_code(handle: u64) -> i32;
+
+    fn offer_destroy(handle: u64, offer: u64) -> i32;
+    fn receive(handle: u64, offer: u64, mime: [u8]) -> i32;
+
+    fn source_new(handle: u64, seat: i32, kind: i32, source: u64) -> i32;
+    fn source_offer(handle: u64, source: u64, mime: [u8]) -> i32;
+    fn source_commit(handle: u64, source: u64) -> i32;
+    fn source_destroy(handle: u64, source: u64) -> i32;
+    fn clear_selection(handle: u64, seat: i32, kind: i32) -> i32;
+
+    fn try_read(fd: i32, mut buf: [u8]) -> i32;
+    fn try_write(fd: i32, data: [u8]) -> i32;
+    fn close_fd(fd: i32) -> ();
+    fn now_ms() -> u64;
+}
+
+/// Live libwayland-client implementation of [[Shim]]. Root entries wire it with
+/// `procheiro.WaylandClient`, `procheiro_wayland.Mem`, and `std.Unsafe`.
+pub layer Shim.Live: Shim needs { WaylandClient, procheiro_wayland.Mem, std.Unsafe } {
+    let error_slot: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+
+    fn connect(prefer: i32) -> u64 {
+        connect_impl(error_slot, prefer)
+    }
+
+    fn destroy(handle: u64) -> () {
+        destroy_connection(handle)
+    }
+
+    fn protocol(handle: u64) -> i32 {
+        if handle == 0u64 { PROTO_NONE } else { read_state(handle).chosen }
+    }
+
+    fn wlr_version(handle: u64) -> i32 {
+        if handle == 0u64 { 0i32 } else { read_state(handle).wlr_bound_version }
+    }
+
+    fn seat_count(handle: u64) -> i32 {
+        if handle == 0u64 { 0i32 } else { read_state(handle).seat_count }
+    }
+
+    fn seat_name(handle: u64, seat: i32, mut out: [u8]) -> i32 {
+        seat_name_impl_api(handle, seat, mut out)
+    }
+
+    fn error(handle: u64, mut out: [u8]) -> i32 {
+        error_impl(error_slot, handle, mut out)
+    }
+
+    fn wait(handle: u64, timeout_ms: i32, watch_fd: i32) -> i32 {
+        wait_impl(handle, timeout_ms, watch_fd)
+    }
+
+    fn pending(handle: u64) -> i32 {
+        if handle == 0u64 { 0i32 } else { read_state(handle).ev_count }
+    }
+
+    fn next(handle: u64) -> i32 {
+        next_impl(handle)
+    }
+
+    fn ev_selection_kind(handle: u64) -> i32 {
+        if handle == 0u64 { 0i32 } else { current_event(handle).kind }
+    }
+
+    fn ev_seat(handle: u64) -> i32 {
+        if handle == 0u64 { -1i32 } else { current_event(handle).seat }
+    }
+
+    fn ev_offer(handle: u64) -> u64 {
+        if handle == 0u64 { 0u64 } else { current_event(handle).offer }
+    }
+
+    fn ev_source(handle: u64) -> u64 {
+        if handle == 0u64 { 0u64 } else { current_event(handle).source }
+    }
+
+    fn ev_fd(handle: u64) -> i32 {
+        ev_fd_impl(handle)
+    }
+
+    fn ev_mime(handle: u64, mut out: [u8]) -> i32 {
+        ev_mime_impl(handle, mut out)
+    }
+
+    fn ev_code(handle: u64) -> i32 {
+        if handle == 0u64 { 0i32 } else { current_event(handle).code }
+    }
+
+    fn offer_destroy(handle: u64, offer: u64) -> i32 {
+        offer_destroy_impl(handle, offer)
+    }
+
+    fn receive(handle: u64, offer: u64, mime: [u8]) -> i32 {
+        receive_impl(handle, offer, mime)
+    }
+
+    fn source_new(handle: u64, seat: i32, kind: i32, source: u64) -> i32 {
+        source_new_impl(handle, seat, kind, source)
+    }
+
+    fn source_offer(handle: u64, source: u64, mime: [u8]) -> i32 {
+        source_offer_impl(handle, source, mime)
+    }
+
+    fn source_commit(handle: u64, source: u64) -> i32 {
+        source_commit_impl(handle, source)
+    }
+
+    fn source_destroy(handle: u64, source: u64) -> i32 {
+        source_destroy_impl(handle, source)
+    }
+
+    fn clear_selection(handle: u64, seat: i32, kind: i32) -> i32 {
+        clear_selection_impl(handle, seat, kind)
+    }
+
+    fn try_read(fd: i32, mut buf: [u8]) -> i32 {
+        try_read_impl(fd, mut buf)
+    }
+
+    fn try_write(fd: i32, data: [u8]) -> i32 {
+        try_write_impl(fd, data)
+    }
+
+    fn close_fd(fd: i32) -> () {
+        close_raw_fd(fd)
+    }
+
+    fn now_ms() -> u64 {
+        now_ms_impl()
+    }
 }
 
 /// Human-readable selected protocol name.

@@ -1,0 +1,11 @@
+/// Shared Wayland protocol interface and message tables for Procheiro.
+/// Builds the ext-data-control-v1 and wlr-data-control-unstable-v1 runtime
+/// tables that both the daemon client and future Blood compositor tooling use.
+Package {
+    name: "procheiro-wayland"
+    version: "0.3.0"
+    src: "."
+    ffi: Ffi {
+        symbols: ["calloc", "free"]
+    }
+}

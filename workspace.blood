@@ -1,9 +1,9 @@
-/// Procheiro root workspace: shared core library. The single `procheiro` binary
-/// links the UI native sources and Wayland data-control shim, so it builds in an
-/// isolated workspace with local Blood packages; run `procheiro/verify.sh` or
-/// `procheiro/build.sh`.
+/// Procheiro root workspace: shared core and Wayland protocol table libraries.
+/// The single `procheiro` binary links the UI native stack and uses Blood FFI
+/// for the Wayland data-control client, so it builds in an isolated workspace
+/// with local Blood packages; run `procheiro/verify.sh` or `procheiro/build.sh`.
 Workspace {
-    members: ["procheiro-core"]
+    members: ["procheiro-core", "procheiro-wayland"]
     grants: [
         Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
     ]

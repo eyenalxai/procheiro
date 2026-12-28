@@ -4,12 +4,13 @@
 #
 # Blood 0.0.24 resolves its UI packages as local workspace packages, so this
 # script copies the matching Blood v0.0.24 source packages at BLOOD_SRC into a
-# temporary workspace together with procheiro-core/procheiro and compiles with
-# BLOOD_CC. Inside the Nix dev shell (`nix develop`), BLOOD_SRC, BLOOD_CC, and
-# the pinned package cache are provided by the flake; outside Nix, set them to a
-# Blood v0.0.24 source checkout and a compiler wrapper that adds wgpu-native v29
-# and UI library include/link flags. The built binary links both the UI/wgpu
-# stack and the Wayland data-control shim.
+# temporary workspace together with procheiro-core/procheiro-wayland/procheiro
+# and compiles with BLOOD_CC. Inside the Nix dev shell (`nix develop`),
+# BLOOD_SRC, BLOOD_CC, and the pinned package cache are provided by the flake;
+# outside Nix, set them to a Blood v0.0.24 source checkout and a compiler
+# wrapper that adds wgpu-native v29 and UI library include/link flags. The built
+# binary links both the UI/wgpu stack and the Blood FFI Wayland data-control
+# client.
 #
 # Usage: procheiro/build.sh [-o OUT] [--check] [--verify] [--gallery]
 #   -o OUT         output binary path (default: <repo>/bin/procheiro)
@@ -126,12 +127,12 @@ trap cleanup EXIT
 WS="$WORK/ws"
 mkdir -p "$WS/pkg"
 cp -a "$BLOOD_PKG_ROOT/abi" "$BLOOD_PKG_ROOT/color" "$BLOOD_PKG_ROOT/gpu" "$BLOOD_PKG_ROOT/motion" "$BLOOD_PKG_ROOT/ui" "$BLOOD_PKG_ROOT/toml" "$WS/pkg/"
-MEMBERS='"procheiro-core", "procheiro", "pkg/abi", "pkg/color", "pkg/gpu", "pkg/motion", "pkg/ui", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/tokens", "pkg/toml"'
+MEMBERS='"procheiro-core", "procheiro-wayland", "procheiro", "pkg/abi", "pkg/color", "pkg/gpu", "pkg/motion", "pkg/ui", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/tokens", "pkg/toml"'
 if [ -d "$BLOOD_PKG_ROOT/verify" ]; then
     cp -a "$BLOOD_PKG_ROOT/verify" "$WS/pkg/"
     MEMBERS="$MEMBERS, \"pkg/verify\""
 fi
-tar -C "$REPO_ROOT" --exclude='.blood' -cf - procheiro-core procheiro package.lock | tar -C "$WS" -xf -
+tar -C "$REPO_ROOT" --exclude='.blood' -cf - procheiro-core procheiro-wayland procheiro package.lock blood-lint.json | tar -C "$WS" -xf -
 chmod -R u+w "$WS"
 
 cat > "$WS/workspace.blood" <<WSF
