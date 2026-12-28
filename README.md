@@ -77,20 +77,22 @@ headers and libraries.
 
 ### Local Blood source and isolated workspace
 
-The root `workspace.blood` contains only `procheiro-core`. Blood 0.0.24 resolves
-its UI packages as local workspace members, so `procheiro/build.sh` (used by
+The root `workspace.blood` contains `procheiro-core` and `procheiro-wayland`.
+Blood 0.0.24 resolves its UI packages as local workspace members, so
+`procheiro/build.sh` (used by
 `procheiro/verify.sh`, the live smoke harnesses, and acceptance) assembles a
 temporary workspace from:
 
-- `procheiro-core/`, `procheiro/`, and `package.lock` from this repo;
+- `procheiro-core/`, `procheiro-wayland/`, `procheiro/`, and `package.lock`
+  from this repo;
 - the pinned Blood 0.0.24 source's `pkg/abi`, `pkg/color`, `pkg/gpu`,
   `pkg/motion`, `pkg/ui`, `pkg/toml`, and optional `pkg/verify` (read from
   `BLOOD_SRC`, supplied by `nix develop`).
 
 The temporary workspace is created under `${PROCHEIRO_BUILD_TMP:-${TMPDIR:-/tmp}}`
 and removed on exit. The root workspace commands (`blood check`, `blood test`,
-`blood lint`) cover only `procheiro-core`; use `procheiro/verify.sh` or
-`procheiro/build.sh` for the single binary.
+`blood lint`) cover `procheiro-core` and `procheiro-wayland`; use
+`procheiro/verify.sh` or `procheiro/build.sh` for the single binary.
 
 ### Hyprland session
 
@@ -132,14 +134,15 @@ nix run .#gallery              # writes bin/ui-gallery/*.png
 nix run .#preview -- -o bin/picker-preview.png --type git
 ```
 
-`blood check`, `blood test`, and `blood lint` at the repository root cover only
-`procheiro-core`; `verify.sh check` runs those and the isolated `procheiro`
-package checks, without opening a window or touching the clipboard.
+`blood check`, `blood test`, and `blood lint` at the repository root cover
+`procheiro-core` and `procheiro-wayland`; `verify.sh check` runs those and the
+isolated `procheiro` package checks, without opening a window or touching the
+clipboard.
 `procheiro/build.sh` remains the isolated-workspace builder used by the flake
 and scripts: `--check` runs package checks only, `--verify` adds a build, and
 `--gallery` renders the gallery. `verify.sh build` passes arguments to
 `build.sh`, writes `bin/procheiro` by default (`-o OUT` overrides the path), and
-links both the UI/wgpu-native stack and the Wayland data-control shim.
+links both the UI/wgpu-native stack and the Blood FFI Wayland data-control client.
 
 `verify.sh` subcommands: `check` (default), `build`, `gallery`, `headless`,
 `preview`, `live`, and `acceptance`. Only `live` and `acceptance` open a
