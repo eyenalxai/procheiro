@@ -136,8 +136,8 @@ Blood primitives this relies on: `ui.Style` transitions (`animate: true` or `tra
 
 ### 7.1 Two channels
 
-- **Instant channel (zero animation):** typed query text and result content, caret, selected-row surface/check, focus dots/ink and focus fills, row/chip/trigger/button hover fills, text/URL preview swaps (no outgoing text ghost), key-repeat navigation, theme switches, initial content (present and interactive on frame 1), and scroll tracking. Selection and query results land in the same frame as input. Check glyphs and focus dots never fade in.
-- **Animated channel:** panel entrance (bounded override), image→image preview ghost, image reveal, pin/delete row exit/reflow, status/confirmation, chip/trigger/button press scale, regex-error fade, loading delay/minimum timing. The animation is never the only state cue.
+- **Instant channel (zero animation):** typed query text and result content, caret, selected-row surface/check, focus dots/ink and focus fills, row hover fill/dot, text/URL preview swaps (no outgoing text ghost), key-repeat navigation, theme switches, initial content (present and interactive on frame 1), and scroll tracking. Selection and query results land in the same frame as input. Check glyphs and focus dots never fade in.
+- **Animated channel:** panel entrance (bounded override), filter chip fill transition, image→image preview ghost, image reveal, pin/delete row exit/reflow, status/confirmation, chip/trigger/button press scale, chip/trigger/button hover fill (150 ms), regex-error fade, loading delay/minimum timing. The animation is never the only state cue.
 - If an element is on the Instant channel, nothing around it may visually trail the input.
 
 ### 7.2 Timing and springs
@@ -148,15 +148,16 @@ Use Blood `pkg/motion`/`ui.motion` tokens as the vocabulary; do not invent paral
 | --- | --- | --- | --- |
 | Panel open | scale 0.98→1, 6 pt drift, surface wash; readable frame 1 | `PANEL_SPRING` 0.17 s, ≤180 ms | snap scale/rise; optional fade / snap |
 | Panel close | snap — never delay copy/focus/unmap | none | snap |
-| Filter/hover/focus fills | snap; active check snaps; no fill transition | none | snap |
+| Filter chip fill | entering active SNAP 0.25 s; leaving uses hover transition 0.15 s; check snaps | `SNAP.enter` / `LEAD.enter` | fade / snap |
 | Selection check | instant; no fade, no sliding bar | none | instant |
-| Focus dot/ink/fill | instant visible next frame; no fade-in; leaving focus also snaps | none | instant |
+| Focus dot/ink/fill | instant visible next frame; no fade-in | none | instant |
 | Text/URL preview swap | new content readable same frame; **no outgoing text ghost** | none | instant |
 | Image→image swap | outgoing image ghost waits while the new image loads, then fades under the incoming reveal for SWIFT exit 0.15 s | `PREVIEW_GHOST_SPRING` | fade / snap |
 | Image reveal | fade + scale 0.98→1, no layout change | `SWIFT` 0.20 s | fade / snap |
 | Pin/delete row | departing row exit ghost 0.15 s; neighbors REFLOW ≤0.40 s | `SWIFT.exit`, `REFLOW` | fade/snap / snap |
 | Status/confirmation | fade + 6 pt rise; failure uses danger role | `SWIFT.enter` 150–200 ms | fade 120–180 ms, no rise / snap |
 | Button/chip/trigger press | scale 0.97 on press, settle back | 0.14 s, no bounce | snap scale |
+| Hover (chips/trigger/buttons) | fill transition only; ink snaps; active chip/trigger use pressed step | `LEAD.enter` 150 ms | fade / snap |
 | Action focus | snap to focus fill + base ink | none | instant |
 | Error/regex invalid | inline fade | `SWIFT.enter` 160–200 ms | fade / snap |
 | Loading | wait 150 ms; show; hold ≥300 ms across entry changes; no motion | timers | same timers / immediate |
@@ -212,9 +213,9 @@ These were missing from the earlier rules or code and are now binding:
 - **Pointer focus flicker:** never blur search on row/chip pointer-down and refocus on release. Restore search on press/cancel, keep the held-press visual through focus echoes, and preserve typing after drag-out/cancel. This was the direct cause of the search bar flicker.
 - **Focus animation:** keyboard focus must not animate in from zero; focus dot/ink snaps visible. Row focus uses stable entry identity and normalizes to search when the entry disappears.
 - **Keyboard ownership/repeat/sheets:** global Enter must not hijack focused controls; toggles/submits must ignore key repeat; open sheets must isolate background list shortcuts.
-- **Preview content and state fills:** text/URL previews snap readable on the same frame; never paint a full-opacity outgoing text ghost over incoming content. Only image→image swaps keep an outgoing image ghost, and its exit starts only once the incoming image is ready so it does not expire while loading. Hover/focus/filter fills snap; only press scale animates.
+- **Preview content and state fills:** text/URL previews snap readable on the same frame; never paint a full-opacity outgoing text ghost over incoming content. Only image→image swaps keep an outgoing image ghost, and its exit starts only once the incoming image is ready so it does not expire while loading. Focus fills snap (and focus styles never use the press spring); chip/trigger/button hover and filter-chip fills animate within their listed timings; press scale is the only geometry animation.
 - **Loading:** use the single ellipsis `…`, center the state in the reserved media box, preserve the minimum-shown duration across selection changes, and keep the 150/300 ms timers under Reduced (Instant is immediate).
-- **Interactive states/buttons:** every actionable control needs a visible focus treatment and real padding; focus/hover/filter fills snap (only press scale animates); failed statuses use danger role; loading copy and state semantics are text, not color-only. Trigger fallback behaves as an active filter for hover/focus.
+- **Interactive states/buttons:** every actionable control needs a visible focus treatment and real padding; focus fills snap while hover/filter fills follow the motion table (only press scale animates geometry); failed statuses use danger role; loading copy and state semantics are text, not color-only. Trigger fallback behaves as an active filter for hover/focus.
 - **Text fitting:** fit every constrained label/meta slot; avoid active mode labels clipping or losing the Sensitive/Insensitive distinction.
 - **Blood-Linux realities:** `line_height` is inert on single-line layout/paint; style transitions need `Msg` rebuilds; state hover/press colors are Paint-only; no automatic focus ring; scroll does not cancel press; no OS reduced-motion/live-region; `canvas_static_styled` can render offscreen yet blank the live GPU frame; color emoji bitmaps do not render.
 

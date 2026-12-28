@@ -939,6 +939,8 @@ priv fn build_styles(
     let search_token = search_font(fonts)
     let nested_control_radius = nested_radius(RADIUS_PLATE, SHEET_PADDING)
     let press_t = transition_of(PRESS_SPRING, pref, snap_theme)
+    let hover_t = transition_of(HOVER_SPRING, pref, snap_theme)
+    let filter_in_t = transition_of(FILTER_IN_SPRING, pref, snap_theme)
     let status_t = transition_of(STATUS_SPRING, pref, snap_theme)
     let reflow_enter_t = reflow_transition_of(ROW_REFLOW_ENTER_SPRING, pref, snap_theme)
     let reflow_exit_t = reflow_transition_of(ROW_REFLOW_EXIT_SPRING, pref, snap_theme)
@@ -1015,14 +1017,14 @@ priv fn build_styles(
             radius: nested_control_radius
             font: ui_medium
             scale: 1.0
-            transition: .Snap
+            transition: hover_t
         })
         chip_hover: v.style(ui.Style {
             bg: .Some(pal.hover.ui())
             radius: nested_control_radius
             font: ui_medium
             scale: 1.0
-            transition: .Snap
+            transition: hover_t
         })
         chip_pressed: v.style(ui.Style {
             bg: .Some(pal.pressed.ui())
@@ -1036,14 +1038,14 @@ priv fn build_styles(
             radius: nested_control_radius
             font: ui_medium
             scale: 1.0
-            transition: .Snap
+            transition: filter_in_t
         })
         chip_active_hover: v.style(ui.Style {
             bg: .Some(pal.pressed.ui())
             radius: nested_control_radius
             font: ui_medium
             scale: 1.0
-            transition: .Snap
+            transition: hover_t
         })
         chip_active_pressed: v.style(ui.Style {
             bg: .Some(pal.pressed.ui())
@@ -1078,14 +1080,14 @@ priv fn build_styles(
             radius: nested_control_radius
             font: ui_medium
             scale: 1.0
-            transition: .Snap
+            transition: hover_t
         })
         trigger_hover: v.style(ui.Style {
             bg: .Some(pal.pressed.ui())
             radius: nested_control_radius
             font: ui_medium
             scale: 1.0
-            transition: .Snap
+            transition: hover_t
         })
         trigger_pressed: v.style(ui.Style {
             bg: .Some(pal.pressed.ui())
@@ -1129,7 +1131,7 @@ priv fn build_styles(
             pad: button_insets()
             font: ui_medium
             scale: 1.0
-            transition: .Snap
+            transition: hover_t
         })
         button_hover: v.style(ui.Style {
             bg: .Some(pal.pressed.ui())
@@ -1138,7 +1140,7 @@ priv fn build_styles(
             pad: button_insets()
             font: ui_medium
             scale: 1.0
-            transition: .Snap
+            transition: hover_t
         })
         button_pressed: v.style(ui.Style {
             bg: .Some(pal.pressed.ui())
