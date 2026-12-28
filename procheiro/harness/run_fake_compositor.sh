@@ -1,5 +1,5 @@
 #!/bin/sh
-# Shim-level harness against a scripted libwayland-server compositor. Covers dynamic
+# Shim-level harness against the Blood scripted libwayland-server compositor. Covers dynamic
 # seat globals, device.finished cleanup, and protocol destructor requests for
 # cancelled sources and removed devices on both ext and wlr protocol paths.
 set -eu
@@ -8,14 +8,10 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 . "$ROOT/procheiro/harness/live_smoke_common.sh"
 TMP="${TMPDIR:-/tmp}/proch16-fake.$$"
 RUNTIME="$TMP/runtime"
-CC="${BLOOD_CC:-clang}"
 SRV_PID=""
 
-command -v wayland-scanner >/dev/null 2>&1 || { echo "wayland-scanner is required" >&2; exit 1; }
-pkg-config --exists wayland-server 2>/dev/null || { echo "wayland-server headers/libraries are required" >&2; exit 1; }
-
 rm -rf "$TMP"
-mkdir -p "$RUNTIME" "$TMP/include"
+mkdir -p "$RUNTIME"
 chmod 700 "$RUNTIME"
 printf 'dynamic-seat' > "$TMP/dynamic.expected"
 printf 'boundary-seat' > "$TMP/boundary.expected"
@@ -43,19 +39,7 @@ cleanup() {
 trap cleanup EXIT
 
 live_build_harness_binary "compositor harness" "$TMP/procheiro"
-
-wayland-scanner server-header \
-    "$ROOT/procheiro/daemon/protocols/ext-data-control-v1.xml" \
-    "$TMP/include/ext-data-control-v1-server-protocol.h"
-wayland-scanner server-header \
-    "$ROOT/procheiro/daemon/protocols/wlr-data-control-unstable-v1.xml" \
-    "$TMP/include/wlr-data-control-unstable-v1-server-protocol.h"
-$CC -std=c23 -Wall -Wextra -I"$TMP/include" -I"$ROOT/procheiro/daemon" \
-    -o "$TMP/fake_compositor" \
-    "$ROOT/procheiro/harness/fake_compositor.c" \
-    "$ROOT/procheiro/daemon/ext-data-control-v1-protocol.c" \
-    "$ROOT/procheiro/daemon/wlr-data-control-unstable-v1-protocol.c" \
-    -lwayland-server
+"$ROOT/procheiro/build.sh" --compositor -o "$TMP/procheiro-compositor"
 
 export XDG_RUNTIME_DIR="$RUNTIME"
 export WAYLAND_DISPLAY=wayland-1
@@ -74,7 +58,7 @@ fail() {
 start_server() {
     scenario="$1"
     rm -f "$TMP/srv.log" "$TMP/client.log" "$TMP/out.bin"
-    "$TMP/fake_compositor" wayland-1 "$scenario" >"$TMP/srv.log" 2>&1 &
+    "$TMP/procheiro-compositor" wayland-1 "$scenario" >"$TMP/srv.log" 2>&1 &
     SRV_PID=$!
     i=0
     while [ ! -S "$RUNTIME/wayland-1" ] && [ "$i" -lt 50 ]; do

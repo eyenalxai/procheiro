@@ -1,0 +1,1490 @@
+/// Scripted libwayland-server compositor for Procheiro headless Wayland tests.
+///
+/// Implements the six deterministic scenarios used by
+/// `procheiro/harness/run_fake_compositor.sh` directly against
+/// `libwayland-server` and the shared `procheiro-wayland` runtime tables:
+/// dynamic seat globals, device finished, source cancellation, global removal,
+/// and 256/257-byte MIME boundaries on both ext and wlr protocol paths.
+namespace procheiro_compositor
+
+@repr(transparent) @derive(Copy)
+priv struct WlDisplay { priv raw: u64 }
+
+@repr(transparent) @derive(Copy)
+priv struct WlClient { priv raw: u64 }
+
+@repr(transparent) @derive(Copy)
+priv struct WlResource { priv raw: u64 }
+
+@repr(transparent) @derive(Copy)
+priv struct WlGlobal { priv raw: u64 }
+
+@repr(transparent) @derive(Copy)
+priv struct WlEventLoop { priv raw: u64 }
+
+@repr(transparent) @derive(Copy)
+priv struct WlEventSource { priv raw: u64 }
+
+priv fn WlResource.raw(resource: WlResource) -> u64 { resource.raw }
+
+priv fn cstr_ptr(c: std.ffi.CStr) -> std.ffi.Ptr<u8> needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<u8>(std.ffi.CStr.as_ptr(c))
+}
+
+/// FFI boundary for libwayland-server, libc helpers, and exported callbacks.
+priv extern service WaylandServer {
+    fn display_create() -> Option<WlDisplay> = "wl_display_create";
+    fn display_destroy(display: WlDisplay) = "wl_display_destroy";
+    fn display_get_event_loop(display: WlDisplay) -> Option<WlEventLoop> = "wl_display_get_event_loop";
+    fn display_add_socket(display: WlDisplay, name: std.ffi.Ptr<u8>) -> i32 = "wl_display_add_socket";
+    fn display_run(display: WlDisplay) = "wl_display_run";
+    fn global_create(
+        display: WlDisplay,
+        interface: std.ffi.Ptr<procheiro_wayland.WlInterface>,
+        version: i32,
+        data: Option<std.ffi.MutPtr<()>>,
+        bind: std.ffi.CFn<fn(Option<WlClient>, Option<std.ffi.MutPtr<()>>, u32, u32) -> ()>,
+    ) -> Option<WlGlobal> = "wl_global_create";
+    fn global_remove(global: WlGlobal) = "wl_global_remove";
+    fn event_loop_add_timer(
+        event_loop: WlEventLoop,
+        callback: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>) -> i32>,
+        data: Option<std.ffi.MutPtr<()>>,
+    ) -> Option<WlEventSource> = "wl_event_loop_add_timer";
+    fn event_source_timer_update(source: WlEventSource, delay_ms: i32) -> i32 = "wl_event_source_timer_update";
+    fn resource_create(
+        client: WlClient,
+        interface: std.ffi.Ptr<procheiro_wayland.WlInterface>,
+        version: i32,
+        id: u32,
+    ) -> Option<WlResource> = "wl_resource_create";
+    fn resource_destroy(resource: WlResource) = "wl_resource_destroy";
+    fn resource_set_implementation(
+        resource: WlResource,
+        implementation: std.ffi.Ptr<()>,
+        data: Option<std.ffi.MutPtr<()>>,
+        destroy: Option<std.ffi.CFn<fn(Option<WlResource>) -> ()>>,
+    ) = "wl_resource_set_implementation";
+    fn resource_get_user_data(resource: WlResource) -> Option<std.ffi.MutPtr<()>> = "wl_resource_get_user_data";
+    fn resource_get_client(resource: WlResource) -> Option<WlClient> = "wl_resource_get_client";
+    fn resource_post_event_u32(resource: WlResource, opcode: u32, ...value: u32) = "wl_resource_post_event";
+    fn resource_post_event_empty(resource: WlResource, opcode: u32, ...placeholder: u32) = "wl_resource_post_event";
+    fn resource_post_event_string(resource: WlResource, opcode: u32, ...text: u64) = "wl_resource_post_event";
+    fn resource_post_event_object(resource: WlResource, opcode: u32, ...object: u64) = "wl_resource_post_event";
+    fn calloc(count: std.ffi.CSize, size: std.ffi.CSize) -> Option<std.ffi.MutPtr<()>> = "calloc";
+    fn free(p: std.ffi.MutPtr<()>) = "free";
+    fn write(fd: i32, @ptr data: [u8], len: std.ffi.CSize) -> i64 fails { std.os.Errno } = "write";
+    fn close(fd: i32) -> i32 = "close";
+
+    @c_symbol("wl_seat_interface")
+    fn seat_interface() -> std.ffi.Ptr<procheiro_wayland.WlInterface>;
+
+    @c_symbol("proch_comp_seat_bind")
+    fn seat_bind_fn() -> std.ffi.CFn<fn(Option<WlClient>, Option<std.ffi.MutPtr<()>>, u32, u32) -> ()>;
+    @c_symbol("proch_comp_manager_bind")
+    fn manager_bind_fn() -> std.ffi.CFn<fn(Option<WlClient>, Option<std.ffi.MutPtr<()>>, u32, u32) -> ()>;
+    @c_symbol("proch_comp_timer")
+    fn timer_fn() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>) -> i32>;
+    @c_symbol("proch_comp_manager_create_source")
+    fn manager_create_source_fn() -> std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>, u32) -> ()>;
+    @c_symbol("proch_comp_manager_get_data_device")
+    fn manager_get_data_device_fn() -> std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>, u32, Option<WlResource>) -> ()>;
+    @c_symbol("proch_comp_manager_destroy")
+    fn manager_destroy_fn() -> std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>) -> ()>;
+    @c_symbol("proch_comp_device_set_selection")
+    fn device_set_selection_fn() -> std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>, Option<WlResource>) -> ()>;
+    @c_symbol("proch_comp_device_destroy")
+    fn device_destroy_fn() -> std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>) -> ()>;
+    @c_symbol("proch_comp_device_set_primary_selection")
+    fn device_set_primary_selection_fn() -> std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>, Option<WlResource>) -> ()>;
+    @c_symbol("proch_comp_source_offer")
+    fn source_offer_fn() -> std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>, Option<std.ffi.CStr>) -> ()>;
+    @c_symbol("proch_comp_source_destroy")
+    fn source_destroy_fn() -> std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>) -> ()>;
+    @c_symbol("proch_comp_offer_receive")
+    fn offer_receive_fn() -> std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>, Option<std.ffi.CStr>, i32) -> ()>;
+    @c_symbol("proch_comp_offer_destroy")
+    fn offer_destroy_fn() -> std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>) -> ()>;
+    @c_symbol("proch_comp_seat_release")
+    fn seat_release_fn() -> std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>) -> ()>;
+    @c_symbol("proch_comp_device_resource_destroyed")
+    fn device_resource_destroyed_fn() -> std.ffi.CFn<fn(Option<WlResource>) -> ()>;
+    @c_symbol("proch_comp_source_resource_destroyed")
+    fn source_resource_destroyed_fn() -> std.ffi.CFn<fn(Option<WlResource>) -> ()>;
+    @c_symbol("proch_comp_offer_resource_destroyed")
+    fn offer_resource_destroyed_fn() -> std.ffi.CFn<fn(Option<WlResource>) -> ()>;
+}
+
+@repr(C) @derive(Copy)
+priv struct ManagerImplementation {
+    priv create_data_source: std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>, u32) -> ()>,
+    priv get_data_device: std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>, u32, Option<WlResource>) -> ()>,
+    priv destroy: std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>) -> ()>,
+}
+
+@repr(C) @derive(Copy)
+priv struct DeviceImplementation {
+    priv set_selection: std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>, Option<WlResource>) -> ()>,
+    priv destroy: std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>) -> ()>,
+    priv set_primary_selection: std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>, Option<WlResource>) -> ()>,
+}
+
+@repr(C) @derive(Copy)
+priv struct SourceImplementation {
+    priv offer: std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>, Option<std.ffi.CStr>) -> ()>,
+    priv destroy: std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>) -> ()>,
+}
+
+@repr(C) @derive(Copy)
+priv struct OfferImplementation {
+    priv receive: std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>, Option<std.ffi.CStr>, i32) -> ()>,
+    priv destroy: std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>) -> ()>,
+}
+
+@repr(C) @derive(Copy)
+priv struct SeatImplementation {
+    priv get_pointer: std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>, u32) -> ()>,
+    priv get_keyboard: std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>, u32) -> ()>,
+    priv get_touch: std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>, u32) -> ()>,
+    priv release: std.ffi.CFn<fn(Option<WlClient>, Option<WlResource>) -> ()>,
+}
+
+@derive(Copy)
+priv enum Scenario { Dynamic, DeviceFinished, SourceCancel, GlobalRemove, Mime256, Mime257 }
+
+@derive(Copy)
+priv enum Payload { Empty, DynamicSeat, BoundarySeat }
+
+@derive(Copy)
+priv struct Config {
+    priv scenario: Scenario,
+    priv boundary_mime: std.ffi.MutPtr<u8>,
+    priv boundary_len: u64,
+    priv dynamic_seat_added: bool,
+    priv storage: std.ffi.MutPtr<u8>,
+}
+
+@derive(Copy)
+priv struct SeatData {
+    priv server: std.ffi.MutPtr<ServerState>,
+    priv index: i32,
+    priv global: Option<WlGlobal>,
+}
+
+@derive(Copy)
+priv struct ManagerContext {
+    priv server: std.ffi.MutPtr<ServerState>,
+    priv family: procheiro_wayland.ProtocolFamily,
+}
+
+@derive(Copy)
+priv struct DeviceData {
+    priv server: std.ffi.MutPtr<ServerState>,
+    priv resource: Option<WlResource>,
+    priv family: procheiro_wayland.ProtocolFamily,
+    priv seat_index: i32,
+    priv active: bool,
+}
+
+@derive(Copy)
+priv struct SourceData {
+    priv server: std.ffi.MutPtr<ServerState>,
+    priv resource: Option<WlResource>,
+    priv family: procheiro_wayland.ProtocolFamily,
+    priv active: bool,
+    priv cancelled: bool,
+}
+
+@derive(Copy)
+priv struct OfferData {
+    priv server: std.ffi.MutPtr<ServerState>,
+    priv resource: Option<WlResource>,
+    priv family: procheiro_wayland.ProtocolFamily,
+    priv active: bool,
+    priv payload: Payload,
+}
+
+@derive(Copy)
+priv struct ProtocolInterfaces {
+    priv ext_manager: std.ffi.Ptr<procheiro_wayland.WlInterface>,
+    priv ext_device: std.ffi.Ptr<procheiro_wayland.WlInterface>,
+    priv ext_source: std.ffi.Ptr<procheiro_wayland.WlInterface>,
+    priv ext_offer: std.ffi.Ptr<procheiro_wayland.WlInterface>,
+    priv wlr_manager: std.ffi.Ptr<procheiro_wayland.WlInterface>,
+    priv wlr_device: std.ffi.Ptr<procheiro_wayland.WlInterface>,
+    priv wlr_source: std.ffi.Ptr<procheiro_wayland.WlInterface>,
+    priv wlr_offer: std.ffi.Ptr<procheiro_wayland.WlInterface>,
+}
+
+@derive(Copy)
+priv struct ImplementationPointers {
+    priv manager: std.ffi.MutPtr<ManagerImplementation>,
+    priv device: std.ffi.MutPtr<DeviceImplementation>,
+    priv source: std.ffi.MutPtr<SourceImplementation>,
+    priv offer: std.ffi.MutPtr<OfferImplementation>,
+    priv seat: std.ffi.MutPtr<SeatImplementation>,
+}
+
+@derive(Copy)
+priv struct TimerContext {
+    priv server: std.ffi.MutPtr<ServerState>,
+    priv display: Option<WlDisplay>,
+    priv timer: Option<WlEventSource>,
+}
+
+@derive(Copy)
+priv struct ServerState {
+    priv config: std.ffi.MutPtr<Config>,
+    priv seats: std.ffi.MutPtr<SeatData>,
+    priv managers: std.ffi.MutPtr<ManagerContext>,
+    priv devices: std.ffi.MutPtr<DeviceData>,
+    priv sources: std.ffi.MutPtr<SourceData>,
+    priv offers: std.ffi.MutPtr<OfferData>,
+    priv interfaces: std.ffi.MutPtr<ProtocolInterfaces>,
+    priv implementation_pointers: std.ffi.MutPtr<ImplementationPointers>,
+}
+
+priv linear struct StateAllocation {
+    priv root: std.ffi.MutPtr<ServerState>,
+    priv timer_context: std.ffi.MutPtr<TimerContext>,
+}
+
+@derive(Copy)
+priv struct Carver {
+    priv base: u64,
+    priv offset: u64,
+}
+
+priv const SEAT_CAP: u64 = 2u64
+priv const MANAGER_CAP: u64 = 2u64
+priv const DEVICE_CAP: u64 = 8u64
+priv const SOURCE_CAP: u64 = 8u64
+priv const OFFER_CAP: u64 = 16u64
+priv const BOUNDARY_CAP: u64 = 260u64
+priv const TIMER_INITIAL_MS: i32 = 250i32
+priv const TIMER_RETRY_MS: i32 = 50i32
+priv const EXT_MANAGER_VERSION: i32 = 1i32
+priv const WLR_MANAGER_VERSION: i32 = 2i32
+priv const SEAT_VERSION: i32 = 2i32
+
+priv fn parse_scenario(name: str) -> Option<Scenario> {
+    if name == "dynamic" {
+        .Some(.Dynamic)
+    } else if name == "device-finished" {
+        .Some(.DeviceFinished)
+    } else if name == "source-cancel" {
+        .Some(.SourceCancel)
+    } else if name == "global-remove" {
+        .Some(.GlobalRemove)
+    } else if name == "mime-256" {
+        .Some(.Mime256)
+    } else if name == "mime-257" {
+        .Some(.Mime257)
+    } else {
+        .None
+    }
+}
+
+priv fn scenario_name(scenario: Scenario) -> str {
+    match scenario {
+        .Dynamic => "dynamic",
+        .DeviceFinished => "device-finished",
+        .SourceCancel => "source-cancel",
+        .GlobalRemove => "global-remove",
+        .Mime256 => "mime-256",
+        .Mime257 => "mime-257",
+    }
+}
+
+priv fn protocol_name(family: procheiro_wayland.ProtocolFamily) -> str {
+    match family {
+        .Ext => "ext",
+        .Wlr => "wlr",
+    }
+}
+
+priv fn payload_text(payload: Payload) -> str {
+    match payload {
+        .Empty => "",
+        .DynamicSeat => "dynamic-seat",
+        .BoundarySeat => "boundary-seat",
+    }
+}
+
+priv fn mime_of_length(length: u64) -> str {
+    let out = "text/plain;x="
+    while out.len() < length {
+        out.push("a")
+    }
+    out
+}
+
+priv fn boundary_mime_text(scenario: Scenario) -> str {
+    match scenario {
+        .Dynamic => "",
+        .DeviceFinished => "",
+        .SourceCancel => "",
+        .GlobalRemove => "",
+        .Mime256 => mime_of_length(256u64),
+        .Mime257 => mime_of_length(257u64),
+    }
+}
+
+priv fn align_up(value: u64, align: u64) -> u64 {
+    if align <= 1u64 {
+        return value
+    }
+    let rem = value % align
+    if rem == 0u64 { value } else { value + (align - rem) }
+}
+
+priv fn next_offset<T>(offset: u64, count: u64) -> u64 {
+    align_up(offset, std.mem.align_of<T>()) + std.mem.size_of<T>() * count
+}
+
+priv fn storage_size() -> u64 {
+    let off = 0u64
+    off = next_offset<ServerState>(off, 1u64)
+    off = next_offset<Config>(off, 1u64)
+    off = next_offset<TimerContext>(off, 1u64)
+    off = next_offset<SeatData>(off, SEAT_CAP)
+    off = next_offset<ManagerContext>(off, MANAGER_CAP)
+    off = next_offset<DeviceData>(off, DEVICE_CAP)
+    off = next_offset<SourceData>(off, SOURCE_CAP)
+    off = next_offset<OfferData>(off, OFFER_CAP)
+    off = next_offset<ProtocolInterfaces>(off, 1u64)
+    off = next_offset<ImplementationPointers>(off, 1u64)
+    off = next_offset<ManagerImplementation>(off, 1u64)
+    off = next_offset<DeviceImplementation>(off, 1u64)
+    off = next_offset<SourceImplementation>(off, 1u64)
+    off = next_offset<OfferImplementation>(off, 1u64)
+    off = next_offset<SeatImplementation>(off, 1u64)
+    off = next_offset<u8>(off, BOUNDARY_CAP)
+    off
+}
+
+priv fn carve<T>(mut c: Carver, count: u64) -> std.ffi.MutPtr<T> needs { std.Unsafe } {
+    let align = std.mem.align_of<T>()
+    let offset = align_up(c.offset, align)
+    let ptr = std.ffi.MutPtr.from_raw<T>(c.base + offset)
+    c.offset = offset + std.mem.size_of<T>() * count
+    ptr
+}
+
+priv fn copy_cstr(dst: std.ffi.MutPtr<u8>, text: str) needs { std.Unsafe } {
+    let bytes: [u8] = text
+    let i = 0u64
+    while i < bytes.len() {
+        dst.add(i).write(bytes[i])
+        i += 1u64
+    }
+    dst.add(bytes.len()).write(0u8)
+}
+
+priv fn erased<T>(p: std.ffi.MutPtr<T>) -> Option<std.ffi.MutPtr<()>> needs { std.Unsafe } {
+    .Some(std.ffi.MutPtr.from_raw<()>(p.raw()))
+}
+
+priv fn as_implementation<T>(p: std.ffi.MutPtr<T>) -> std.ffi.Ptr<()> needs { std.Unsafe } {
+    std.ffi.Ptr.from_raw<()>(p.raw())
+}
+
+priv fn read_config(root: std.ffi.MutPtr<ServerState>) -> Config needs { std.Unsafe } {
+    root.read().config.read()
+}
+
+priv fn write_config(root: std.ffi.MutPtr<ServerState>, config: Config) needs { std.Unsafe } {
+    root.read().config.write(config)
+}
+
+priv fn interfaces_of(root: std.ffi.MutPtr<ServerState>) -> ProtocolInterfaces needs { std.Unsafe } {
+    root.read().interfaces.read()
+}
+
+priv fn implementation_pointers_of(root: std.ffi.MutPtr<ServerState>) -> ImplementationPointers needs { std.Unsafe } {
+    root.read().implementation_pointers.read()
+}
+
+priv fn allocate_state(interfaces: ProtocolInterfaces, scenario: Scenario) -> Option<StateAllocation> needs { WaylandServer, std.Unsafe } {
+    let raw_opt = WaylandServer.calloc(
+        std.ffi.CSize.from_u64(1u64),
+        std.ffi.CSize.from_u64(storage_size()),
+    )
+    let .Some(raw) = raw_opt else {
+        return .None
+    }
+    let storage_addr = raw.raw()
+    let storage = std.ffi.MutPtr.from_raw<u8>(storage_addr)
+    let carver = Carver { base: storage_addr, offset: 0u64 }
+
+    let root = carve<ServerState>(mut carver, 1u64)
+    let config = carve<Config>(mut carver, 1u64)
+    let timer_context = carve<TimerContext>(mut carver, 1u64)
+    let seats = carve<SeatData>(mut carver, SEAT_CAP)
+    let managers = carve<ManagerContext>(mut carver, MANAGER_CAP)
+    let devices = carve<DeviceData>(mut carver, DEVICE_CAP)
+    let sources = carve<SourceData>(mut carver, SOURCE_CAP)
+    let offers = carve<OfferData>(mut carver, OFFER_CAP)
+    let interface_slot = carve<ProtocolInterfaces>(mut carver, 1u64)
+    let implementation_slots = carve<ImplementationPointers>(mut carver, 1u64)
+    let manager_implementation = carve<ManagerImplementation>(mut carver, 1u64)
+    let device_implementation = carve<DeviceImplementation>(mut carver, 1u64)
+    let source_implementation = carve<SourceImplementation>(mut carver, 1u64)
+    let offer_implementation = carve<OfferImplementation>(mut carver, 1u64)
+    let seat_implementation = carve<SeatImplementation>(mut carver, 1u64)
+    let boundary = carve<u8>(mut carver, BOUNDARY_CAP)
+
+    let boundary_text = boundary_mime_text(scenario)
+    copy_cstr(boundary, boundary_text)
+    let boundary_len = boundary_text.len()
+
+    root.write(ServerState {
+        config,
+        seats,
+        managers,
+        devices,
+        sources,
+        offers,
+        interfaces: interface_slot,
+        implementation_pointers: implementation_slots,
+    })
+    config.write(Config {
+        scenario,
+        boundary_mime: boundary,
+        boundary_len,
+        dynamic_seat_added: false,
+        storage,
+    })
+    timer_context.write(TimerContext {
+        server: root,
+        display: Option.None,
+        timer: Option.None,
+    })
+
+    for i in 0..SEAT_CAP {
+        seats.add(i).write(SeatData {
+            server: root,
+            index: i.to_i32(),
+            global: Option.None,
+        })
+    }
+    managers.add(0u64).write(ManagerContext { server: root, family: .Ext })
+    managers.add(1u64).write(ManagerContext { server: root, family: .Wlr })
+    for i in 0..DEVICE_CAP {
+        devices.add(i).write(DeviceData {
+            server: root,
+            resource: Option.None,
+            family: .Wlr,
+            seat_index: 0i32,
+            active: false,
+        })
+    }
+    for i in 0..SOURCE_CAP {
+        sources.add(i).write(SourceData {
+            server: root,
+            resource: Option.None,
+            family: .Wlr,
+            active: false,
+            cancelled: false,
+        })
+    }
+    for i in 0..OFFER_CAP {
+        offers.add(i).write(OfferData {
+            server: root,
+            resource: Option.None,
+            family: .Wlr,
+            active: false,
+            payload: .Empty,
+        })
+    }
+    interface_slot.write(interfaces)
+    implementation_slots.write(ImplementationPointers {
+        manager: manager_implementation,
+        device: device_implementation,
+        source: source_implementation,
+        offer: offer_implementation,
+        seat: seat_implementation,
+    })
+    manager_implementation.write(ManagerImplementation {
+        create_data_source: WaylandServer.manager_create_source_fn(),
+        get_data_device: WaylandServer.manager_get_data_device_fn(),
+        destroy: WaylandServer.manager_destroy_fn(),
+    })
+    device_implementation.write(DeviceImplementation {
+        set_selection: WaylandServer.device_set_selection_fn(),
+        destroy: WaylandServer.device_destroy_fn(),
+        set_primary_selection: WaylandServer.device_set_primary_selection_fn(),
+    })
+    source_implementation.write(SourceImplementation {
+        offer: WaylandServer.source_offer_fn(),
+        destroy: WaylandServer.source_destroy_fn(),
+    })
+    offer_implementation.write(OfferImplementation {
+        receive: WaylandServer.offer_receive_fn(),
+        destroy: WaylandServer.offer_destroy_fn(),
+    })
+    seat_implementation.write(SeatImplementation {
+        get_pointer: std.ffi.CFn.null<fn(Option<WlClient>, Option<WlResource>, u32) -> ()>(),
+        get_keyboard: std.ffi.CFn.null<fn(Option<WlClient>, Option<WlResource>, u32) -> ()>(),
+        get_touch: std.ffi.CFn.null<fn(Option<WlClient>, Option<WlResource>, u32) -> ()>(),
+        release: WaylandServer.seat_release_fn(),
+    })
+
+    .Some(StateAllocation { root, timer_context })
+}
+
+priv fn free_state(move allocation: StateAllocation) needs { WaylandServer, std.Unsafe } {
+    let StateAllocation { root, timer_context } = move allocation
+    let _ = timer_context
+    let config = read_config(root)
+    if !config.storage.is_null() {
+        write_config(root, Config { storage: std.ffi.MutPtr.null<u8>(), ..config })
+        WaylandServer.free(std.ffi.MutPtr.from_raw<()>(config.storage.raw()))
+    }
+}
+
+priv fn find_active_device(
+    root: std.ffi.MutPtr<ServerState>,
+    seat_index: i32,
+) -> Option<std.ffi.MutPtr<DeviceData>> needs { std.Unsafe } {
+    let devices = root.read().devices
+    let i = 0u64
+    while i < DEVICE_CAP {
+        let ptr = devices.add(i)
+        let device = ptr.read()
+        if device.active && device.seat_index == seat_index {
+            return .Some(ptr)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn alloc_device(root: std.ffi.MutPtr<ServerState>) -> Option<std.ffi.MutPtr<DeviceData>> needs { std.Unsafe } {
+    let devices = root.read().devices
+    let i = 0u64
+    while i < DEVICE_CAP {
+        let ptr = devices.add(i)
+        if !ptr.read().active {
+            ptr.write(DeviceData {
+                server: root,
+                resource: .None,
+                family: .Wlr,
+                seat_index: 0i32,
+                active: true,
+            })
+            return .Some(ptr)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn deactivate_device(ptr: std.ffi.MutPtr<DeviceData>) needs { std.Unsafe } {
+    let device = ptr.read()
+    ptr.write(DeviceData { resource: .None, active: false, ..device })
+}
+
+priv fn alloc_source(root: std.ffi.MutPtr<ServerState>) -> Option<std.ffi.MutPtr<SourceData>> needs { std.Unsafe } {
+    let sources = root.read().sources
+    let i = 0u64
+    while i < SOURCE_CAP {
+        let ptr = sources.add(i)
+        if !ptr.read().active {
+            ptr.write(SourceData {
+                server: root,
+                resource: .None,
+                family: .Wlr,
+                active: true,
+                cancelled: false,
+            })
+            return .Some(ptr)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn deactivate_source(ptr: std.ffi.MutPtr<SourceData>) needs { std.Unsafe } {
+    let source = ptr.read()
+    ptr.write(SourceData { resource: .None, active: false, ..source })
+}
+
+priv fn alloc_offer(root: std.ffi.MutPtr<ServerState>) -> Option<std.ffi.MutPtr<OfferData>> needs { std.Unsafe } {
+    let offers = root.read().offers
+    let i = 0u64
+    while i < OFFER_CAP {
+        let ptr = offers.add(i)
+        if !ptr.read().active {
+            ptr.write(OfferData {
+                server: root,
+                resource: .None,
+                family: .Wlr,
+                active: true,
+                payload: .Empty,
+            })
+            return .Some(ptr)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn deactivate_offer(ptr: std.ffi.MutPtr<OfferData>) needs { std.Unsafe } {
+    let offer = ptr.read()
+    ptr.write(OfferData { resource: .None, active: false, ..offer })
+}
+
+priv fn get_resource<T>(resource: Option<WlResource>) -> Option<std.ffi.MutPtr<T>> needs { WaylandServer, std.Unsafe } {
+    let .Some(wl_resource) = resource else {
+        return .None
+    }
+    let .Some(raw) = WaylandServer.resource_get_user_data(wl_resource) else {
+        return .None
+    }
+    .Some(std.ffi.MutPtr.from_raw<T>(raw.raw()))
+}
+
+priv fn cstr_text(value: Option<std.ffi.CStr>) -> str needs { std.Unsafe } {
+    match value {
+        .Some(text) => {
+            let len = std.ffi.CStr.len(text)
+            let ptr = std.ffi.Ptr.from_raw<u8>(std.ffi.CStr.as_ptr(text))
+            let bytes = std.bytes.Bytes.with_capacity(len)
+            let i = 0u64
+            while i < len {
+                bytes.push_byte(ptr.read_at<u8>(i))
+                i += 1u64
+            }
+            std.text.from_utf8_lossy(bytes.view_of())
+        },
+        .None => "",
+    }
+}
+
+priv fn log_line(line: str) needs { std.sys.Stdio } {
+    let result: Result<(), std.sys.IoError> = try {
+        .Ok(std.sys.Stdio.write_out("${line}\n")?)
+    } catch {
+        error => .Err(error),
+    }
+    match result {
+        .Ok(_) => (),
+        .Err(std.sys.IoError { .. }) => std.sys.Stdio.eprintln("compositor: output write failed"),
+    }
+}
+
+priv fn log_line_protocol(
+    label: str,
+    seat_index: i32,
+    family: procheiro_wayland.ProtocolFamily,
+) needs { std.sys.Stdio } {
+    log_line("${label} seat=${seat_index} proto=${protocol_name(family)}")
+}
+
+priv fn write_all_fd(fd: i32, data: str) needs { WaylandServer, std.Unsafe } {
+    if fd < 0i32 {
+        return
+    }
+    let bytes: [u8] = data
+    let total = bytes.len()
+    if total == 0u64 {
+        return
+    }
+    let off = 0u64
+    let running = true
+    while running && off < total {
+        let slice = bytes[off..total]
+        let result: Result<i64, std.os.Errno> = try {
+            .Ok(WaylandServer.write(fd, slice, std.ffi.CSize.from_u64(total - off))?)
+        } catch {
+            error => .Err(error),
+        }
+        match result {
+            .Ok(n) => {
+                if n > 0i64 {
+                    off += n.to_u64()
+                } else {
+                    running = false
+                }
+            },
+            .Err(std.os.Errno { code }) => {
+                if code != std.os.EINTR {
+                    running = false
+                }
+            },
+        }
+    }
+}
+
+priv fn send_selection_null(device_ptr: std.ffi.MutPtr<DeviceData>) needs { WaylandServer, std.Unsafe } {
+    let device = device_ptr.read()
+    match device.resource {
+        .Some(wl_resource) => WaylandServer.resource_post_event_object(wl_resource, procheiro_wayland.DEVICE_SELECTION, 0u64),
+        .None => (),
+    }
+}
+
+priv fn send_offer_selection(
+    device_ptr: std.ffi.MutPtr<DeviceData>,
+    mime: std.ffi.Ptr<u8>,
+    payload: Payload,
+) needs { WaylandServer, std.Unsafe } {
+    let device = device_ptr.read()
+    let .Some(device_resource) = device.resource else {
+        return
+    }
+    let root = device.server
+    let .Some(offer_ptr) = alloc_offer(root) else {
+        return
+    }
+    let .Some(client) = WaylandServer.resource_get_client(device_resource) else {
+        deactivate_offer(offer_ptr)
+        return
+    }
+    let interfaces = interfaces_of(root)
+    let interface = match device.family {
+        .Ext => interfaces.ext_offer,
+        .Wlr => interfaces.wlr_offer,
+    }
+    let .Some(offer_resource) = WaylandServer.resource_create(client, interface, 1i32, 0u32) else {
+        deactivate_offer(offer_ptr)
+        return
+    }
+    offer_ptr.write(OfferData {
+        server: root,
+        resource: .Some(offer_resource),
+        family: device.family,
+        active: true,
+        payload,
+    })
+    let implementation_pointers = implementation_pointers_of(root)
+    WaylandServer.resource_set_implementation(
+        offer_resource,
+        as_implementation(implementation_pointers.offer),
+        erased(offer_ptr),
+        Option.Some(WaylandServer.offer_resource_destroyed_fn()),
+    )
+    WaylandServer.resource_post_event_object(device_resource, procheiro_wayland.DEVICE_DATA_OFFER, offer_resource.raw())
+    WaylandServer.resource_post_event_string(offer_resource, procheiro_wayland.OFFER_OFFER, mime.raw())
+    WaylandServer.resource_post_event_object(device_resource, procheiro_wayland.DEVICE_SELECTION, offer_resource.raw())
+}
+
+priv fn seat_bind_impl(
+    client_option: Option<WlClient>,
+    data: Option<std.ffi.MutPtr<()>>,
+    version: u32,
+    id: u32,
+) needs { WaylandServer, std.sys.Stdio, std.Unsafe } {
+    let .Some(client) = client_option else {
+        return
+    }
+    let .Some(raw) = data else {
+        return
+    }
+    let seat_ptr = std.ffi.MutPtr.from_raw<SeatData>(raw.raw())
+    let seat = seat_ptr.read()
+    let root = seat.server
+    let .Some(wl_resource) = WaylandServer.resource_create(client, WaylandServer.seat_interface(), version.to_i32(), id) else {
+        return
+    }
+    let implementation_pointers = implementation_pointers_of(root)
+    WaylandServer.resource_set_implementation(wl_resource, as_implementation(implementation_pointers.seat), erased(seat_ptr), Option.None)
+    WaylandServer.resource_post_event_u32(wl_resource, procheiro_wayland.SEAT_CAPABILITIES, 0u32)
+    if version >= 2u32 {
+        let name_ptr = if seat.index == 1i32 { cstr_ptr(c"seat1") } else { cstr_ptr(c"seat0") }
+        WaylandServer.resource_post_event_string(wl_resource, procheiro_wayland.SEAT_NAME, name_ptr.raw())
+    }
+    log_line("seat_bind seat=${seat.index}")
+}
+
+priv fn manager_bind_impl(
+    client_option: Option<WlClient>,
+    data: Option<std.ffi.MutPtr<()>>,
+    version: u32,
+    id: u32,
+) needs { WaylandServer, std.Unsafe } {
+    let .Some(client) = client_option else {
+        return
+    }
+    let .Some(raw) = data else {
+        return
+    }
+    let context_ptr = std.ffi.MutPtr.from_raw<ManagerContext>(raw.raw())
+    let context = context_ptr.read()
+    let root = context.server
+    let interfaces = interfaces_of(root)
+    let implementation_pointers = implementation_pointers_of(root)
+    let interface = match context.family {
+        .Ext => interfaces.ext_manager,
+        .Wlr => interfaces.wlr_manager,
+    }
+    let .Some(wl_resource) = WaylandServer.resource_create(client, interface, version.to_i32(), id) else {
+        return
+    }
+    WaylandServer.resource_set_implementation(wl_resource, as_implementation(implementation_pointers.manager), erased(context_ptr), Option.None)
+}
+
+priv fn manager_create_source_impl(
+    client_option: Option<WlClient>,
+    resource: Option<WlResource>,
+    id: u32,
+) needs { WaylandServer, std.sys.Stdio, std.Unsafe } {
+    let .Some(client) = client_option else {
+        return
+    }
+    let .Some(context_ptr) = get_resource<ManagerContext>(resource) else {
+        return
+    }
+    let context = context_ptr.read()
+    let root = context.server
+    let .Some(source_ptr) = alloc_source(root) else {
+        return
+    }
+    let interfaces = interfaces_of(root)
+    let interface = match context.family {
+        .Ext => interfaces.ext_source,
+        .Wlr => interfaces.wlr_source,
+    }
+    let .Some(wl_resource) = WaylandServer.resource_create(client, interface, 1i32, id) else {
+        deactivate_source(source_ptr)
+        return
+    }
+    source_ptr.write(SourceData {
+        server: root,
+        resource: .Some(wl_resource),
+        family: context.family,
+        active: true,
+        cancelled: false,
+    })
+    let implementation_pointers = implementation_pointers_of(root)
+    WaylandServer.resource_set_implementation(
+        wl_resource,
+        as_implementation(implementation_pointers.source),
+        erased(source_ptr),
+        Option.Some(WaylandServer.source_resource_destroyed_fn()),
+    )
+    log_line("source_create proto=${protocol_name(context.family)}")
+}
+
+priv fn manager_get_data_device_impl(
+    client_option: Option<WlClient>,
+    resource: Option<WlResource>,
+    id: u32,
+    seat_resource: Option<WlResource>,
+) needs { WaylandServer, std.sys.Stdio, std.Unsafe } {
+    let .Some(client) = client_option else {
+        return
+    }
+    let .Some(context_ptr) = get_resource<ManagerContext>(resource) else {
+        return
+    }
+    let context = context_ptr.read()
+    let root = context.server
+    let .Some(seat_ptr) = get_resource<SeatData>(seat_resource) else {
+        return
+    }
+    let seat = seat_ptr.read()
+    let .Some(device_ptr) = alloc_device(root) else {
+        return
+    }
+    let interfaces = interfaces_of(root)
+    let interface = match context.family {
+        .Ext => interfaces.ext_device,
+        .Wlr => interfaces.wlr_device,
+    }
+    let version = match context.family {
+        .Ext => 1i32,
+        .Wlr => 2i32,
+    }
+    let .Some(wl_resource) = WaylandServer.resource_create(client, interface, version, id) else {
+        deactivate_device(device_ptr)
+        return
+    }
+    device_ptr.write(DeviceData {
+        server: root,
+        resource: .Some(wl_resource),
+        family: context.family,
+        seat_index: seat.index,
+        active: true,
+    })
+    let implementation_pointers = implementation_pointers_of(root)
+    WaylandServer.resource_set_implementation(
+        wl_resource,
+        as_implementation(implementation_pointers.device),
+        erased(device_ptr),
+        Option.Some(WaylandServer.device_resource_destroyed_fn()),
+    )
+    log_line_protocol("device_create", seat.index, context.family)
+    let config = read_config(root)
+    if seat.index == 0i32 {
+        if config.scenario is .Mime256 || config.scenario is .Mime257 {
+            let mime = std.ffi.Ptr.as_const(config.boundary_mime)
+            send_offer_selection(device_ptr, mime, .BoundarySeat)
+            log_line_protocol("selection", 0i32, context.family)
+            log_line("boundary_mime_len=${config.boundary_len}")
+        } else {
+            send_selection_null(device_ptr)
+        }
+    } else if seat.index == 1i32 && config.scenario is .Dynamic {
+        send_offer_selection(device_ptr, cstr_ptr(c"text/plain;charset=utf-8"), .DynamicSeat)
+        log_line_protocol("selection", seat.index, context.family)
+    }
+}
+
+priv fn manager_destroy_impl(
+    client: Option<WlClient>,
+    resource: Option<WlResource>,
+) needs { WaylandServer } {
+    let _ = client
+    match resource {
+        .Some(wl_resource) => WaylandServer.resource_destroy(wl_resource),
+        .None => (),
+    }
+}
+
+priv fn device_set_selection_impl(
+    client: Option<WlClient>,
+    resource: Option<WlResource>,
+    source_resource: Option<WlResource>,
+) needs { WaylandServer, std.sys.Stdio, std.Unsafe } {
+    let _ = client
+    let .Some(device_ptr) = get_resource<DeviceData>(resource) else {
+        return
+    }
+    let device = device_ptr.read()
+    log_line_protocol("set_selection", device.seat_index, device.family)
+    let .Some(source_handle) = source_resource else {
+        return
+    }
+    let .Some(source_ptr) = get_resource<SourceData>(Option.Some(source_handle)) else {
+        return
+    }
+    let source = source_ptr.read()
+    let config = read_config(source.server)
+    if config.scenario is .SourceCancel && !source.cancelled {
+        source_ptr.write(SourceData { cancelled: true, ..source })
+        match source.resource {
+            .Some(wl_resource) => WaylandServer.resource_post_event_empty(wl_resource, procheiro_wayland.SOURCE_CANCELLED, 0u32),
+            .None => (),
+        }
+        log_line("source_cancelled_sent proto=${protocol_name(source.family)}")
+    }
+}
+
+priv fn device_destroy_impl(
+    client: Option<WlClient>,
+    resource: Option<WlResource>,
+) needs { WaylandServer, std.sys.Stdio, std.Unsafe } {
+    let _ = client
+    match get_resource<DeviceData>(resource) {
+        .Some(device_ptr) => {
+            let device = device_ptr.read()
+            log_line_protocol("device_destroy", device.seat_index, device.family)
+        },
+        .None => (),
+    }
+    match resource {
+        .Some(wl_resource) => WaylandServer.resource_destroy(wl_resource),
+        .None => (),
+    }
+}
+
+priv fn device_set_primary_selection_impl(
+    client: Option<WlClient>,
+    resource: Option<WlResource>,
+    source_resource: Option<WlResource>,
+) {
+    let _ = client
+    let _ = resource
+    let _ = source_resource
+}
+
+priv fn source_offer_impl(
+    client: Option<WlClient>,
+    resource: Option<WlResource>,
+    mime: Option<std.ffi.CStr>,
+) needs { WaylandServer, std.sys.Stdio, std.Unsafe } {
+    let _ = client
+    let family = match get_resource<SourceData>(resource) {
+        .Some(source_ptr) => source_ptr.read().family,
+        .None => procheiro_wayland.ProtocolFamily.Ext,
+    }
+    log_line("source_offer proto=${protocol_name(family)} mime=${cstr_text(mime)}")
+}
+
+priv fn source_destroy_impl(
+    client: Option<WlClient>,
+    resource: Option<WlResource>,
+) needs { WaylandServer, std.sys.Stdio, std.Unsafe } {
+    let _ = client
+    let family = match get_resource<SourceData>(resource) {
+        .Some(source_ptr) => source_ptr.read().family,
+        .None => procheiro_wayland.ProtocolFamily.Ext,
+    }
+    log_line("source_destroy proto=${protocol_name(family)}")
+    match resource {
+        .Some(wl_resource) => WaylandServer.resource_destroy(wl_resource),
+        .None => (),
+    }
+}
+
+priv fn offer_receive_impl(
+    client: Option<WlClient>,
+    resource: Option<WlResource>,
+    mime: Option<std.ffi.CStr>,
+    fd: i32,
+) needs { WaylandServer, std.sys.Stdio, std.Unsafe } {
+    let _ = client
+    log_line("offer_receive mime=${cstr_text(mime)}")
+    match get_resource<OfferData>(resource) {
+        .Some(offer_ptr) => {
+            let offer = offer_ptr.read()
+            let payload = payload_text(offer.payload)
+            if !payload.is_empty() {
+                write_all_fd(fd, payload)
+            }
+        },
+        .None => (),
+    }
+    if fd >= 0i32 {
+        let _ = WaylandServer.close(fd)
+    }
+}
+
+priv fn offer_destroy_impl(
+    client: Option<WlClient>,
+    resource: Option<WlResource>,
+) needs { WaylandServer } {
+    let _ = client
+    match resource {
+        .Some(wl_resource) => WaylandServer.resource_destroy(wl_resource),
+        .None => (),
+    }
+}
+
+priv fn seat_release_impl(
+    client: Option<WlClient>,
+    resource: Option<WlResource>,
+) needs { WaylandServer } {
+    let _ = client
+    match resource {
+        .Some(wl_resource) => WaylandServer.resource_destroy(wl_resource),
+        .None => (),
+    }
+}
+
+priv fn device_resource_destroyed_impl(resource: Option<WlResource>) needs { WaylandServer, std.Unsafe } {
+    let .Some(wl_resource) = resource else {
+        return
+    }
+    let .Some(raw) = WaylandServer.resource_get_user_data(wl_resource) else {
+        return
+    }
+    let ptr = std.ffi.MutPtr.from_raw<DeviceData>(raw.raw())
+    let device = ptr.read()
+    ptr.write(DeviceData { resource: .None, active: false, ..device })
+}
+
+priv fn source_resource_destroyed_impl(resource: Option<WlResource>) needs { WaylandServer, std.Unsafe } {
+    let .Some(wl_resource) = resource else {
+        return
+    }
+    let .Some(raw) = WaylandServer.resource_get_user_data(wl_resource) else {
+        return
+    }
+    let ptr = std.ffi.MutPtr.from_raw<SourceData>(raw.raw())
+    let source = ptr.read()
+    ptr.write(SourceData { resource: .None, active: false, ..source })
+}
+
+priv fn offer_resource_destroyed_impl(resource: Option<WlResource>) needs { WaylandServer, std.Unsafe } {
+    let .Some(wl_resource) = resource else {
+        return
+    }
+    let .Some(raw) = WaylandServer.resource_get_user_data(wl_resource) else {
+        return
+    }
+    let ptr = std.ffi.MutPtr.from_raw<OfferData>(raw.raw())
+    let offer = ptr.read()
+    ptr.write(OfferData { resource: .None, active: false, ..offer })
+}
+
+priv fn retry_timer(context: TimerContext) needs { WaylandServer } {
+    match context.timer {
+        .Some(timer) => {
+            let _ = WaylandServer.event_source_timer_update(timer, TIMER_RETRY_MS)
+        },
+        .None => (),
+    }
+}
+
+priv fn timer_cb_impl(data: Option<std.ffi.MutPtr<()>>) -> i32 needs { WaylandServer, std.sys.Stdio, std.Unsafe } {
+    let .Some(raw) = data else {
+        return 0i32
+    }
+    let timer_ptr = std.ffi.MutPtr.from_raw<TimerContext>(raw.raw())
+    let context = timer_ptr.read()
+    let root = context.server
+    let config = read_config(root)
+    match config.scenario {
+        .Dynamic => {
+            if !config.dynamic_seat_added {
+                let seats = root.read().seats
+                let seat1_ptr = seats.add(1u64)
+                match context.display {
+                    .Some(display) => {
+                        let global = WaylandServer.global_create(
+                            display,
+                            WaylandServer.seat_interface(),
+                            SEAT_VERSION,
+                            erased(seat1_ptr),
+                            WaylandServer.seat_bind_fn(),
+                        )
+                        let seat1 = seat1_ptr.read()
+                        seat1_ptr.write(SeatData { global, ..seat1 })
+                        write_config(root, Config { dynamic_seat_added: true, ..config })
+                        log_line("global_seat_added seat=1")
+                    },
+                    .None => (),
+                }
+            }
+        },
+        .GlobalRemove => {
+            let seats = root.read().seats
+            let seat0_ptr = seats.add(0u64)
+            let seat0 = seat0_ptr.read()
+            if seat0.global is .Some(global) {
+                WaylandServer.global_remove(global)
+                seat0_ptr.write(SeatData { global: Option.None, ..seat0 })
+                log_line("global_removed seat=0")
+            }
+        },
+        .DeviceFinished => {
+            match find_active_device(root, 0i32) {
+                .Some(device_ptr) => {
+                    let device = device_ptr.read()
+                    match device.resource {
+                        .Some(wl_resource) => {
+                            WaylandServer.resource_post_event_empty(wl_resource, procheiro_wayland.DEVICE_FINISHED, 0u32)
+                            log_line_protocol("device_finished_sent", device.seat_index, device.family)
+                        },
+                        .None => retry_timer(context),
+                    }
+                },
+                .None => retry_timer(context),
+            }
+        },
+        .SourceCancel => (),
+        .Mime256 => (),
+        .Mime257 => (),
+    }
+    0i32
+}
+
+@c_fn("proch_comp_seat_bind")
+priv fn seat_bind_cb(
+    client: Option<WlClient>,
+    data: Option<std.ffi.MutPtr<()>>,
+    version: u32,
+    id: u32,
+) {
+    provide { WaylandServer, std.sys.SystemStdio, std.Unsafe } {
+        seat_bind_impl(client, data, version, id)
+    }
+}
+
+@c_fn("proch_comp_manager_bind")
+priv fn manager_bind_cb(
+    client: Option<WlClient>,
+    data: Option<std.ffi.MutPtr<()>>,
+    version: u32,
+    id: u32,
+) {
+    provide { WaylandServer, std.Unsafe } {
+        manager_bind_impl(client, data, version, id)
+    }
+}
+
+@c_fn("proch_comp_timer")
+priv fn timer_cb(data: Option<std.ffi.MutPtr<()>>) -> i32 {
+    provide { WaylandServer, std.sys.SystemStdio, std.Unsafe } {
+        timer_cb_impl(data)
+    }
+}
+
+@c_fn("proch_comp_manager_create_source")
+priv fn manager_create_source_cb(
+    client: Option<WlClient>,
+    resource: Option<WlResource>,
+    id: u32,
+) {
+    provide { WaylandServer, std.sys.SystemStdio, std.Unsafe } {
+        manager_create_source_impl(client, resource, id)
+    }
+}
+
+@c_fn("proch_comp_manager_get_data_device")
+priv fn manager_get_data_device_cb(
+    client: Option<WlClient>,
+    resource: Option<WlResource>,
+    id: u32,
+    seat_resource: Option<WlResource>,
+) {
+    provide { WaylandServer, std.sys.SystemStdio, std.Unsafe } {
+        manager_get_data_device_impl(client, resource, id, seat_resource)
+    }
+}
+
+@c_fn("proch_comp_manager_destroy")
+priv fn manager_destroy_cb(
+    client: Option<WlClient>,
+    resource: Option<WlResource>,
+) {
+    provide { WaylandServer } {
+        manager_destroy_impl(client, resource)
+    }
+}
+
+@c_fn("proch_comp_device_set_selection")
+priv fn device_set_selection_cb(
+    client: Option<WlClient>,
+    resource: Option<WlResource>,
+    source_resource: Option<WlResource>,
+) {
+    provide { WaylandServer, std.sys.SystemStdio, std.Unsafe } {
+        device_set_selection_impl(client, resource, source_resource)
+    }
+}
+
+@c_fn("proch_comp_device_destroy")
+priv fn device_destroy_cb(
+    client: Option<WlClient>,
+    resource: Option<WlResource>,
+) {
+    provide { WaylandServer, std.sys.SystemStdio, std.Unsafe } {
+        device_destroy_impl(client, resource)
+    }
+}
+
+@c_fn("proch_comp_device_set_primary_selection")
+priv fn device_set_primary_selection_cb(
+    client: Option<WlClient>,
+    resource: Option<WlResource>,
+    source_resource: Option<WlResource>,
+) {
+    provide { WaylandServer, std.Unsafe } {
+        device_set_primary_selection_impl(client, resource, source_resource)
+    }
+}
+
+@c_fn("proch_comp_source_offer")
+priv fn source_offer_cb(
+    client: Option<WlClient>,
+    resource: Option<WlResource>,
+    mime: Option<std.ffi.CStr>,
+) {
+    provide { WaylandServer, std.sys.SystemStdio, std.Unsafe } {
+        source_offer_impl(client, resource, mime)
+    }
+}
+
+@c_fn("proch_comp_source_destroy")
+priv fn source_destroy_cb(
+    client: Option<WlClient>,
+    resource: Option<WlResource>,
+) {
+    provide { WaylandServer, std.sys.SystemStdio, std.Unsafe } {
+        source_destroy_impl(client, resource)
+    }
+}
+
+@c_fn("proch_comp_offer_receive")
+priv fn offer_receive_cb(
+    client: Option<WlClient>,
+    resource: Option<WlResource>,
+    mime: Option<std.ffi.CStr>,
+    fd: i32,
+) {
+    provide { WaylandServer, std.sys.SystemStdio, std.Unsafe } {
+        offer_receive_impl(client, resource, mime, fd)
+    }
+}
+
+@c_fn("proch_comp_offer_destroy")
+priv fn offer_destroy_cb(
+    client: Option<WlClient>,
+    resource: Option<WlResource>,
+) {
+    provide { WaylandServer } {
+        offer_destroy_impl(client, resource)
+    }
+}
+
+@c_fn("proch_comp_seat_release")
+priv fn seat_release_cb(
+    client: Option<WlClient>,
+    resource: Option<WlResource>,
+) {
+    provide { WaylandServer } {
+        seat_release_impl(client, resource)
+    }
+}
+
+@c_fn("proch_comp_device_resource_destroyed")
+priv fn device_resource_destroyed_cb(resource: Option<WlResource>) {
+    provide { WaylandServer, std.Unsafe } {
+        device_resource_destroyed_impl(resource)
+    }
+}
+
+@c_fn("proch_comp_source_resource_destroyed")
+priv fn source_resource_destroyed_cb(resource: Option<WlResource>) {
+    provide { WaylandServer, std.Unsafe } {
+        source_resource_destroyed_impl(resource)
+    }
+}
+
+@c_fn("proch_comp_offer_resource_destroyed")
+priv fn offer_resource_destroyed_cb(resource: Option<WlResource>) {
+    provide { WaylandServer, std.Unsafe } {
+        offer_resource_destroyed_impl(resource)
+    }
+}
+
+priv fn program_name() -> str needs { std.sys.Env } {
+    match std.sys.Env.arg0_bytes() {
+        .Some(bytes) => std.text.from_utf8_lossy(bytes.view_of()),
+        .None => "procheiro-compositor",
+    }
+}
+
+priv fn run_server(socket: str, scenario: Scenario) -> u8 needs {
+    WaylandServer,
+    procheiro_wayland.Mem,
+    std.sys.Stdio,
+    std.Unsafe,
+} {
+    let .Some(display) = WaylandServer.display_create() else {
+        return 1u8
+    }
+    let .Some(event_loop) = WaylandServer.display_get_event_loop(display) else {
+        WaylandServer.display_destroy(display)
+        return 1u8
+    }
+    let socket_len = socket.len()
+    let .Some(socket_mem) = WaylandServer.calloc(
+        std.ffi.CSize.from_u64(socket_len + 1u64),
+        std.ffi.CSize.from_u64(1u64),
+    ) else {
+        WaylandServer.display_destroy(display)
+        return 1u8
+    }
+    let socket_buf = std.ffi.MutPtr.from_raw<u8>(socket_mem.raw())
+    copy_cstr(socket_buf, socket)
+    let add_rc = WaylandServer.display_add_socket(display, std.ffi.Ptr.as_const(socket_buf))
+    WaylandServer.free(socket_mem)
+    if add_rc != 0i32 {
+        std.sys.Stdio.eprintln("wl_display_add_socket failed")
+        WaylandServer.display_destroy(display)
+        return 1u8
+    }
+
+    let seat_interface = WaylandServer.seat_interface()
+    let .Some(ext) = procheiro_wayland.build_ext(seat_interface) else {
+        WaylandServer.display_destroy(display)
+        return 1u8
+    }
+    let .Some(wlr) = procheiro_wayland.build_wlr(seat_interface) else {
+        WaylandServer.display_destroy(display)
+        ext.release()
+        return 1u8
+    }
+    let interfaces = ProtocolInterfaces {
+        ext_manager: ext.manager_interface(),
+        ext_device: ext.device_interface(),
+        ext_source: ext.source_interface(),
+        ext_offer: ext.offer_interface(),
+        wlr_manager: wlr.manager_interface(),
+        wlr_device: wlr.device_interface(),
+        wlr_source: wlr.source_interface(),
+        wlr_offer: wlr.offer_interface(),
+    }
+    let .Some(state) = allocate_state(interfaces, scenario) else {
+        WaylandServer.display_destroy(display)
+        ext.release()
+        wlr.release()
+        return 1u8
+    }
+    let root = state.root
+    let timer_context_ptr = state.timer_context
+
+    let seats = root.read().seats
+    let managers = root.read().managers
+    let seat0_ptr = seats.add(0u64)
+    let seat0_global = WaylandServer.global_create(
+        display,
+        seat_interface,
+        SEAT_VERSION,
+        erased(seat0_ptr),
+        WaylandServer.seat_bind_fn(),
+    )
+    let seat0 = seat0_ptr.read()
+    seat0_ptr.write(SeatData { global: seat0_global, ..seat0 })
+    let _ = WaylandServer.global_create(
+        display,
+        interfaces.ext_manager,
+        EXT_MANAGER_VERSION,
+        erased(managers.add(0u64)),
+        WaylandServer.manager_bind_fn(),
+    )
+    let _ = WaylandServer.global_create(
+        display,
+        interfaces.wlr_manager,
+        WLR_MANAGER_VERSION,
+        erased(managers.add(1u64)),
+        WaylandServer.manager_bind_fn(),
+    )
+
+    let timer_base = timer_context_ptr.read()
+    timer_context_ptr.write(TimerContext { display: .Some(display), ..timer_base })
+    let timer_opt = WaylandServer.event_loop_add_timer(
+        event_loop,
+        WaylandServer.timer_fn(),
+        erased(timer_context_ptr),
+    )
+    let .Some(timer) = timer_opt else {
+        WaylandServer.display_destroy(display)
+        free_state(move state)
+        ext.release()
+        wlr.release()
+        return 1u8
+    }
+    let timer_ready = timer_context_ptr.read()
+    timer_context_ptr.write(TimerContext { timer: .Some(timer), ..timer_ready })
+    let _ = WaylandServer.event_source_timer_update(timer, TIMER_INITIAL_MS)
+
+    log_line("ready socket=${socket} scenario=${scenario_name(scenario)}")
+    WaylandServer.display_run(display)
+    WaylandServer.display_destroy(display)
+    free_state(move state)
+    ext.release()
+    wlr.release()
+    0u8
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 2u64 {
+        let program = program_name()
+        std.sys.Stdio.eprintln("usage: ${program} SOCKET_NAME dynamic|device-finished|source-cancel|global-remove|mime-256|mime-257")
+        return 2u8
+    }
+    let .Some(scenario) = parse_scenario(args[1]) else {
+        std.sys.Stdio.eprintln("unknown scenario: ${args[1]}")
+        return 2u8
+    }
+    provide { WaylandServer, procheiro_wayland.Mem, std.sys.SystemStdio, std.Unsafe } {
+        run_server(args[0], scenario)
+    }
+}

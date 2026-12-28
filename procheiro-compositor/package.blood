@@ -1,0 +1,24 @@
+/// Scripted libwayland-server compositor used by the Wayland harness.
+/// Depends only on the shared procheiro-wayland runtime protocol tables.
+Package {
+    name: "procheiro-compositor"
+    version: "0.3.0"
+    src: "."
+    entry: "procheiro_compositor.main"
+    deps: [
+        Dep { name: "procheiro-wayland", source: .Path { path: "../procheiro-wayland" }, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "proch_comp_*",
+            "wl_*",
+            "calloc",
+            "free",
+            "write",
+            "close",
+        ]
+        linux: Link {
+            libs: ["wayland-server"]
+        }
+    }
+}

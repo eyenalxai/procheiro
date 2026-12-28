@@ -130,8 +130,9 @@ Live harnesses were exercised with `PROCHEIRO_BIN=bin/procheiro`:
 - `procheiro/harness/run_headless.sh` -> `headless Wayland harness passed (ext
   and wlr protocol paths)`.
 - These Wayland shim harnesses build the same single `bin/procheiro` binary and
-  invoke its test-only shim harness mode (`PROCHEIRO_HARNESS_MODE=1`); there is
-  no separate harness entry target.
+  invoke its test-only shim harness mode (`PROCHEIRO_HARNESS_MODE=1`); the
+  scripted compositor harness also builds the Blood `procheiro-compositor`
+  package and neither harness compiles C protocol bindings.
 
 Clipboard-backed live checks (`scripts/acceptance.sh`,
 `live_daemon_smoke.sh`, and `live_picker_daemon_smoke.sh`) use temporary

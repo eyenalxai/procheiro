@@ -188,6 +188,32 @@ test "runtime protocol table sizes match libwayland ABI" {
     assert std.mem.size_of<WlProxy>() == 8u64
 }
 
+test "shared protocol opcode constants match request and event order" {
+    assert MANAGER_CREATE_DATA_SOURCE == 0u32
+    assert MANAGER_GET_DATA_DEVICE == 1u32
+    assert MANAGER_DESTROY == 2u32
+    assert DEVICE_SET_SELECTION == 0u32
+    assert DEVICE_DESTROY == 1u32
+    assert DEVICE_SET_PRIMARY_SELECTION == 2u32
+    assert DEVICE_DATA_OFFER == 0u32
+    assert DEVICE_SELECTION == 1u32
+    assert DEVICE_FINISHED == 2u32
+    assert DEVICE_PRIMARY_SELECTION == 3u32
+    assert SOURCE_OFFER == 0u32
+    assert SOURCE_DESTROY == 1u32
+    assert SOURCE_SEND == 0u32
+    assert SOURCE_CANCELLED == 1u32
+    assert OFFER_RECEIVE == 0u32
+    assert OFFER_DESTROY == 1u32
+    assert OFFER_OFFER == 0u32
+    assert SEAT_GET_POINTER == 0u32
+    assert SEAT_GET_KEYBOARD == 1u32
+    assert SEAT_GET_TOUCH == 2u32
+    assert SEAT_RELEASE == 3u32
+    assert SEAT_CAPABILITIES == 0u32
+    assert SEAT_NAME == 1u32
+}
+
 test "WlProxy requires a non-zero address and round-trips it" {
     assert std.NonZeroU64.new(0u64) is .None
     let address_opt = std.NonZeroU64.new(0x1234u64)

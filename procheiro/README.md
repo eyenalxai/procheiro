@@ -15,7 +15,7 @@ reuses a running server or auto-starts `procheiro serve` detached in the backgro
   (`ensure.blood`), redacted output formats (`format.blood`), and doctor
   diagnostics (`doctor.blood`).
 - `daemon/` – server mode entry and event loop (`serve.blood`), Wayland data-control
-  client (`wayland_shim.blood`, shared `procheiro-wayland` tables, checked-in protocol bindings for the harness), capture
+  client (`wayland_shim.blood`, shared `procheiro-wayland` tables), capture
   and restore state machine (`clipboard.blood`, `session.blood`, `backend.blood`),
   storage/router/policy wiring (`runtime.blood`), source app-id attribution
   (`app_id.blood`), and the Wayland harness entry (`harness.blood`).
@@ -30,9 +30,11 @@ reuses a running server or auto-starts `procheiro serve` detached in the backgro
   and fixtures (`gallery_manifest.tsv`, `gallery_fixtures.blood`), and the persistent
   Unix-socket client (`client.blood`).
 - `harness/` – live Hyprland smokes, the picker fake-server smoke and fake server,
-  headless preview/gallery runners, Wayland compositor harnesses, and
-  `regen_wayland_bindings.sh`. The compositor harnesses build the same single binary
-  and invoke its test-only shim harness mode (`PROCHEIRO_HARNESS_MODE=1`).
+  headless preview/gallery runners, and Wayland compositor harnesses. The
+  headless compositor harnesses build the same single binary and invoke its
+  test-only shim harness mode (`PROCHEIRO_HARNESS_MODE=1`).
+  `run_fake_compositor.sh` also builds the Blood scripted compositor package
+  (`procheiro-compositor`); `run_headless.sh` runs against headless Sway.
 - `build.sh` / `verify.sh` – isolated workspace builder and safe check/preview front door, driven by the repository Nix flake (`nix develop`, `nix build`, `nix flake check`, `nix run .#<app>`).
 
 The picker draws a responsive, borderless `FloatingPanel` with exclusive keyboard
@@ -158,18 +160,19 @@ nix flake check
 ```
 
 `build.sh` assembles the isolated temporary workspace from the repo's
-`procheiro-core`/`procheiro-wayland`/`procheiro` plus the pinned Blood source
-packages at
+`procheiro-core`/`procheiro-wayland`/`procheiro-compositor`/`procheiro` plus
+the pinned Blood source packages at
 `BLOOD_SRC` (`pkg/abi`, `pkg/color`, `pkg/gpu`, `pkg/motion`, `pkg/ui`,
 `pkg/toml`, optional `pkg/verify`), compiles with `BLOOD_CC`, and links the
 UI/wgpu-native stack and Blood FFI Wayland client. `--check` runs package
-checks only, `--verify` adds a build, and `--gallery` renders the gallery.
+checks only, `--verify` adds a build, `--gallery` renders the gallery, and
+`--compositor` builds just the scripted compositor package.
 Outside Nix, set `BLOOD_SRC` and `BLOOD_CC` explicitly; no per-user wrapper
 paths are assumed.
 
 Root workspace commands (`blood check`, `blood test`, `blood lint`) cover
-`procheiro-core` and `procheiro-wayland`; `verify.sh check` runs those and the
-package checks. The
+`procheiro-core`, `procheiro-wayland`, and `procheiro-compositor`;
+`verify.sh check` runs those and the package checks. The
 `live` and `acceptance` subcommands and the live smoke scripts intentionally
 open the picker layer on live Hyprland and take keyboard focus; `acceptance`
 uses and clears the real clipboard. `harness/live_smoke.sh` can be run directly

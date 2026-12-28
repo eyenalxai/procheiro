@@ -25,8 +25,6 @@ let
     grim
     python3
     wl-clipboard
-    pkg-config
-    wayland-scanner
     patchelf
   ];
   pinnedEnv = {
