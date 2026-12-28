@@ -30,7 +30,7 @@ pub extern service WaylandClient {
     fn marshal_new_id(
         proxy: procheiro_wayland.WlProxy,
         opcode: u32,
-        iface: Option<std.ffi.Ptr<procheiro_wayland.WlInterface>>,
+        interface: Option<std.ffi.Ptr<procheiro_wayland.WlInterface>>,
         version: u32,
         flags: u32,
         ...placeholder: Option<std.ffi.Ptr<()>>,
@@ -38,42 +38,42 @@ pub extern service WaylandClient {
     fn marshal_bind(
         proxy: procheiro_wayland.WlProxy,
         opcode: u32,
-        iface: std.ffi.Ptr<procheiro_wayland.WlInterface>,
+        interface: std.ffi.Ptr<procheiro_wayland.WlInterface>,
         version: u32,
         flags: u32,
         ...name: u32,
-        iface_name: std.ffi.CStr,
+        interface_name: std.ffi.CStr,
         bound_version: u32,
         placeholder: Option<std.ffi.Ptr<()>>,
     ) -> Option<procheiro_wayland.WlProxy> = "wl_proxy_marshal_flags";
-    fn marshal_new_id_obj(
+    fn marshal_new_id_object(
         proxy: procheiro_wayland.WlProxy,
         opcode: u32,
-        iface: std.ffi.Ptr<procheiro_wayland.WlInterface>,
+        interface: std.ffi.Ptr<procheiro_wayland.WlInterface>,
         version: u32,
         flags: u32,
         ...placeholder: Option<std.ffi.Ptr<()>>,
-        obj: procheiro_wayland.WlProxy,
+        object: procheiro_wayland.WlProxy,
     ) -> Option<procheiro_wayland.WlProxy> = "wl_proxy_marshal_flags";
     fn marshal_object(
         proxy: procheiro_wayland.WlProxy,
         opcode: u32,
-        iface: Option<std.ffi.Ptr<procheiro_wayland.WlInterface>>,
+        interface: Option<std.ffi.Ptr<procheiro_wayland.WlInterface>>,
         version: u32,
         flags: u32,
-        ...obj: Option<procheiro_wayland.WlProxy>,
+        ...object: Option<procheiro_wayland.WlProxy>,
     ) = "wl_proxy_marshal_flags";
     fn marshal_destroy(
         proxy: procheiro_wayland.WlProxy,
         opcode: u32,
-        iface: Option<std.ffi.Ptr<procheiro_wayland.WlInterface>>,
+        interface: Option<std.ffi.Ptr<procheiro_wayland.WlInterface>>,
         version: u32,
         flags: u32,
     ) = "wl_proxy_marshal_flags";
     fn marshal_string(
         proxy: procheiro_wayland.WlProxy,
         opcode: u32,
-        iface: Option<std.ffi.Ptr<procheiro_wayland.WlInterface>>,
+        interface: Option<std.ffi.Ptr<procheiro_wayland.WlInterface>>,
         version: u32,
         flags: u32,
         ...@ptr text: [u8],
@@ -81,7 +81,7 @@ pub extern service WaylandClient {
     fn marshal_string_fd(
         proxy: procheiro_wayland.WlProxy,
         opcode: u32,
-        iface: Option<std.ffi.Ptr<procheiro_wayland.WlInterface>>,
+        interface: Option<std.ffi.Ptr<procheiro_wayland.WlInterface>>,
         version: u32,
         flags: u32,
         ...@ptr text: [u8],
@@ -94,41 +94,41 @@ pub extern service WaylandClient {
     fn registry_interface() -> std.ffi.Ptr<procheiro_wayland.WlInterface>;
 
     @c_symbol("proch_cb_registry_global")
-    fn cb_registry_global() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, u32, Option<std.ffi.CStr>, u32) -> ()>;
+    fn callback_registry_global() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, u32, Option<std.ffi.CStr>, u32) -> ()>;
     @c_symbol("proch_cb_registry_global_remove")
-    fn cb_registry_global_remove() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, u32) -> ()>;
+    fn callback_registry_global_remove() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, u32) -> ()>;
     @c_symbol("proch_cb_seat_capabilities")
-    fn cb_seat_capabilities() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, u32) -> ()>;
+    fn callback_seat_capabilities() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, u32) -> ()>;
     @c_symbol("proch_cb_seat_name")
-    fn cb_seat_name() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>) -> ()>;
+    fn callback_seat_name() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>) -> ()>;
     @c_symbol("proch_cb_ext_device_data_offer")
-    fn cb_ext_device_data_offer() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>;
+    fn callback_ext_device_data_offer() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>;
     @c_symbol("proch_cb_ext_device_selection")
-    fn cb_ext_device_selection() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>;
+    fn callback_ext_device_selection() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>;
     @c_symbol("proch_cb_ext_device_finished")
-    fn cb_ext_device_finished() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>) -> ()>;
+    fn callback_ext_device_finished() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>) -> ()>;
     @c_symbol("proch_cb_ext_device_primary")
-    fn cb_ext_device_primary() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>;
+    fn callback_ext_device_primary() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>;
     @c_symbol("proch_cb_wlr_device_data_offer")
-    fn cb_wlr_device_data_offer() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>;
+    fn callback_wlr_device_data_offer() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>;
     @c_symbol("proch_cb_wlr_device_selection")
-    fn cb_wlr_device_selection() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>;
+    fn callback_wlr_device_selection() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>;
     @c_symbol("proch_cb_wlr_device_finished")
-    fn cb_wlr_device_finished() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>) -> ()>;
+    fn callback_wlr_device_finished() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>) -> ()>;
     @c_symbol("proch_cb_wlr_device_primary")
-    fn cb_wlr_device_primary() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>;
+    fn callback_wlr_device_primary() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>;
     @c_symbol("proch_cb_ext_offer_offer")
-    fn cb_ext_offer_offer() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>) -> ()>;
+    fn callback_ext_offer_offer() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>) -> ()>;
     @c_symbol("proch_cb_wlr_offer_offer")
-    fn cb_wlr_offer_offer() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>) -> ()>;
+    fn callback_wlr_offer_offer() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>) -> ()>;
     @c_symbol("proch_cb_ext_source_send")
-    fn cb_ext_source_send() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>, i32) -> ()>;
+    fn callback_ext_source_send() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>, i32) -> ()>;
     @c_symbol("proch_cb_ext_source_cancelled")
-    fn cb_ext_source_cancelled() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>) -> ()>;
+    fn callback_ext_source_cancelled() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>) -> ()>;
     @c_symbol("proch_cb_wlr_source_send")
-    fn cb_wlr_source_send() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>, i32) -> ()>;
+    fn callback_wlr_source_send() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>, i32) -> ()>;
     @c_symbol("proch_cb_wlr_source_cancelled")
-    fn cb_wlr_source_cancelled() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>) -> ()>;
+    fn callback_wlr_source_cancelled() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>) -> ()>;
 
     fn calloc(count: std.ffi.CSize, size: std.ffi.CSize) -> Option<std.ffi.MutPtr<()>> = "calloc";
     fn free(p: std.ffi.MutPtr<()>) = "free";
@@ -145,46 +145,46 @@ pub extern service WaylandClient {
 
 @repr(C) @derive(Copy)
 priv struct PollFd {
-    pub fd: i32,
-    pub events: i16,
-    pub revents: i16,
+    priv fd: i32,
+    priv events: i16,
+    priv revents: i16,
 }
 
 @repr(C) @derive(Copy)
 priv struct Timespec {
-    pub sec: i64,
-    pub nsec: i64,
+    priv sec: i64,
+    priv nsec: i64,
 }
 
 @repr(C) @derive(Copy)
 priv struct RegistryListener {
-    pub global: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, u32, Option<std.ffi.CStr>, u32) -> ()>,
-    pub global_remove: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, u32) -> ()>,
+    priv global: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, u32, Option<std.ffi.CStr>, u32) -> ()>,
+    priv global_remove: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, u32) -> ()>,
 }
 
 @repr(C) @derive(Copy)
 priv struct SeatListener {
-    pub capabilities: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, u32) -> ()>,
-    pub name: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>) -> ()>,
+    priv capabilities: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, u32) -> ()>,
+    priv name: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>) -> ()>,
 }
 
 @repr(C) @derive(Copy)
 priv struct DeviceListener {
-    pub data_offer: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>,
-    pub selection: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>,
-    pub finished: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>) -> ()>,
-    pub primary_selection: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>,
+    priv data_offer: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>,
+    priv selection: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>,
+    priv finished: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>) -> ()>,
+    priv primary_selection: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<procheiro_wayland.WlProxy>) -> ()>,
 }
 
 @repr(C) @derive(Copy)
 priv struct OfferListener {
-    pub offer: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>) -> ()>,
+    priv offer: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>) -> ()>,
 }
 
 @repr(C) @derive(Copy)
 priv struct SourceListener {
-    pub send: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>, i32) -> ()>,
-    pub cancelled: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>) -> ()>,
+    priv send: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>, Option<std.ffi.CStr>, i32) -> ()>,
+    priv cancelled: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, Option<procheiro_wayland.WlProxy>) -> ()>,
 }
 
 priv const MAX_SEATS: i32 = 16i32
@@ -238,123 +238,123 @@ priv enum ProtocolPreference { Auto, Ext, Wlr }
 
 @derive(Copy)
 priv struct RegistryGlobal {
-    pub name: u32,
-    pub version: u32,
+    priv name: u32,
+    priv version: u32,
 }
 
 @derive(Copy)
 priv struct Seat {
-    pub seat: Option<std.NonZeroU64>,
-    pub device: Option<std.NonZeroU64>,
-    pub shim: Option<std.NonZeroU64>,
-    pub current_offer_regular: Option<std.NonZeroU64>,
-    pub current_offer_primary: Option<std.NonZeroU64>,
-    pub global_name: u32,
-    pub seat_index: u32,
-    pub lifecycle: SeatLifecycle,
-    pub device_state: DeviceState,
+    priv seat: Option<std.NonZeroU64>,
+    priv device: Option<std.NonZeroU64>,
+    priv shim: Option<std.NonZeroU64>,
+    priv current_offer_regular: Option<std.NonZeroU64>,
+    priv current_offer_primary: Option<std.NonZeroU64>,
+    priv global_name: u32,
+    priv seat_index: u32,
+    priv lifecycle: SeatLifecycle,
+    priv device_state: DeviceState,
 }
 
 @derive(Copy)
 priv struct Offer {
-    pub id: Option<std.NonZeroU64>,
-    pub proxy: Option<std.NonZeroU64>,
-    pub shim: Option<std.NonZeroU64>,
-    pub seat: u32,
-    pub state: OfferState,
+    priv id: Option<std.NonZeroU64>,
+    priv proxy: Option<std.NonZeroU64>,
+    priv shim: Option<std.NonZeroU64>,
+    priv seat: u32,
+    priv state: OfferState,
 }
 
 @derive(Copy)
 priv struct Source {
-    pub id: Option<std.NonZeroU64>,
-    pub proxy: Option<std.NonZeroU64>,
-    pub shim: Option<std.NonZeroU64>,
-    pub seat: u32,
-    pub kind: SelectionKind,
-    pub family: procheiro_wayland.ProtocolFamily,
-    pub state: SourceState,
+    priv id: Option<std.NonZeroU64>,
+    priv proxy: Option<std.NonZeroU64>,
+    priv shim: Option<std.NonZeroU64>,
+    priv seat: u32,
+    priv kind: SelectionKind,
+    priv family: procheiro_wayland.ProtocolFamily,
+    priv state: SourceState,
 }
 
 @derive(Copy)
 priv struct Event {
-    pub ev_type: Option<EventKind>,
-    pub seat: u32,
-    pub kind: Option<SelectionKind>,
-    pub fd: Option<i32>,
-    pub code: i32,
-    pub offer: Option<std.NonZeroU64>,
-    pub source: Option<std.NonZeroU64>,
+    priv ev_type: Option<EventKind>,
+    priv seat: u32,
+    priv kind: Option<SelectionKind>,
+    priv fd: Option<i32>,
+    priv code: i32,
+    priv offer: Option<std.NonZeroU64>,
+    priv source: Option<std.NonZeroU64>,
 }
 
 /// Small heap-allocated state header: pointers to the arena allocations and array roots.
 @derive(Copy)
 priv struct ShimState {
-    pub storage: std.ffi.MutPtr<u8>,
-    pub seats: std.ffi.MutPtr<Seat>,
-    pub offers: std.ffi.MutPtr<Offer>,
-    pub sources: std.ffi.MutPtr<Source>,
-    pub events: std.ffi.MutPtr<Event>,
-    pub current: std.ffi.MutPtr<Event>,
+    priv storage: std.ffi.MutPtr<u8>,
+    priv seats: std.ffi.MutPtr<Seat>,
+    priv offers: std.ffi.MutPtr<Offer>,
+    priv sources: std.ffi.MutPtr<Source>,
+    priv events: std.ffi.MutPtr<Event>,
+    priv current: std.ffi.MutPtr<Event>,
 }
 
 @derive(Copy)
 priv struct ShimSession {
-    pub display: Option<std.NonZeroU64>,
-    pub registry: Option<std.NonZeroU64>,
-    pub manager: Option<std.NonZeroU64>,
-    pub error: std.ffi.MutPtr<u8>,
-    pub names: std.ffi.MutPtr<u8>,
-    pub mimes: std.ffi.MutPtr<u8>,
-    pub current_mime: std.ffi.MutPtr<u8>,
-    pub next_offer_id: u64,
+    priv display: Option<std.NonZeroU64>,
+    priv registry: Option<std.NonZeroU64>,
+    priv manager: Option<std.NonZeroU64>,
+    priv error: std.ffi.MutPtr<u8>,
+    priv names: std.ffi.MutPtr<u8>,
+    priv mimes: std.ffi.MutPtr<u8>,
+    priv current_mime: std.ffi.MutPtr<u8>,
+    priv next_offer_id: u64,
 }
 
 @derive(Copy)
 priv struct ShimMeta {
-    pub global_error: Option<std.NonZeroU64>,
-    pub ext_global: Option<RegistryGlobal>,
-    pub wlr_global: Option<RegistryGlobal>,
-    pub seat_count: u32,
-    pub ev_head: u32,
-    pub ev_tail: u32,
-    pub ev_count: u32,
-    pub wlr_bound_version: Option<std.NonZeroU32>,
-    pub chosen: Option<procheiro_wayland.ProtocolFamily>,
-    pub health: ShimHealth,
+    priv global_error: Option<std.NonZeroU64>,
+    priv ext_global: Option<RegistryGlobal>,
+    priv wlr_global: Option<RegistryGlobal>,
+    priv seat_count: u32,
+    priv ev_head: u32,
+    priv ev_tail: u32,
+    priv ev_count: u32,
+    priv wlr_bound_version: Option<std.NonZeroU32>,
+    priv chosen: Option<procheiro_wayland.ProtocolFamily>,
+    priv health: ShimHealth,
 }
 
 @repr(C) @derive(Copy)
 priv struct RegistrySeatListeners {
-    pub registry: RegistryListener,
-    pub seat: SeatListener,
+    priv registry: RegistryListener,
+    priv seat: SeatListener,
 }
 
 @repr(C) @derive(Copy)
 priv struct DeviceListeners {
-    pub ext: DeviceListener,
-    pub wlr: DeviceListener,
+    priv ext: DeviceListener,
+    priv wlr: DeviceListener,
 }
 
 @repr(C) @derive(Copy)
 priv struct OfferSourceListeners {
-    pub ext_offer: OfferListener,
-    pub wlr_offer: OfferListener,
-    pub ext_source: SourceListener,
-    pub wlr_source: SourceListener,
+    priv ext_offer: OfferListener,
+    priv wlr_offer: OfferListener,
+    priv ext_source: SourceListener,
+    priv wlr_source: SourceListener,
 }
 
 @derive(Copy)
 priv struct ProtoPtrs {
-    pub ext_device: std.ffi.Ptr<procheiro_wayland.WlInterface>,
-    pub ext_source: std.ffi.Ptr<procheiro_wayland.WlInterface>,
-    pub wlr_device: std.ffi.Ptr<procheiro_wayland.WlInterface>,
-    pub wlr_source: std.ffi.Ptr<procheiro_wayland.WlInterface>,
+    priv ext_device: std.ffi.Ptr<procheiro_wayland.WlInterface>,
+    priv ext_source: std.ffi.Ptr<procheiro_wayland.WlInterface>,
+    priv wlr_device: std.ffi.Ptr<procheiro_wayland.WlInterface>,
+    priv wlr_source: std.ffi.Ptr<procheiro_wayland.WlInterface>,
 }
 
 @derive(Copy)
 priv struct Carver {
-    pub base: u64,
-    pub offset: u64,
+    priv base: u64,
+    priv offset: u64,
 }
 
 priv fn empty_seat() -> Seat {
@@ -774,9 +774,9 @@ priv fn free_raw(p: std.ffi.MutPtr<()>) needs { WaylandClient } {
 }
 
 priv struct InitState {
-    pub s_addr: u64,
-    pub ext: procheiro_wayland.ProtocolTable,
-    pub wlr: procheiro_wayland.ProtocolTable,
+    priv s_addr: u64,
+    priv ext: procheiro_wayland.ProtocolTable,
+    priv wlr: procheiro_wayland.ProtocolTable,
 }
 
 priv fn alloc_state_mem(global_error: Option<std.NonZeroU64>) -> Option<u64> needs { WaylandClient, std.Unsafe } {
@@ -884,17 +884,17 @@ priv fn free_state_mem(s_addr: u64) needs { WaylandClient, std.Unsafe } {
 
 priv fn init_state(
     global_error: Option<std.NonZeroU64>,
-    seat_iface: std.ffi.Ptr<procheiro_wayland.WlInterface>,
+    seat_interface: std.ffi.Ptr<procheiro_wayland.WlInterface>,
 ) -> Option<InitState> needs { WaylandClient, procheiro_wayland.Mem, std.Unsafe } {
     let .Some(s_addr) = alloc_state_mem(global_error) else {
         return .None
     }
-    let ext_opt = procheiro_wayland.build_ext(seat_iface)
+    let ext_opt = procheiro_wayland.build_ext(seat_interface)
     let .Some(ext) = ext_opt else {
         free_state_mem(s_addr)
         return .None
     }
-    let wlr_opt = procheiro_wayland.build_wlr(seat_iface)
+    let wlr_opt = procheiro_wayland.build_wlr(seat_interface)
     let .Some(wlr) = wlr_opt else {
         ext.release()
         free_state_mem(s_addr)
@@ -908,38 +908,38 @@ priv fn init_state(
         wlr_source: wlr.source_interface(),
     })
     registry_listener_ptr(s_addr).write(RegistryListener {
-        global: WaylandClient.cb_registry_global(),
-        global_remove: WaylandClient.cb_registry_global_remove(),
+        global: WaylandClient.callback_registry_global(),
+        global_remove: WaylandClient.callback_registry_global_remove(),
     })
     seat_listener_ptr(s_addr).write(SeatListener {
-        capabilities: WaylandClient.cb_seat_capabilities(),
-        name: WaylandClient.cb_seat_name(),
+        capabilities: WaylandClient.callback_seat_capabilities(),
+        name: WaylandClient.callback_seat_name(),
     })
     device_listener_ptr(s_addr, .Ext).write(DeviceListener {
-        data_offer: WaylandClient.cb_ext_device_data_offer(),
-        selection: WaylandClient.cb_ext_device_selection(),
-        finished: WaylandClient.cb_ext_device_finished(),
-        primary_selection: WaylandClient.cb_ext_device_primary(),
+        data_offer: WaylandClient.callback_ext_device_data_offer(),
+        selection: WaylandClient.callback_ext_device_selection(),
+        finished: WaylandClient.callback_ext_device_finished(),
+        primary_selection: WaylandClient.callback_ext_device_primary(),
     })
     device_listener_ptr(s_addr, .Wlr).write(DeviceListener {
-        data_offer: WaylandClient.cb_wlr_device_data_offer(),
-        selection: WaylandClient.cb_wlr_device_selection(),
-        finished: WaylandClient.cb_wlr_device_finished(),
-        primary_selection: WaylandClient.cb_wlr_device_primary(),
+        data_offer: WaylandClient.callback_wlr_device_data_offer(),
+        selection: WaylandClient.callback_wlr_device_selection(),
+        finished: WaylandClient.callback_wlr_device_finished(),
+        primary_selection: WaylandClient.callback_wlr_device_primary(),
     })
     offer_listener_ptr(s_addr, .Ext).write(OfferListener {
-        offer: WaylandClient.cb_ext_offer_offer(),
+        offer: WaylandClient.callback_ext_offer_offer(),
     })
     offer_listener_ptr(s_addr, .Wlr).write(OfferListener {
-        offer: WaylandClient.cb_wlr_offer_offer(),
+        offer: WaylandClient.callback_wlr_offer_offer(),
     })
     source_listener_ptr(s_addr, .Ext).write(SourceListener {
-        send: WaylandClient.cb_ext_source_send(),
-        cancelled: WaylandClient.cb_ext_source_cancelled(),
+        send: WaylandClient.callback_ext_source_send(),
+        cancelled: WaylandClient.callback_ext_source_cancelled(),
     })
     source_listener_ptr(s_addr, .Wlr).write(SourceListener {
-        send: WaylandClient.cb_wlr_source_send(),
-        cancelled: WaylandClient.cb_wlr_source_cancelled(),
+        send: WaylandClient.callback_wlr_source_send(),
+        cancelled: WaylandClient.callback_wlr_source_cancelled(),
     })
     .Some(InitState { s_addr, ext, wlr })
 }
@@ -1455,7 +1455,7 @@ priv fn create_device_for_seat(s_addr: u64, seat_idx: u32) -> i32 needs { Waylan
     }
     let ifaces = proto(s_addr)
     let created = match family {
-        .Ext => WaylandClient.marshal_new_id_obj(
+        .Ext => WaylandClient.marshal_new_id_object(
             manager,
             procheiro_wayland.MANAGER_GET_DATA_DEVICE,
             ifaces.ext_device,
@@ -1464,7 +1464,7 @@ priv fn create_device_for_seat(s_addr: u64, seat_idx: u32) -> i32 needs { Waylan
             Option.None,
             proxy(seat_addr),
         ),
-        .Wlr => WaylandClient.marshal_new_id_obj(
+        .Wlr => WaylandClient.marshal_new_id_object(
             manager,
             procheiro_wayland.MANAGER_GET_DATA_DEVICE,
             ifaces.wlr_device,
@@ -1984,9 +1984,9 @@ fn on_wlr_source_cancelled(
 }
 
 priv struct ConnectionResources {
-    pub handle: u64,
-    pub ext: procheiro_wayland.ProtocolTable,
-    pub wlr: procheiro_wayland.ProtocolTable,
+    priv handle: u64,
+    priv ext: procheiro_wayland.ProtocolTable,
+    priv wlr: procheiro_wayland.ProtocolTable,
 }
 
 priv fn abandon_connect(
@@ -2016,8 +2016,8 @@ priv fn connect_impl(
         },
     }
     let _ = WaylandClient.signal(SIGPIPE, SIG_IGN_VALUE)
-    let seat_iface = WaylandClient.seat_interface()
-    let state_opt = init_state(.Some(global), seat_iface)
+    let seat_interface = WaylandClient.seat_interface()
+    let state_opt = init_state(.Some(global), seat_interface)
     let .Some(init) = state_opt else {
         write_error_ptr(global, "out of memory")
         return .None
