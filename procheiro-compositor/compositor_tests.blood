@@ -44,13 +44,15 @@ test "boundary MIME text matches 256 and 257 byte protocol limits" {
         }
     }
     assert boundary_mime_text(.Dynamic).is_empty()
+    assert boundary_mime_text(.DeviceFinished).is_empty()
     assert boundary_mime_text(.SourceCancel).is_empty()
+    assert boundary_mime_text(.GlobalRemove).is_empty()
     assert mime_of_length(0u64) == "text/plain;x="
 }
 
 test "protocol and payload labels stay stable" {
-    assert proto_name(true) == "ext"
-    assert proto_name(false) == "wlr"
+    assert protocol_name(true) == "ext"
+    assert protocol_name(false) == "wlr"
     assert payload_text(.Empty) == ""
     assert payload_text(.DynamicSeat) == "dynamic-seat"
     assert payload_text(.BoundarySeat) == "boundary-seat"
@@ -59,26 +61,26 @@ test "protocol and payload labels stay stable" {
 test "state records stay within the 64-byte Copy budget" {
     assert std.mem.size_of<ServerState>() <= 64u64
     assert std.mem.size_of<Config>() <= 64u64
-    assert std.mem.size_of<TimerCtx>() <= 64u64
+    assert std.mem.size_of<TimerContext>() <= 64u64
     assert std.mem.size_of<SeatData>() <= 64u64
-    assert std.mem.size_of<ManagerCtx>() <= 64u64
+    assert std.mem.size_of<ManagerContext>() <= 64u64
     assert std.mem.size_of<DeviceData>() <= 64u64
     assert std.mem.size_of<SourceData>() <= 64u64
     assert std.mem.size_of<OfferData>() <= 64u64
-    assert std.mem.size_of<ProtoIfaces>() <= 64u64
-    assert std.mem.size_of<ImplPtrs>() <= 64u64
-    assert std.mem.size_of<ManagerImpl>() <= 64u64
-    assert std.mem.size_of<DeviceImpl>() <= 64u64
-    assert std.mem.size_of<SourceImpl>() <= 64u64
-    assert std.mem.size_of<OfferImpl>() <= 64u64
-    assert std.mem.size_of<SeatImpl>() <= 64u64
-    assert std.mem.size_of<StateAlloc>() <= 64u64
+    assert std.mem.size_of<ProtocolInterfaces>() <= 64u64
+    assert std.mem.size_of<ImplementationPointers>() <= 64u64
+    assert std.mem.size_of<ManagerImplementation>() <= 64u64
+    assert std.mem.size_of<DeviceImplementation>() <= 64u64
+    assert std.mem.size_of<SourceImplementation>() <= 64u64
+    assert std.mem.size_of<OfferImplementation>() <= 64u64
+    assert std.mem.size_of<SeatImplementation>() <= 64u64
+    assert std.mem.size_of<StateAllocation>() <= 64u64
     assert std.mem.size_of<Carver>() <= 64u64
 }
 
 test "allocated compositor state initializes and frees cleanly" {
     provide { WaylandServer, std.Unsafe } {
-        let ifaces = ProtoIfaces {
+        let interfaces = ProtocolInterfaces {
             ext_manager: std.ffi.Ptr.null<procheiro_wayland.WlInterface>(),
             ext_device: std.ffi.Ptr.null<procheiro_wayland.WlInterface>(),
             ext_source: std.ffi.Ptr.null<procheiro_wayland.WlInterface>(),
@@ -88,7 +90,7 @@ test "allocated compositor state initializes and frees cleanly" {
             wlr_source: std.ffi.Ptr.null<procheiro_wayland.WlInterface>(),
             wlr_offer: std.ffi.Ptr.null<procheiro_wayland.WlInterface>(),
         }
-        let state_opt = allocate_state(ifaces, .Mime256)
+        let state_opt = allocate_state(interfaces, .Mime256)
         let .Some(state) = state_opt else {
             assert false
             return
@@ -101,7 +103,7 @@ test "allocated compositor state initializes and frees cleanly" {
         assert config.dynamic_seat_added == false
         assert config.storage.raw() == root.raw()
         assert read_config(root).scenario is .Mime256
-        assert root.read().ifaces.read().ext_manager.is_null()
+        assert root.read().interfaces.read().ext_manager.is_null()
         assert root.read().seats.add(0u64).read().index == 0i32
         assert root.read().seats.add(1u64).read().index == 1i32
         assert root.read().seats.add(0u64).read().global is .None
@@ -122,13 +124,13 @@ test "allocated compositor state initializes and frees cleanly" {
             assert !root.read().offers.add(oi).read().active
             oi += 1u64
         }
-        free_state(root)
+        free_state(move state)
     }
 }
 
 test "device, source, and offer slots allocate and deactivate cleanly" {
     provide { WaylandServer, std.Unsafe } {
-        let ifaces = ProtoIfaces {
+        let interfaces = ProtocolInterfaces {
             ext_manager: std.ffi.Ptr.null<procheiro_wayland.WlInterface>(),
             ext_device: std.ffi.Ptr.null<procheiro_wayland.WlInterface>(),
             ext_source: std.ffi.Ptr.null<procheiro_wayland.WlInterface>(),
@@ -138,33 +140,33 @@ test "device, source, and offer slots allocate and deactivate cleanly" {
             wlr_source: std.ffi.Ptr.null<procheiro_wayland.WlInterface>(),
             wlr_offer: std.ffi.Ptr.null<procheiro_wayland.WlInterface>(),
         }
-        let state_opt = allocate_state(ifaces, .Dynamic)
+        let state_opt = allocate_state(interfaces, .Dynamic)
         let .Some(state) = state_opt else {
             assert false
             return
         }
         let root = state.root
         assert find_active_device(root, 0i32) is .None
-        let dev_ptr_opt = alloc_device(root)
-        let .Some(dev_ptr) = dev_ptr_opt else {
+        let device_ptr_opt = alloc_device(root)
+        let .Some(device_ptr) = device_ptr_opt else {
             assert false
-            free_state(root)
+            free_state(move state)
             return
         }
-        let dev = dev_ptr.read()
-        dev_ptr.write(DeviceData { seat_index: 0i32, is_ext: true, ..dev })
+        let device = device_ptr.read()
+        device_ptr.write(DeviceData { seat_index: 0i32, is_ext: true, ..device })
         assert find_active_device(root, 0i32) is .Some(_)
         assert find_active_device(root, 1i32) is .None
-        deactivate_device(dev_ptr)
+        deactivate_device(device_ptr)
         assert find_active_device(root, 0i32) is .None
 
-        let src_opt = alloc_source(root)
-        assert src_opt is .Some(_)
-        if src_opt is .Some(src_ptr) {
-            assert src_ptr.read().active
-            assert !src_ptr.read().cancelled
-            deactivate_source(src_ptr)
-            assert !src_ptr.read().active
+        let source_opt = alloc_source(root)
+        assert source_opt is .Some(_)
+        if source_opt is .Some(source_ptr) {
+            assert source_ptr.read().active
+            assert !source_ptr.read().cancelled
+            deactivate_source(source_ptr)
+            assert !source_ptr.read().active
         }
         let offer_opt = alloc_offer(root)
         assert offer_opt is .Some(_)
@@ -174,6 +176,6 @@ test "device, source, and offer slots allocate and deactivate cleanly" {
             deactivate_offer(offer_ptr)
             assert !offer_ptr.read().active
         }
-        free_state(root)
+        free_state(move state)
     }
 }

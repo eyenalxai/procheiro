@@ -31,9 +31,10 @@ reuses a running server or auto-starts `procheiro serve` detached in the backgro
   Unix-socket client (`client.blood`).
 - `harness/` – live Hyprland smokes, the picker fake-server smoke and fake server,
   headless preview/gallery runners, and Wayland compositor harnesses. The
-  headless compositor harnesses build the same single binary, invoke its
-  test-only shim harness mode (`PROCHEIRO_HARNESS_MODE=1`), and build the Blood
-  scripted compositor package (`procheiro-compositor`).
+  headless compositor harnesses build the same single binary and invoke its
+  test-only shim harness mode (`PROCHEIRO_HARNESS_MODE=1`).
+  `run_fake_compositor.sh` also builds the Blood scripted compositor package
+  (`procheiro-compositor`); `run_headless.sh` runs against headless Sway.
 - `build.sh` / `verify.sh` – isolated workspace builder and safe check/preview front door, driven by the repository Nix flake (`nix develop`, `nix build`, `nix flake check`, `nix run .#<app>`).
 
 The picker draws a responsive, borderless `FloatingPanel` with exclusive keyboard
