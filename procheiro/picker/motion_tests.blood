@@ -929,6 +929,9 @@ test "loading indicator appears after 150 ms stays 300 ms and stops on settle" {
     assert w.slab.v.decl.find(loading_id) is .None
     let _ = motion_tick(mut w, mut s, mut sh, 150_000_000u64)
     assert (motion_node_text(w, loading_id) ?? "") == PREVIEW_LOADING_IMAGE
+    assert !motion_style_of(w, loading_id).fade_enter
+    assert motion_style_of(w, loading_id).transition == .Snap
+    assert motion_alpha(w, loading_id) == 1.0
     let _ = motion_tick(mut w, mut s, mut sh, 200_000_000u64)
     assert (motion_node_text(w, loading_id) ?? "") == PREVIEW_LOADING_IMAGE
 
@@ -1765,6 +1768,9 @@ test "reduced motion caps opacity and color fades to 120-180 ms and drops moveme
     let loading_id = ui.key("window").child("root").child("body").child("preview").child("thumb_state").child("thumb_loading")
     let _ = motion_tick(mut wl, mut sl, mut shl, 150_000_000u64)
     assert (motion_node_text(wl, loading_id) ?? "") == PREVIEW_LOADING_IMAGE
+    assert !motion_style_of(wl, loading_id).fade_enter
+    assert motion_style_of(wl, loading_id).transition == .Snap
+    assert motion_alpha(wl, loading_id) == 1.0
     assert motion_style_of(wl, loading_id).enter_dy == 0.0
     assert !wl.motion.has_track(loading_id, .Y)
     let _ = motion_tick(mut wl, mut sl, mut shl, 330_000_000u64)

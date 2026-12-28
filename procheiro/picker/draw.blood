@@ -133,7 +133,7 @@ pub enum KeyRepeatContext {
 
 /// Repeat policy: OS key auto-repeat drives only step navigation; fresh presses pass
 /// through to normal routing, and repeated toggles/submits/shortcuts are consumed.
-pub fn key_repeat_reply(key: ui.KeyIn, context: KeyRepeatContext) -> ui.Reply<Msg> {
+pub fn key_repeat_reply(key: ui.KeyIn, context: KeyRepeatContext, mods: ui.Mods) -> ui.Reply<Msg> {
     match context {
         .Fresh => .Pass,
         .Control => match nav_repeat_message(key) {
@@ -144,18 +144,23 @@ pub fn key_repeat_reply(key: ui.KeyIn, context: KeyRepeatContext) -> ui.Reply<Ms
             .Some(msg) => .Send(move msg),
             .None => {
                 if key is .Space || key is .Backspace || key is .Left || key is .Right { .Pass }
-                else { .Take }
+                else {
+                    match key {
+                        .Char { ch: _ } => if !mods.cmd && !mods.ctrl && !mods.opt { .Pass } else { .Take },
+                        _ => .Take,
+                    }
+                }
             },
         },
     }
 }
 
 priv fn repeat_key_reply(key: ui.KeyIn, repeat: bool) -> ui.Reply<Msg> {
-    key_repeat_reply(key, if repeat { KeyRepeatContext.Control } else { KeyRepeatContext.Fresh })
+    key_repeat_reply(key, if repeat { KeyRepeatContext.Control } else { KeyRepeatContext.Fresh }, ui.Mods {})
 }
 
-priv fn search_key_reply(key: ui.KeyIn, repeat: bool) -> ui.Reply<Msg> {
-    key_repeat_reply(key, if repeat { KeyRepeatContext.Search } else { KeyRepeatContext.Fresh })
+priv fn search_key_reply(key: ui.KeyIn, repeat: bool, mods: ui.Mods) -> ui.Reply<Msg> {
+    key_repeat_reply(key, if repeat { KeyRepeatContext.Search } else { KeyRepeatContext.Fresh }, mods)
 }
 
 priv fn blank_pointer_reply(ev: ui.InputEvent) -> ui.Reply<Msg> {
@@ -385,6 +390,8 @@ priv fn draw_list_row_body(
         st.row_selected
     } else if focused {
         st.row_focus
+    } else if hovered {
+        st.row_hover
     } else {
         st.row
     }
@@ -743,7 +750,7 @@ priv fn draw_search_bar(s: PickerState, mut v: ui.View<Msg>, layout: PickerLayou
         v.on_input(|move ev| match ev.kind {
             .Focus => .Send(.FocusEnter(.Search)),
             .Blur => .Send(.FocusLeave(.Search)),
-            .Key { key, repeat } => search_key_reply(key, repeat),
+            .Key { key, repeat } => search_key_reply(key, repeat, ev.mods),
             _ => .Pass,
         })
         if include_mode {
@@ -929,6 +936,7 @@ priv struct PickerStyles {
     sheet: ui.StyleId
     help_sheet_root: ui.StyleId
     row: ui.StyleId
+    row_hover: ui.StyleId
     row_selected: ui.StyleId
     row_focus: ui.StyleId
     row_pressed: ui.StyleId
@@ -1164,6 +1172,13 @@ priv fn build_styles(
             radius: RADIUS_CONTROL
             transition: .Snap
         })
+        row_hover: v.style(ui.Style {
+            bg: .Some(pal.hover.ui())
+            hover_bg: .Some(pal.hover.ui())
+            pressed_bg: .Some(pal.pressed.ui())
+            radius: RADIUS_CONTROL
+            transition: .Snap
+        })
         row_selected: v.style(ui.Style {
             bg: .Some(pal.selected.ui())
             hover_bg: .Some(pal.selected.ui())
@@ -1214,8 +1229,7 @@ priv fn build_styles(
         loading_text: v.style(ui.Style {
             color: .Some(pal.muted.ui())
             font: meta
-            fade_enter: true
-            transition: status_t
+            transition: .Snap
         })
         image_reveal: v.style(ui.Style {
             opacity: reveal.alpha

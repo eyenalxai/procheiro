@@ -583,6 +583,13 @@ priv fn picker_style_of(w: ui.Scene<Msg>, id: ui.Id) -> ui.Style {
     w.slab.v.decl.styles[slot.to_u64()]
 }
 
+priv fn picker_shown_bg(w: ui.Scene<Msg>, id: ui.Id) -> Option<ui.Color> {
+    for i in 0..w.slab.shown.id.len() {
+        if w.slab.shown.id[i] == id { return w.slab.shown.style[i].bg }
+    }
+    .None
+}
+
 priv fn picker_rect_of(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
     let snap = ui.snapshot_rects(w, [id])
     if snap.len() == 0u64 { return ui.Rect.zero() }
@@ -999,7 +1006,8 @@ test "hover and pressed states use dots and fills without bars or geometry shift
     w.input_with(mut state, ui.Input.Move { x: rx, y: ry }, draw_picker, on_picker)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     assert state.selected == 0u64
-    assert picker_style_of(w, row1).hover_bg == .Some(pal.hover.ui())
+    assert picker_style_of(w, row1).bg == .Some(pal.hover.ui())
+    assert picker_shown_bg(w, row1) == .Some(pal.hover.ui())
     assert picker_count_shapes(w, row1, pal.text.ui(), ROW_HOVER_DOT_SIZE) == 1u64
     assert picker_rect_of(w, row1) == row1_rect
     w.input_with(mut state, ui.Input.Down { x: rx, y: ry }, draw_picker, on_picker)
@@ -1983,27 +1991,30 @@ test "key repeat drives only navigation steps and not control activation or glob
     let fresh = KeyRepeatContext.Fresh
     let control = KeyRepeatContext.Control
     let search = KeyRepeatContext.Search
-    assert key_repeat_reply(.Down, fresh) is .Pass
+    let none = ui.Mods {}
+    let ctrl_mods = ui.Mods { cmd: true }
+    assert key_repeat_reply(.Down, fresh, none) is .Pass
     for key in [ui.KeyIn.Down, ui.KeyIn.Up, ui.KeyIn.PageDown, ui.KeyIn.PageUp, ui.KeyIn.Home, ui.KeyIn.End] {
-        assert key_repeat_reply(key, control) is .Send(_)
-        assert key_repeat_reply(key, search) is .Send(_)
+        assert key_repeat_reply(key, control, none) is .Send(_)
+        assert key_repeat_reply(key, search, none) is .Send(_)
     }
     // Repeated submit, toggle, and tab keys are consumed, never re-activated.
     for key in [ui.KeyIn.Enter, ui.KeyIn.Tab, ui.KeyIn.Escape, ui.KeyIn.F { n: 1u8 }] {
-        assert key_repeat_reply(key, control) is .Take
-        assert key_repeat_reply(key, search) is .Take
+        assert key_repeat_reply(key, control, none) is .Take
+        assert key_repeat_reply(key, search, none) is .Take
     }
-    assert key_repeat_reply(.Space, control) is .Take
-    assert key_repeat_reply(.Delete, control) is .Take
-    assert key_repeat_reply(.Char { ch: 112u32 }, control) is .Take
-    assert key_repeat_reply(.Char { ch: 47u32 }, search) is .Take
+    assert key_repeat_reply(.Space, control, none) is .Take
+    assert key_repeat_reply(.Delete, control, none) is .Take
+    assert key_repeat_reply(.Char { ch: 112u32 }, control, none) is .Take
+    assert key_repeat_reply(.Char { ch: 47u32 }, search, ctrl_mods) is .Take
     // Repeated text editing keys stay with the search field; repeated Delete is
     // consumed so the global selected-entry Delete shortcut never repeats.
-    assert key_repeat_reply(.Backspace, search) is .Pass
-    assert key_repeat_reply(.Space, search) is .Pass
-    assert key_repeat_reply(.Left, search) is .Pass
-    assert key_repeat_reply(.Right, search) is .Pass
-    assert key_repeat_reply(.Delete, search) is .Take
+    assert key_repeat_reply(.Backspace, search, none) is .Pass
+    assert key_repeat_reply(.Space, search, none) is .Pass
+    assert key_repeat_reply(.Left, search, none) is .Pass
+    assert key_repeat_reply(.Right, search, none) is .Pass
+    assert key_repeat_reply(.Char { ch: 103u32 }, search, none) is .Pass
+    assert key_repeat_reply(.Delete, search, none) is .Take
 }
 
 test "collapsed preview sheet refocuses search and ignores Ctrl+/ while filter sheet is open" {
