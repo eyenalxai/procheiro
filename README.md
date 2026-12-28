@@ -59,7 +59,7 @@ host's nixpkgs 26.11 revision and Blood v0.0.24 source commit
   legacy live smoke scripts; package and flake-app closures do not include it.
 - `nix build`: the single `procheiro` binary at `result/bin/procheiro`.
 - `nix flake check`: safe headless checks: the root workspace (`procheiro-core`,
-  `procheiro-wayland`, `procheiro-compositor`, `procheiro-dev`; 131 tests)
+  `procheiro-wayland`, `procheiro-compositor`, `procheiro-dev`; 133 tests)
   through `blood check`, `blood test`, and `blood lint`, plus isolated
   `procheiro` and `procheiro-compositor` package checks (256 + 6 tests) via
   `procheiro-dev build --check`, never the live Hyprland or clipboard smokes.
@@ -75,9 +75,11 @@ interface tables live in `procheiro-wayland`.
 For non-Nix environments the scripts accept explicit `BLOOD_SRC` (a Blood
 v0.0.24 source checkout with `pkg/{ui,abi,color,gpu,motion,toml}`) and
 `BLOOD_CC` (a compiler wrapper adding wgpu-native v29 and UI library
-include/link flags); no per-user wrapper paths are assumed. On such systems,
-provide the equivalent native Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig
-headers and libraries.
+include/link flags); no per-user wrapper paths are assumed. Live and acceptance
+scripts that build `procheiro` also need `procheiro-dev` on `PATH` or
+`PROCHEIRO_DEV_BIN`; `procheiro/harness/live_smoke.sh` needs it for
+`fake-daemon` even with `PROCHEIRO_BIN`. On such systems, provide the equivalent
+native Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig headers and libraries.
 
 ### Local Blood source and isolated workspace
 
@@ -522,9 +524,8 @@ The picker fake-server smoke (`procheiro/harness/live_smoke.sh`) requires
 (provided by `nix develop`) unless a prebuilt `PROCHEIRO_BIN` is supplied.
 The shared Blood JSON assertion and JSON-log polling helpers in
 `procheiro-dev/json_checks.blood` validate the preview fake-daemon search log
-(protocol version, query, pattern/case modes, and request counts) and are
-covered by tests; the legacy shell scripts still use `python3` until PROCH-58
-replaces them.
+(protocol version, query, and pattern/case modes) and are covered by tests; the
+legacy shell scripts still use `python3` until PROCH-58 replaces them.
 
 ### End-to-end acceptance
 
@@ -543,9 +544,10 @@ The acceptance script:
 
 1. Builds the single `procheiro` binary in the established isolated workspace
    via `procheiro-dev build`. It exits non-zero (2) if `blood`, `BLOOD_CC`,
-   `BLOOD_SRC` packages, Hyprland tools, or `WAYLAND_DISPLAY` prerequisites
-   are missing. A prebuilt single binary can be supplied with `PROCHEIRO_BIN`;
-   when set, `BLOOD_SRC`/`BLOOD_CC` are not needed.
+   `BLOOD_SRC` packages, `procheiro-dev` (or `PROCHEIRO_DEV_BIN`), Hyprland
+   tools, or `WAYLAND_DISPLAY` prerequisites are missing. A prebuilt single
+   binary can be supplied with `PROCHEIRO_BIN`; when set,
+   `BLOOD_SRC`/`BLOOD_CC`/`procheiro-dev` are not needed.
 2. Starts from fresh owner-only temporary runtime/state/config/home directories
    with no pre-started server and runs `procheiro doctor` first use; verifies it
    auto-starts the server, prints exactly one `Starting background server...`
@@ -586,8 +588,9 @@ below for visual inspection.
 
 - `live_daemon_smoke.sh` sources `live_smoke_common.sh`; requires `hyprctl`,
   `wl-copy`, `wl-paste`, `python3`, `WAYLAND_DISPLAY`, and `XDG_RUNTIME_DIR`;
-  builds `procheiro` unless `PROCHEIRO_BIN` is supplied (build needs `blood`,
-  `BLOOD_SRC`, and `BLOOD_CC`). With no pre-started server it exercises
+  builds `procheiro` unless `PROCHEIRO_BIN` is supplied (the build needs
+  `blood`, `BLOOD_SRC`, `BLOOD_CC`, and `procheiro-dev` on `PATH` or
+  `PROCHEIRO_DEV_BIN`). With no pre-started server it exercises
   first-use human auto-start and its one-line notice, JSON reuse silence,
   doctor reuse, a second foreground `serve` rejected by the lock without
   spawning or replacing the server, concurrent fresh JSON starts converging on
@@ -596,9 +599,10 @@ below for visual inspection.
   graceful auto-started server shutdown, and host config unchanged.
 - `live_picker_daemon_smoke.sh` sources `live_smoke_common.sh`; requires
   `hyprctl`, `wtype`, `wl-copy`, `wl-paste`, `python3`, and `procheiro` build
-  prerequisites (`blood`, `BLOOD_SRC`, `BLOOD_CC`) unless `PROCHEIRO_BIN` is
-  supplied. It launches the picker as `procheiro` with no arguments and no
-  pre-started server: verifies the picker auto-starts the server without a CLI
+  prerequisites (`blood`, `BLOOD_SRC`, `BLOOD_CC`, and `procheiro-dev` or
+  `PROCHEIRO_DEV_BIN`) unless `PROCHEIRO_BIN` is supplied. It launches the
+  picker as `procheiro` with no arguments and no pre-started server: verifies
+  the picker auto-starts the server without a CLI
   notice and the server persists after the picker closes, then covers real
   server + picker image preview, search+copy, pin, delete, layer cleanup, a
   startup failure that still opens the picker with a bounded unavailable

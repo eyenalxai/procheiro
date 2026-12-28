@@ -67,7 +67,7 @@ test "copy_tree and cleanup preserve non-UTF-8 entries and parent components" {
         let dst_parent: std.path.OsPath = raw_name(root, invalid_byte_name("dest-", "-dir").view_of())
         std.sys.Fs.create_dir_mode_os(dst_parent, 0o700u32)?
         let dst: std.path.OsPath = dst_parent.join_str("sub")
-        copy_tree(src, dst, false)?
+        copy_tree(src, dst, .Include)?
         let copied_child: std.path.OsPath = raw_name(dst, child_name.view_of())
         assert std.sys.Fs.stat_os(copied_child)?.kind is std.sys.FileKind.File
         let copied_bytes: Vec<u8> = std.sys.Fs.read_os(copied_child)?
@@ -93,7 +93,7 @@ test "copy_tree skips .blood staging directories" {
         std.sys.Fs.create_dir_mode(std.path.join(src, ".blood"), 0o700u32)?
         write_text_file(std.path.join(src, ".blood/hidden"), "skip")?
         write_text_file(std.path.join(src, "kept"), "keep")?
-        copy_tree(std.path.OsPath.from_str(src), std.path.OsPath.from_str(dst), true)?
+        copy_tree(std.path.OsPath.from_str(src), std.path.OsPath.from_str(dst), .Skip)?
         assert file_exists(std.path.join(dst, "kept"))
         assert !dir_exists(std.path.join(dst, ".blood"))
     }

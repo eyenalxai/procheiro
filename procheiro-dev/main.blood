@@ -44,17 +44,21 @@ priv fn main_dispatch() -> u8 needs {
     if command == "fake-daemon" {
         return run_fake_daemon(rest.view_of())
     }
-    let repo_opt: Option<str> = repo_root()
-    let .Some(repo) = repo_opt else {
-        say_err("cannot locate Procheiro repository root (run inside the repo or set PROCHEIRO_REPO_ROOT)")
-        return 2u8
-    }
     match command {
-        "check" => cmd_check(repo, rest.view_of()),
-        "build" => cmd_build(repo, rest.view_of()),
-        "gallery" => cmd_gallery(repo, rest.view_of()),
-        "headless" => cmd_headless(repo, rest.view_of()),
-        "preview" => cmd_preview(repo, rest.view_of()),
+        "build" => cmd_build(rest.view_of()),
+        "preview" => cmd_preview(rest.view_of()),
+        "check" => match require_repo() {
+            .Some(repo) => cmd_check(repo, rest.view_of()),
+            .None => 2u8,
+        },
+        "gallery" => match require_repo() {
+            .Some(repo) => cmd_gallery(repo, rest.view_of()),
+            .None => 2u8,
+        },
+        "headless" => match require_repo() {
+            .Some(repo) => cmd_headless(repo, rest.view_of()),
+            .None => 2u8,
+        },
         _ => {
             say_err("unknown command: ${command}")
             say_err(usage().clone())

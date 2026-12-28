@@ -792,25 +792,23 @@ priv fn run_fake_daemon(args: [std.bytes.Bytes]) -> u8 needs {
         },
     }
 
-    let poller_opt: Option<std.sys.Poller> = try {
-        .Some(std.sys.Poll.open()?)
-    } catch {
-        std.sys.IoError { .. } => .None,
-    }
-    let .Some(poller) = poller_opt else {
-        say_err("fake-daemon: event loop unavailable")
-        return 1u8
+    let poller_outcome: Result<std.sys.Poller, std.sys.IoError> = try std.sys.Poll.open()
+    let poller: std.sys.Poller = match poller_outcome {
+        .Ok(value) => value,
+        .Err(error) => {
+            say_err("fake-daemon: cannot open poller: ${std.text.show(error)}")
+            return 1u8
+        },
     }
     defer fake_close_poller_quiet(mut poller)
     let signals: Vec<std.sys.Signal> = [std.sys.Signal.Int, std.sys.Signal.Term]
-    let watcher_opt: Option<std.sys.SignalWatcher> = try {
-        .Some(std.sys.Signals.open(signals)?)
-    } catch {
-        std.sys.IoError { .. } => .None,
-    }
-    let .Some(watcher) = watcher_opt else {
-        say_err("fake-daemon: signal handling unavailable")
-        return 1u8
+    let watcher_outcome: Result<std.sys.SignalWatcher, std.sys.IoError> = try std.sys.Signals.open(signals)
+    let watcher: std.sys.SignalWatcher = match watcher_outcome {
+        .Ok(value) => value,
+        .Err(error) => {
+            say_err("fake-daemon: cannot open signal watcher: ${std.text.show(error)}")
+            return 1u8
+        },
     }
     defer fake_close_watcher_quiet(move watcher)
 
@@ -825,9 +823,12 @@ priv fn run_fake_daemon(args: [std.bytes.Bytes]) -> u8 needs {
     } catch {
         std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
     }
-    if listener_registered is .Err(_) {
-        say_err("fake-daemon: cannot watch socket")
-        return 1u8
+    match listener_registered {
+        .Ok(_) => (),
+        .Err(error) => {
+            say_err("fake-daemon: cannot watch socket: ${std.text.show(error)}")
+            return 1u8
+        },
     }
     if std.sys.Signals.poll_fd(watcher) is .Some(signal_fd) {
         let signal_registered: Result<(), std.sys.IoError> = try {
@@ -841,9 +842,12 @@ priv fn run_fake_daemon(args: [std.bytes.Bytes]) -> u8 needs {
         } catch {
             std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
         }
-        if signal_registered is .Err(_) {
-            say_err("fake-daemon: cannot watch signals")
-            return 1u8
+        match signal_registered {
+            .Ok(_) => (),
+            .Err(error) => {
+                say_err("fake-daemon: cannot watch signals: ${std.text.show(error)}")
+                return 1u8
+            },
         }
     }
     let entries: Vec<procheiro_core.Entry> = fake_entries()

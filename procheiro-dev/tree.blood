@@ -7,6 +7,13 @@ priv extern service PosixFs {
     fn symlink(target: std.ffi.CStr, link: std.ffi.CStr) -> i32 fails { std.os.Errno } = "symlink"
 }
 
+/// Whether a recursive copy keeps or skips `.blood` staging directories.
+@derive(Copy)
+priv enum BloodDirs {
+    Include
+    Skip
+}
+
 priv fn chmod_os(path: std.path.OsPath, mode: u32) -> Result<(), std.sys.IoError> needs { PosixFs } {
     let label: str = std.path.OsPath.display_safe(path)
     provide { std.mem.Arena } {
@@ -83,50 +90,50 @@ priv fn stat_os_optional(path: std.path.OsPath) -> Result<Option<std.sys.Stat>, 
 }
 
 priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
-    let st_opt: Result<Option<std.sys.Stat>, std.sys.IoError> = try {
-        .Ok(stat_follow_os_optional(std.path.OsPath.from_str(path))?)
+    let st_opt: Option<std.sys.Stat> = try {
+        stat_follow_os_optional(std.path.OsPath.from_str(path))?
     } catch {
-        std.sys.IoError { .. } => .Ok(.None),
+        std.sys.IoError { .. } => .None,
     }
     match st_opt {
-        .Ok(.Some(st)) => st.kind is std.sys.FileKind.File,
-        .Ok(.None) | .Err(_) => false,
+        .Some(st) => st.kind is std.sys.FileKind.File,
+        .None => false,
     }
 }
 
 priv fn dir_exists(path: str) -> bool needs { std.sys.Fs } {
-    let st_opt: Result<Option<std.sys.Stat>, std.sys.IoError> = try {
-        .Ok(stat_follow_os_optional(std.path.OsPath.from_str(path))?)
+    let st_opt: Option<std.sys.Stat> = try {
+        stat_follow_os_optional(std.path.OsPath.from_str(path))?
     } catch {
-        std.sys.IoError { .. } => .Ok(.None),
+        std.sys.IoError { .. } => .None,
     }
     match st_opt {
-        .Ok(.Some(st)) => st.kind is std.sys.FileKind.Dir,
-        .Ok(.None) | .Err(_) => false,
+        .Some(st) => st.kind is std.sys.FileKind.Dir,
+        .None => false,
     }
 }
 
 priv fn is_executable_file(path: str) -> bool needs { std.sys.Fs } {
-    let st_opt: Result<Option<std.sys.Stat>, std.sys.IoError> = try {
-        .Ok(stat_follow_os_optional(std.path.OsPath.from_str(path))?)
+    let st_opt: Option<std.sys.Stat> = try {
+        stat_follow_os_optional(std.path.OsPath.from_str(path))?
     } catch {
-        std.sys.IoError { .. } => .Ok(.None),
+        std.sys.IoError { .. } => .None,
     }
     match st_opt {
-        .Ok(.Some(stat)) => stat.kind is std.sys.FileKind.File && (stat.mode.to_u64() & 0o111u64) != 0u64,
-        .Ok(.None) | .Err(_) => false,
+        .Some(stat) => stat.kind is std.sys.FileKind.File && (stat.mode.to_u64() & 0o111u64) != 0u64,
+        .None => false,
     }
 }
 
 priv fn is_socket_path(path: str) -> bool needs { std.sys.Fs } {
-    let st_opt: Result<Option<std.sys.Stat>, std.sys.IoError> = try {
-        .Ok(stat_os_optional(std.path.OsPath.from_str(path))?)
+    let st_opt: Option<std.sys.Stat> = try {
+        stat_os_optional(std.path.OsPath.from_str(path))?
     } catch {
-        std.sys.IoError { .. } => .Ok(.None),
+        std.sys.IoError { .. } => .None,
     }
     match st_opt {
-        .Ok(.Some(stat)) => (stat.mode.to_u64() & 0o170000u64) == 0o140000u64,
-        .Ok(.None) | .Err(_) => false,
+        .Some(stat) => (stat.mode.to_u64() & 0o170000u64) == 0o140000u64,
+        .None => false,
     }
 }
 
@@ -328,7 +335,7 @@ priv fn symlink_os(target: [u8], link: std.path.OsPath) needs { PosixFs } fails 
 priv fn copy_tree(
     src: std.path.OsPath,
     dst: std.path.OsPath,
-    skip_blood: bool,
+    blood_dirs: BloodDirs,
 ) needs { std.sys.Fs, std.os.Libc, PosixFs } fails { std.sys.IoError } {
     let stat: std.sys.Stat = std.sys.Fs.stat_os(src)?
     match stat.kind {
@@ -339,10 +346,10 @@ priv fn copy_tree(
                 let .Some(name_bytes) = name_opt else {
                     fail std.sys.io(std.sys.IoKind.Invalid, child.display_safe())
                 }
-                if skip_blood && std.bytes.eq(name_bytes, ".blood") {
+                if blood_dirs is .Skip && std.bytes.eq(name_bytes, ".blood") {
                     continue
                 }
-                copy_tree(child, dst.join(name_bytes), skip_blood)?
+                copy_tree(child, dst.join(name_bytes), blood_dirs)?
             }
         },
         .File => {

@@ -111,6 +111,16 @@ priv fn repo_root() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     }
 }
 
+priv fn require_repo() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    match repo_root() {
+        .Some(root) => .Some(root),
+        .None => {
+            say_err("cannot locate Procheiro repository root (run inside the repo or set PROCHEIRO_REPO_ROOT)")
+            .None
+        },
+    }
+}
+
 priv fn build_temp_base() -> str needs { std.sys.Env } {
     let tmpdir: str = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
     let configured: Option<str> = std.sys.Env.var_non_empty("PROCHEIRO_BUILD_TMP")

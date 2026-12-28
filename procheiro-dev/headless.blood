@@ -91,19 +91,19 @@ priv fn scripted_execute(
     remove_path_best_effort(client_log)
     remove_path_best_effort(out_path)
     let server_cmd: std.sys.Command = make_command(compositor_bin, ["wayland-1", scenario.clone()])
-    let server_env: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), false, .Normal, "pixman", "1")
+    let server_env: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), .Attached, .Normal, "pixman", "1")
     server_cmd.env = .Some(server_env)
-    let spawned: Result<std.sys.IoChild, std.sys.IoError> = spawn_redirect(server_cmd, srv_log, true, "")
+    let spawned: Result<std.sys.IoChild, std.sys.IoError> = spawn_redirect(server_cmd, srv_log, .Merged, "")
     let child: std.sys.IoChild = match spawned {
         .Ok(value) => value,
-        .Err(_) => return ScriptedRun {
+        .Err(error) => return ScriptedRun {
             rc: 127u8
-            failure: .Some("fake compositor socket for ${scenario}")
+            failure: .Some("cannot start fake compositor for ${scenario}: ${std.text.show(error)}")
             stop_code: .None
         },
     }
     if !wait_for_socket(socket_path, 50u64, 50i64, watcher, mut stop) {
-        let _ = terminate_child(move child, watcher, mut stop, 2_000_000_000u64)
+        terminate_child_cleanup("fake compositor", move child, watcher, mut stop, 2_000_000_000u64)
         if stop_code(watcher, mut stop) is .Some(code) {
             return ScriptedRun { rc: code, failure: .None, stop_code: .Some(code) }
         }
@@ -114,18 +114,25 @@ priv fn scripted_execute(
         }
     }
     let harness_cmd: std.sys.Command = make_command(harness_bin, args)
-    let harness_env: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), false, .Harness, "pixman", "1")
+    let harness_env: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), .Attached, .Harness, "pixman", "1")
     harness_cmd.env = .Some(harness_env)
     harness_cmd.stdout = std.sys.Stream.File { path: client_log.clone(), append: false }
     harness_cmd.stderr = std.sys.Stream.MergeStdout
-    let result: RunResult = run_captured_watched(harness_cmd, watcher, mut stop)
-    let _ = terminate_child(move child, watcher, mut stop, 2_000_000_000u64)
+    let result: Result<RunResult, std.sys.IoError> = run_captured_watched(harness_cmd, watcher, mut stop)
+    terminate_child_cleanup("fake compositor", move child, watcher, mut stop, 2_000_000_000u64)
     remove_path_best_effort(socket_path)
     let interrupted: Option<u8> = stop_code(watcher, mut stop)
     if interrupted is .Some(code) {
         ScriptedRun { rc: code, failure: .None, stop_code: .Some(code) }
     } else {
-        ScriptedRun { rc: result.code, failure: .None, stop_code: .None }
+        match result {
+            .Ok(value) => ScriptedRun { rc: value.code, failure: .None, stop_code: .None },
+            .Err(error) => ScriptedRun {
+                rc: 127u8
+                failure: .Some("harness command failed for ${scenario}: ${std.text.show(error)}")
+                stop_code: .None
+            },
+        }
     }
 }
 
@@ -165,10 +172,12 @@ priv fn run_scripted_harness(
         },
     }
     defer remove_tree_force(std.path.OsPath.from_str(tmp))
-    let dirs_opt: Option<SandboxDirs> = make_sandbox_dirs(tmp)
-    let .Some(dirs) = dirs_opt else {
-        say_err("cannot create scripted harness runtime directory")
-        return 1u8
+    let dirs: SandboxDirs = match make_sandbox_dirs(tmp) {
+        .Ok(value) => value,
+        .Err(error) => {
+            say_err("cannot create scripted harness runtime directory: ${std.text.show(error)}")
+            return 1u8
+        },
     }
     let dynamic_expected: str = std.path.join(tmp, "dynamic.expected")
     let boundary_expected: str = std.path.join(tmp, "boundary.expected")
@@ -179,9 +188,12 @@ priv fn run_scripted_harness(
     } catch {
         std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
     }
-    if fixture_ok is .Err(_) {
-        say_err("cannot write scripted harness fixtures")
-        return 1u8
+    match fixture_ok {
+        .Ok(_) => (),
+        .Err(error) => {
+            say_err("cannot write scripted harness fixtures: ${std.text.show(error)}")
+            return 1u8
+        },
     }
     let compositor_bin: str = std.path.join(tmp, "procheiro-compositor")
     let built: u8 = build_compositor(repo, std.path.OsPath.from_str(compositor_bin), watcher, mut stop)
@@ -404,7 +416,7 @@ priv fn run_scripted_harness(
     0u8
 }
 
-priv fn make_sandbox_dirs(base: str) -> Option<SandboxDirs> needs { std.sys.Fs } {
+priv fn make_sandbox_dirs(base: str) -> Result<SandboxDirs, std.sys.IoError> needs { std.sys.Fs } {
     let run: str = std.path.join(base, "run")
     let state: str = std.path.join(base, "state")
     let config: str = std.path.join(base, "config")
@@ -423,10 +435,10 @@ priv fn make_sandbox_dirs(base: str) -> Option<SandboxDirs> needs { std.sys.Fs }
         }
         match created {
             .Ok(_) => (),
-            .Err(_) => return .None,
+            .Err(error) => return .Err(error),
         }
     }
-    .Some(SandboxDirs { run, state, config, home, cache })
+    .Ok(SandboxDirs { run, state, config, home, cache })
 }
 
 priv fn run_sway_harness_cmd(
@@ -436,13 +448,16 @@ priv fn run_sway_harness_cmd(
     log_path: str,
     watcher: std.sys.SignalWatcher,
     mut stop: StopState,
-) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Clock } {
+) -> Result<u8, std.sys.IoError> needs { std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Clock } {
     let cmd: std.sys.Command = make_command(harness_bin, args)
-    let env_entries: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), false, .Harness, "pixman", "1")
+    let env_entries: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), .Attached, .Harness, "pixman", "1")
     cmd.env = .Some(env_entries)
     cmd.stdout = std.sys.Stream.File { path: log_path.clone(), append: false }
     cmd.stderr = std.sys.Stream.MergeStdout
-    run_captured_watched(cmd, watcher, mut stop).code
+    match run_captured_watched(cmd, watcher, mut stop) {
+        .Ok(result) => .Ok(result.code),
+        .Err(error) => .Err(error),
+    }
 }
 
 priv fn spawn_sway_writer(
@@ -452,9 +467,9 @@ priv fn spawn_sway_writer(
     log_path: str,
 ) -> Result<std.sys.IoChild, std.sys.IoError> needs { std.sys.Env, std.sys.Process } {
     let cmd: std.sys.Command = make_command(harness_bin, args)
-    let env_entries: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), false, .Harness, "pixman", "1")
+    let env_entries: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), .Attached, .Harness, "pixman", "1")
     cmd.env = .Some(env_entries)
-    spawn_redirect(cmd, log_path, true, "")
+    spawn_redirect(cmd, log_path, .Merged, "")
 }
 
 priv fn run_wl_paste(
@@ -464,13 +479,16 @@ priv fn run_wl_paste(
     dirs: SandboxDirs,
     watcher: std.sys.SignalWatcher,
     mut stop: StopState,
-) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Clock } {
+) -> Result<u8, std.sys.IoError> needs { std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Clock } {
     let cmd: std.sys.Command = make_command("wl-paste", ["--no-newline", "--type", mime.clone()])
-    let env_entries: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), false, .Normal, "pixman", "1")
+    let env_entries: Vec<str> = sandbox_env_default(dirs, .Some("wayland-1"), .Attached, .Normal, "pixman", "1")
     cmd.env = .Some(env_entries)
     cmd.stdout = std.sys.Stream.File { path: out_path.clone(), append: false }
     cmd.stderr = std.sys.Stream.File { path: err_path.clone(), append: false }
-    run_captured_watched(cmd, watcher, mut stop).code
+    match run_captured_watched(cmd, watcher, mut stop) {
+        .Ok(result) => .Ok(result.code),
+        .Err(error) => .Err(error),
+    }
 }
 
 priv fn sway_restore_args(spec: RestoreSpec) -> Vec<str> {
@@ -529,7 +547,7 @@ priv fn run_sway_roundtrip(
     )
     let writer: std.sys.IoChild = match writer_spawn {
         .Ok(child) => child,
-        .Err(_) => return .Some("${name} writer spawn failed"),
+        .Err(error) => return .Some("${name} writer spawn failed: ${std.text.show(error)}"),
     }
     std.time.sleep(std.time.millis(300i64))
     let reader_args: Vec<str> = Vec.with_capacity<str>(8u64)
@@ -542,9 +560,21 @@ priv fn run_sway_roundtrip(
     reader_args.push("1048576")
     reader_args.push("--out")
     reader_args.push(out_path.clone())
-    let r_rc: u8 = run_sway_harness_cmd(harness_bin, reader_args.view_of(), dirs, r_log, watcher, mut stop)
-    let p_rc: u8 = run_wl_paste(mime, pasted_path, paste_err, dirs, watcher, mut stop)
-    let w_rc: u8 = wait_child(move writer, watcher, mut stop, 10_000_000_000u64)
+    let r_outcome: Result<u8, std.sys.IoError> = run_sway_harness_cmd(harness_bin, reader_args.view_of(), dirs, r_log, watcher, mut stop)
+    let p_outcome: Result<u8, std.sys.IoError> = run_wl_paste(mime, pasted_path, paste_err, dirs, watcher, mut stop)
+    let w_outcome: Result<u8, std.sys.IoError> = wait_child(move writer, watcher, mut stop, 10_000_000_000u64)
+    let r_rc: u8 = match r_outcome {
+        .Ok(value) => value,
+        .Err(error) => return .Some("${name} capture process failed: ${std.text.show(error)}"),
+    }
+    let p_rc: u8 = match p_outcome {
+        .Ok(value) => value,
+        .Err(error) => return .Some("${name} wl-paste process failed: ${std.text.show(error)}"),
+    }
+    let w_rc: u8 = match w_outcome {
+        .Ok(value) => value,
+        .Err(error) => return .Some("${name} writer wait failed: ${std.text.show(error)}"),
+    }
     if !file_contains(w_log, "connected protocol=${expected_proto}") {
         return .Some("${name} writer protocol")
     }
@@ -720,7 +750,7 @@ priv fn run_sway_cases(
     )
     let writer: std.sys.IoChild = match writer_spawn {
         .Ok(child) => child,
-        .Err(_) => return .Some("blocked MIME skip writer spawn failed"),
+        .Err(error) => return .Some("blocked MIME skip writer spawn failed: ${std.text.show(error)}"),
     }
     std.time.sleep(std.time.millis(300i64))
     let reader_args: Vec<str> = Vec.with_capacity<str>(12u64)
@@ -735,8 +765,17 @@ priv fn run_sway_cases(
     reader_args.push("application/x-procheiro-blocked")
     reader_args.push("--out")
     reader_args.push(out_path.clone())
-    let r_rc: u8 = run_sway_harness_cmd(harness_bin, reader_args.view_of(), dirs, r_log, watcher, mut stop)
-    let w_rc: u8 = wait_child(move writer, watcher, mut stop, 10_000_000_000u64)
+    let r_rc: u8 = match run_sway_harness_cmd(harness_bin, reader_args.view_of(), dirs, r_log, watcher, mut stop) {
+        .Ok(value) => value,
+        .Err(error) => {
+            terminate_child_cleanup("blocked MIME writer", move writer, watcher, mut stop, 2_000_000_000u64)
+            return .Some("blocked MIME skip reader process failed: ${std.text.show(error)}")
+        },
+    }
+    let w_rc: u8 = match wait_child(move writer, watcher, mut stop, 10_000_000_000u64) {
+        .Ok(value) => value,
+        .Err(error) => return .Some("blocked MIME skip writer wait failed: ${std.text.show(error)}"),
+    }
     if r_rc != 10u8 {
         return .Some("blocked MIME skip expected skip exit, got ${r_rc}")
     }
@@ -765,7 +804,7 @@ priv fn run_sway_cases(
     )
     let w1: std.sys.IoChild = match w1_spawn {
         .Ok(child) => child,
-        .Err(_) => return .Some("cancellation first writer spawn failed"),
+        .Err(error) => return .Some("cancellation first writer spawn failed: ${std.text.show(error)}"),
     }
     std.time.sleep(std.time.millis(300i64))
     let w2_args: Vec<str> = sway_restore_args(RestoreSpec { proto: "auto", mime: "text/plain;charset=utf-8", flag: "--text", value: "second source", duration_ms: "700" })
@@ -774,13 +813,25 @@ priv fn run_sway_cases(
     )
     let w2: std.sys.IoChild = match w2_spawn {
         .Ok(child) => child,
-        .Err(_) => {
-            let _ = wait_child(move w1, watcher, mut stop, 10_000_000_000u64)
-            return .Some("cancellation second writer spawn failed")
+        .Err(error) => {
+            match wait_child(move w1, watcher, mut stop, 10_000_000_000u64) {
+                .Ok(_) => (),
+                .Err(cleanup_error) => say_err("cancellation first writer cleanup failed: ${std.text.show(cleanup_error)}"),
+            }
+            return .Some("cancellation second writer spawn failed: ${std.text.show(error)}")
         },
     }
-    let w2_rc: u8 = wait_child(move w2, watcher, mut stop, 10_000_000_000u64)
-    let w1_rc: u8 = wait_child(move w1, watcher, mut stop, 10_000_000_000u64)
+    let w2_rc: u8 = match wait_child(move w2, watcher, mut stop, 10_000_000_000u64) {
+        .Ok(value) => value,
+        .Err(error) => {
+            terminate_child_cleanup("cancellation first writer", move w1, watcher, mut stop, 2_000_000_000u64)
+            return .Some("cancellation second writer wait failed: ${std.text.show(error)}")
+        },
+    }
+    let w1_rc: u8 = match wait_child(move w1, watcher, mut stop, 10_000_000_000u64) {
+        .Ok(value) => value,
+        .Err(error) => return .Some("cancellation first writer wait failed: ${std.text.show(error)}"),
+    }
     if w2_rc != 0u8 {
         return .Some("cancellation second writer exit ${w2_rc}")
     }
@@ -807,7 +858,7 @@ priv fn run_sway_cases(
     )
     let writer: std.sys.IoChild = match writer_spawn {
         .Ok(child) => child,
-        .Err(_) => return .Some("capture bound writer spawn failed"),
+        .Err(error) => return .Some("capture bound writer spawn failed: ${std.text.show(error)}"),
     }
     std.time.sleep(std.time.millis(300i64))
     let bound_reader_args: Vec<str> = Vec.with_capacity<str>(10u64)
@@ -820,8 +871,17 @@ priv fn run_sway_cases(
     bound_reader_args.push("32")
     bound_reader_args.push("--out")
     bound_reader_args.push(out_path.clone())
-    let r_rc: u8 = run_sway_harness_cmd(harness_bin, bound_reader_args.view_of(), dirs, r_log, watcher, mut stop)
-    let w_rc: u8 = wait_child(move writer, watcher, mut stop, 10_000_000_000u64)
+    let r_rc: u8 = match run_sway_harness_cmd(harness_bin, bound_reader_args.view_of(), dirs, r_log, watcher, mut stop) {
+        .Ok(value) => value,
+        .Err(error) => {
+            terminate_child_cleanup("capture bound writer", move writer, watcher, mut stop, 2_000_000_000u64)
+            return .Some("capture bound reader process failed: ${std.text.show(error)}")
+        },
+    }
+    let w_rc: u8 = match wait_child(move writer, watcher, mut stop, 10_000_000_000u64) {
+        .Ok(value) => value,
+        .Err(error) => return .Some("capture bound writer wait failed: ${std.text.show(error)}"),
+    }
     if r_rc != 1u8 {
         return .Some("capture bound expected failure exit, got ${r_rc}")
     }
@@ -881,10 +941,12 @@ priv fn run_sway_harness(
         },
     }
     defer remove_tree_force(std.path.OsPath.from_str(tmp))
-    let dirs_opt: Option<SandboxDirs> = make_sandbox_dirs(tmp)
-    let .Some(dirs) = dirs_opt else {
-        say_err("cannot create headless harness runtime directory")
-        return 1u8
+    let dirs: SandboxDirs = match make_sandbox_dirs(tmp) {
+        .Ok(value) => value,
+        .Err(error) => {
+            say_err("cannot create headless harness runtime directory: ${std.text.show(error)}")
+            return 1u8
+        },
     }
     let sway_conf: str = "output HEADLESS-1 {\n  bg #000000 solid_color\n}\n"
     let tiny_opt: Option<Vec<u8>> = try {
@@ -892,7 +954,13 @@ priv fn run_sway_harness(
     } catch {
         std.Malformed { .. } => .None,
     }
-    let tiny_bytes: Vec<u8> = tiny_opt ?? Vec.new<u8>()
+    let tiny_bytes: Vec<u8> = match tiny_opt {
+        .Some(value) => value,
+        .None => {
+            say_err("cannot decode headless harness tiny PNG fixture")
+            return 1u8
+        },
+    }
     let long_text: str = std.text.repeat("0123456789", 10u64)
     let fixtures: Result<(), std.sys.IoError> = try {
         write_text_file(std.path.join(tmp, "sway.conf"), sway_conf)?
@@ -905,25 +973,28 @@ priv fn run_sway_harness(
     } catch {
         std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
     }
-    if fixtures is .Err(_) {
-        say_err("cannot write headless harness fixtures")
-        return 1u8
+    match fixtures {
+        .Ok(_) => (),
+        .Err(error) => {
+            say_err("cannot write headless harness fixtures: ${std.text.show(error)}")
+            return 1u8
+        },
     }
     let sway_log: str = std.path.join(tmp, "sway.log")
     let sway_cmd: std.sys.Command = make_command("sway", ["-c", std.path.join(tmp, "sway.conf")])
-    let sway_env: Vec<str> = sandbox_env_default(dirs, .None, true, .Normal, "pixman", "1")
+    let sway_env: Vec<str> = sandbox_env_default(dirs, .None, .Headless, .Normal, "pixman", "1")
     sway_cmd.env = .Some(sway_env)
-    let sway_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_redirect(sway_cmd, sway_log, true, "")
+    let sway_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_redirect(sway_cmd, sway_log, .Merged, "")
     let sway_child: std.sys.IoChild = match sway_spawn {
         .Ok(child) => child,
         .Err(error) => {
-            say_err("cannot start headless sway: ${std.sys.IoKind.message(error.kind)}")
+            say_err("cannot start headless sway: ${std.text.show(error)}")
             return 1u8
         },
     }
     let socket_path: str = std.path.join(dirs.run, "wayland-1")
     if !wait_for_socket(socket_path, 50u64, 100i64, watcher, mut stop) {
-        let _ = terminate_child(move sway_child, watcher, mut stop, 2_000_000_000u64)
+        terminate_child_cleanup("headless sway", move sway_child, watcher, mut stop, 2_000_000_000u64)
         if stop_code(watcher, mut stop) is .Some(code) {
             return code
         }
@@ -932,7 +1003,7 @@ priv fn run_sway_harness(
         return 1u8
     }
     let failure: Option<str> = run_sway_cases(tmp, harness_bin, dirs, watcher, mut stop)
-    let _ = terminate_child(move sway_child, watcher, mut stop, 2_000_000_000u64)
+    terminate_child_cleanup("headless sway", move sway_child, watcher, mut stop, 2_000_000_000u64)
     if stop_code(watcher, mut stop) is .Some(code) {
         return code
     }
@@ -991,7 +1062,7 @@ priv fn cmd_headless(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
             repo,
             options,
             std.path.OsPath.from_str(target),
-            false,
+            .Quiet,
             watcher,
             mut stop,
         )

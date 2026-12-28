@@ -61,20 +61,20 @@ test "gallery manifest parser accepts valid lines and rejects malformed entries"
     assert procheiro_core.parse_gallery_manifest("01-empty 720 480 1").is_none()
 
     assert match procheiro_core.validate_gallery_manifest_text("01-empty w 480 1 empty") {
-        .Err(error) if error.message == "gallery manifest invalid width for 01-empty: w" && error.kind is .InvalidWidth => true,
-        _ => false,
+        .Ok(_) => false,
+        .Err(error) => error.message == "gallery manifest invalid width for 01-empty: w" && error.kind is .InvalidWidth,
     }
     assert match procheiro_core.validate_gallery_manifest_text("01-empty 0 480 1 empty") {
-        .Err(error) if error.message == "gallery manifest width must be positive for 01-empty" && error.kind is .ZeroWidth => true,
-        _ => false,
+        .Ok(_) => false,
+        .Err(error) => error.message == "gallery manifest width must be positive for 01-empty" && error.kind is .ZeroWidth,
     }
     assert match procheiro_core.validate_gallery_manifest_text("01-empty 720 480 9 empty") {
-        .Err(error) if error.message == "gallery manifest invalid scale for 01-empty: 9" && error.kind is .InvalidScale => true,
-        _ => false,
+        .Ok(_) => false,
+        .Err(error) => error.message == "gallery manifest invalid scale for 01-empty: 9" && error.kind is .InvalidScale,
     }
     assert match procheiro_core.validate_gallery_manifest_text("01-empty 720 480 1") {
-        .Err(error) if error.message.starts_with("gallery manifest malformed entry:") && error.kind is .ManifestMalformed => true,
-        _ => false,
+        .Ok(_) => false,
+        .Err(error) => error.message.starts_with("gallery manifest malformed entry:") && error.kind is .ManifestMalformed,
     }
 }
 

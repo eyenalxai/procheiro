@@ -45,8 +45,10 @@ priv fn preview_error_text(args: [str]) -> str {
 priv fn preview_usage_only(args: [str]) -> bool {
     let bytes: Vec<std.bytes.Bytes> = bytes_args(args)
     match parse_preview_options(bytes.view_of()) {
+        .Ok(_) => false,
         .Err(.Usage) => true,
-        _ => false,
+        .Err(.Message { .. }) => false,
+        .Err(.Conflict { .. }) => false,
     }
 }
 
@@ -54,7 +56,8 @@ test "preview argument parser enforces size forms and legacy errors" {
     let empty: Vec<std.bytes.Bytes> = bytes_args([])
     let defaults = match parse_preview_options(empty.view_of()) {
         .Ok(value) => value,
-        .Err(_) => {
+        .Err(error) => {
+            let _ = error
             assert false
             PreviewOptions { out: .None, picker_width: 0u32, picker_height: 0u32, explicit_size: false, type_text: .None, key: .None, help: false }
         },
@@ -67,7 +70,8 @@ test "preview argument parser enforces size forms and legacy errors" {
     let sized_args: Vec<std.bytes.Bytes> = bytes_args(["--size", "0320x0280", "-o", "out.png", "--type", "git", "--key", "F1"])
     let sized = match parse_preview_options(sized_args.view_of()) {
         .Ok(value) => value,
-        .Err(_) => {
+        .Err(error) => {
+            let _ = error
             assert false
             defaults
         },
@@ -82,7 +86,8 @@ test "preview argument parser enforces size forms and legacy errors" {
     let dims_args: Vec<std.bytes.Bytes> = bytes_args(["--width", "1024", "--height", "768", "--key", "F1"])
     let dims = match parse_preview_options(dims_args.view_of()) {
         .Ok(value) => value,
-        .Err(_) => {
+        .Err(error) => {
+            let _ = error
             assert false
             defaults
         },
@@ -106,7 +111,8 @@ test "preview argument parser enforces size forms and legacy errors" {
     let help_args: Vec<std.bytes.Bytes> = bytes_args(["--help", "--bogus"])
     let help = match parse_preview_options(help_args.view_of()) {
         .Ok(value) => value,
-        .Err(_) => {
+        .Err(error) => {
+            let _ = error
             assert false
             defaults
         },
@@ -127,8 +133,10 @@ priv fn build_error_text(args: [str]) -> str {
 priv fn build_error_is_conflict(args: [str], expected: str) -> bool {
     let bytes: Vec<std.bytes.Bytes> = bytes_args(args)
     match parse_build_options(bytes.view_of()) {
+        .Ok(_) => false,
+        .Err(.Usage) => false,
+        .Err(.Message { .. }) => false,
         .Err(.Conflict { message }) => message == expected,
-        _ => false,
     }
 }
 
@@ -146,12 +154,18 @@ test "build argument parser preserves conflict and usage errors" {
     assert build_error_is_conflict(["--gallery", "-o", "out"], "-o cannot be used with --gallery; set PROCHEIRO_GALLERY_OUT instead")
     assert build_error_is_conflict(["--check", "-o", "out"], "-o cannot be used with --check")
     let missing_out: Vec<std.bytes.Bytes> = bytes_args(["-o"])
-    assert match parse_build_options(missing_out.view_of()) { .Err(.Usage) => true, _ => false }
+    assert match parse_build_options(missing_out.view_of()) {
+        .Ok(_) => false,
+        .Err(.Usage) => true,
+        .Err(.Message { .. }) => false,
+        .Err(.Conflict { .. }) => false,
+    }
     assert build_error_is_conflict(["-o", "bin/procheiro", "--verify", "--compositor"], "--compositor cannot be combined with --check, --verify, or --gallery")
     let ok_args: Vec<std.bytes.Bytes> = bytes_args(["-o", "bin/procheiro", "--verify"])
     let ok = match parse_build_options(ok_args.view_of()) {
         .Ok(value) => value,
-        .Err(_) => {
+        .Err(error) => {
+            let _ = error
             assert false
             BuildOptions { out: .None, check: false, verify: false, gallery: false, compositor: false, help: false }
         },
@@ -159,16 +173,33 @@ test "build argument parser preserves conflict and usage errors" {
     assert ok.verify
     assert ok.out == .Some(std.path.OsPath.from_str("bin/procheiro"))
     let empty_gallery: Vec<std.bytes.Bytes> = bytes_args([])
-    assert match parse_gallery_out(empty_gallery.view_of()) { .Ok(value) => value is .None, .Err(_) => false }
+    assert match parse_gallery_out(empty_gallery.view_of()) {
+        .Ok(value) => value is .None,
+        .Err(.Usage) => false,
+        .Err(.Message { .. }) => false,
+        .Err(.Conflict { .. }) => false,
+    }
     let gallery_args: Vec<std.bytes.Bytes> = bytes_args(["-o", "dir"])
     assert match parse_gallery_out(gallery_args.view_of()) {
         .Ok(value) => value == .Some(std.path.OsPath.from_str("dir")),
-        .Err(_) => false,
+        .Err(.Usage) => false,
+        .Err(.Message { .. }) => false,
+        .Err(.Conflict { .. }) => false,
     }
     let missing_gallery: Vec<std.bytes.Bytes> = bytes_args(["-o"])
-    assert match parse_gallery_out(missing_gallery.view_of()) { .Err(.Usage) => true, _ => false }
+    assert match parse_gallery_out(missing_gallery.view_of()) {
+        .Ok(_) => false,
+        .Err(.Usage) => true,
+        .Err(.Message { .. }) => false,
+        .Err(.Conflict { .. }) => false,
+    }
     let bad_gallery: Vec<std.bytes.Bytes> = bytes_args(["dir"])
-    assert match parse_gallery_out(bad_gallery.view_of()) { .Err(.Usage) => true, _ => false }
+    assert match parse_gallery_out(bad_gallery.view_of()) {
+        .Ok(_) => false,
+        .Err(.Usage) => true,
+        .Err(.Message { .. }) => false,
+        .Err(.Conflict { .. }) => false,
+    }
 }
 
 test "picker trace parser validates fields structurally without regex" {
@@ -206,6 +237,75 @@ test "json spacing matches python-style command log separators" {
     let already = "{\"a\": 1, \"b\": 2}"
     assert space_json(already) == already
     assert space_json("{\"s\":\"a,b:c\"}") == "{\"s\": \"a,b:c\"}"
+}
+
+priv fn bytes_with_tail(prefix: str, tail: [u8]) -> std.bytes.Bytes {
+    let out: Vec<u8> = Vec.with_capacity<u8>(prefix.len + tail.len())
+    for b in std.bytes.of_str(prefix) {
+        out.push(b)
+    }
+    for b in tail {
+        out.push(b)
+    }
+    std.bytes.Bytes.from_vec(move out)
+}
+
+test "preview and build parsers keep raw non-UTF-8 paths distinct from U+FFFD" {
+    let raw_arg: std.bytes.Bytes = bytes_with_tail("out-", [255u8, 46u8, 112u8, 110u8, 103u8])
+    let replacement_arg: std.bytes.Bytes = bytes_with_tail("out-", [239u8, 191u8, 189u8, 46u8, 112u8, 110u8, 103u8])
+    let preview_args: Vec<std.bytes.Bytes> = Vec.with_capacity<std.bytes.Bytes>(2u64)
+    preview_args.push(bytes_with_tail("-", [111u8]))
+    preview_args.push(raw_arg.clone())
+    let preview = match parse_preview_options(preview_args.view_of()) {
+        .Ok(value) => value,
+        .Err(error) => {
+            let _ = error
+            assert false
+            return
+        },
+    }
+    let .Some(preview_out) = preview.out else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(preview_out.view_of(), raw_arg.view_of())
+    assert !std.bytes.eq(preview_out.view_of(), replacement_arg.view_of())
+
+    let build_args: Vec<std.bytes.Bytes> = Vec.with_capacity<std.bytes.Bytes>(2u64)
+    build_args.push(bytes_with_tail("-", [111u8]))
+    build_args.push(replacement_arg.clone())
+    let build = match parse_build_options(build_args.view_of()) {
+        .Ok(value) => value,
+        .Err(error) => {
+            let _ = error
+            assert false
+            return
+        },
+    }
+    let .Some(build_out) = build.out else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(build_out.view_of(), replacement_arg.view_of())
+    assert !std.bytes.eq(build_out.view_of(), raw_arg.view_of())
+
+    let gallery_args: Vec<std.bytes.Bytes> = Vec.with_capacity<std.bytes.Bytes>(2u64)
+    gallery_args.push(bytes_with_tail("-", [111u8]))
+    gallery_args.push(raw_arg.clone())
+    let gallery = match parse_gallery_out(gallery_args.view_of()) {
+        .Ok(value) => value,
+        .Err(error) => {
+            let _ = error
+            assert false
+            return
+        },
+    }
+    let .Some(gallery_out) = gallery else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(gallery_out.view_of(), raw_arg.view_of())
+    assert !std.bytes.eq(gallery_out.view_of(), replacement_arg.view_of())
 }
 
 test "build argument error reporting keeps conflicts separate from usage" {

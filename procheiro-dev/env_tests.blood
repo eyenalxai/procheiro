@@ -32,13 +32,13 @@ test "sandbox environment pairs apply typed mode and explicit overrides" {
         home: "/tmp/home"
         cache: "/tmp/cache"
     }
-    let pairs: Vec<(str, str)> = sandbox_env_pairs(dirs, .Some("wayland-1"), true, .Normal, "pixman", "1", [])
+    let pairs: Vec<(str, str)> = sandbox_env_pairs(dirs, .Some("wayland-1"), .Headless, .Normal, "pixman", "1", [])
     let joined: str = std.text.join(pairs_keys_values(pairs), "\n")
     assert joined.contains("XDG_RUNTIME_DIR=/tmp/run")
     assert joined.contains("WAYLAND_DISPLAY=wayland-1")
     assert joined.contains("WLR_BACKENDS=headless")
     assert !joined.contains("PROCHEIRO_HARNESS_MODE")
-    let harness_pairs: Vec<(str, str)> = sandbox_env_pairs(dirs, .None, false, .Harness, "pixman", "1", [])
+    let harness_pairs: Vec<(str, str)> = sandbox_env_pairs(dirs, .None, .Attached, .Harness, "pixman", "1", [])
     let harness_joined: str = std.text.join(pairs_keys_values(harness_pairs), "\n")
     assert harness_joined.contains("PROCHEIRO_HARNESS_MODE=1")
     assert !harness_joined.contains("WAYLAND_DISPLAY=")
@@ -95,7 +95,7 @@ test "sandbox environment entries strip ambient PROCHEIRO picker controls" {
         cache: "/tmp/cache"
     }
     provide { std.sys.Env.Fixed(move map) } {
-        let entries: Vec<str> = sandbox_env_entries(dirs, .Some("wayland-1"), true, .Normal, "pixman", "1", [])
+        let entries: Vec<str> = sandbox_env_entries(dirs, .Some("wayland-1"), .Headless, .Normal, "pixman", "1", [])
         let all: str = env_text(entries)
         assert all.contains("WAYLAND_DISPLAY=wayland-1")
         assert !all.contains("PROCHEIRO_HARNESS_MODE=")

@@ -5,6 +5,7 @@ namespace procheiro_dev
 /// Typed failure from parsing, navigating, asserting, or polling JSON documents.
 @derive(std.Eq, Show)
 priv enum JsonCheckError {
+    Io { priv kind: std.sys.IoKind, priv path: str }
     Parse { priv message: str }
     Missing { priv field: str }
     Type { priv field: str, priv expected: str, priv found: str }
@@ -144,12 +145,12 @@ priv fn json_assert_u64_field(text: str, field: str, expected: u64) -> Result<()
     json_assert_field(text, field, std.json.Value.from_u64(expected))
 }
 
-priv fn json_read_file(path: str) -> Option<str> needs { std.sys.Fs } {
+priv fn json_read_file(path: str) -> Result<str, JsonCheckError> needs { std.sys.Fs } {
     try {
-        .Some(std.sys.Fs.read_text(path)?)
+        .Ok(std.sys.Fs.read_text(path)?)
     } catch {
-        std.sys.IoError { .. } => .None,
-        std.Malformed { .. } => .None,
+        std.sys.IoError { kind, path: failed } => .Err(JsonCheckError.Io { kind, path: failed }),
+        std.Malformed { .. } => .Err(JsonCheckError.Parse { message: "invalid UTF-8 JSON log: ${path}" }),
     }
 }
 
@@ -161,8 +162,8 @@ priv fn json_log_count_field_str(
     expected: str,
 ) -> Result<u64, JsonCheckError> needs { std.sys.Fs } {
     let text: str = match json_read_file(path) {
-        .Some(value) => value,
-        .None => return .Ok(0u64),
+        .Ok(value) => value,
+        .Err(error) => return .Err(error),
     }
     let count: u64 = 0u64
     for raw_line in text.lines() {
@@ -208,6 +209,8 @@ priv fn json_log_poll_field_str(
         match json_log_count_field_str(path, field, expected) {
             .Ok(count) => if count > 0u64 {
                 return .Ok(count)
+            } else {
+                last_error = .None
             },
             .Err(error) => last_error = .Some(error),
         }

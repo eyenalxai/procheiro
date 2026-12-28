@@ -67,7 +67,7 @@ priv fn wait_picker_trace(
 }
 
 priv enum SearchPoll {
-    Found { priv count: u64 }
+    Found
     Stopped { priv code: u8 }
     Exited
     TimedOut
@@ -75,9 +75,9 @@ priv enum SearchPoll {
 }
 
 priv fn validate_fake_search(log_path: str, query: str) -> Result<(), JsonCheckError> needs { std.sys.Fs } {
-    let text: str = match read_text_optional(log_path) {
-        .Some(value) => value,
-        .None => return .Err(JsonCheckError.Missing { field: "received.command.search.query" }),
+    let text: str = match json_read_file(log_path) {
+        .Ok(value) => value,
+        .Err(error) => return .Err(error),
     }
     for raw_line in text.lines() {
         let line: str = raw_line.trim()
@@ -129,14 +129,11 @@ priv fn wait_fake_search(
     mut stop: StopState,
 ) -> SearchPoll needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Signals } {
     let i: u64 = 0u64
-    let last_error: Option<JsonCheckError> = .None
     while i < attempts {
         match json_log_poll_field_str(log_path, "received.command.search.query", query, 1u64, 0i64) {
-            .Ok(count) => if count > 0u64 {
-                return .Found { count }
-            },
+            .Ok(_) => return .Found,
             .Err(JsonCheckError.Timeout { .. }) => (),
-            .Err(error) => last_error = .Some(error),
+            .Err(error) => return .Failed { error },
         }
         if stop_code(watcher, mut stop) is .Some(code) {
             return .Stopped { code }
@@ -144,15 +141,10 @@ priv fn wait_fake_search(
         if !process_alive(pid) {
             return .Exited
         }
-        std.time.sleep(std.time.millis(100i64))
+        if i + 1u64 < attempts {
+            std.time.sleep(std.time.millis(100i64))
+        }
         i += 1u64
-    }
-    match json_log_poll_field_str(log_path, "received.command.search.query", query, 1u64, 0i64) {
-        .Ok(count) => if count > 0u64 {
-            return .Found { count }
-        },
-        .Err(JsonCheckError.Timeout { .. }) => (),
-        .Err(error) => last_error = .Some(error),
     }
     if stop_code(watcher, mut stop) is .Some(code) {
         return .Stopped { code }
@@ -160,10 +152,7 @@ priv fn wait_fake_search(
     if !process_alive(pid) {
         return .Exited
     }
-    match last_error {
-        .Some(error) => .Failed { error },
-        .None => .TimedOut,
-    }
+    .TimedOut
 }
 
 priv fn run_with_entries(
@@ -172,7 +161,7 @@ priv fn run_with_entries(
     env_entries: Vec<str>,
     watcher: std.sys.SignalWatcher,
     mut stop: StopState,
-) -> u8 needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
+) -> Result<u8, std.sys.IoError> needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
     let cmd: std.sys.Command = make_command(program, args)
     cmd.env = .Some(env_entries.clone())
     run_inherited_watched(mut cmd, watcher, mut stop)
@@ -219,7 +208,7 @@ priv fn run_preview_session(
         })
     }
     match wait_fake_search(session.picker_pid, session.fake_log, "", 50u64, watcher, mut stop) {
-        .Found { count: _ } => match validate_fake_search(session.fake_log, "") {
+        .Found => match validate_fake_search(session.fake_log, "") {
             .Ok(_) => (),
             .Err(error) => return .Some(PreviewFailure {
                 message: "fake daemon search log invalid: ${std.text.show(error)}"
@@ -253,14 +242,21 @@ priv fn run_preview_session(
     let env_entries: Vec<str> = sandbox_env_default(
         session.dirs,
         .Some(session.wayland_display.clone()),
-        true,
+        .Headless,
         .Normal,
         session.renderer,
         session.renderer_allow,
     )
     if session.type_text is .Some(text) {
         let args: [str; 2] = ["--", text.clone()]
-        let typed_rc: u8 = run_with_entries("wtype", args, env_entries, watcher, mut stop)
+        let typed_rc: u8 = match run_with_entries("wtype", args, env_entries, watcher, mut stop) {
+            .Ok(value) => value,
+            .Err(error) => return .Some(PreviewFailure {
+                message: "typing failed: ${std.text.show(error)}"
+                show_picker_err: false
+                code: 127u8
+            }),
+        }
         if stop_code(watcher, mut stop) is .Some(code) {
             return .Some(PreviewFailure { message: "", show_picker_err: false, code })
         }
@@ -272,7 +268,7 @@ priv fn run_preview_session(
             })
         }
         match wait_fake_search(session.picker_pid, session.fake_log, text, 50u64, watcher, mut stop) {
-            .Found { count: _ } => match validate_fake_search(session.fake_log, text) {
+            .Found => match validate_fake_search(session.fake_log, text) {
                 .Ok(_) => (),
                 .Err(error) => return .Some(PreviewFailure {
                     message: "fake daemon search log invalid: ${std.text.show(error)}"
@@ -300,7 +296,14 @@ priv fn run_preview_session(
     }
     if session.key is .Some(key_name) {
         let args: [str; 2] = ["-k", key_name.clone()]
-        let key_rc: u8 = run_with_entries("wtype", args, env_entries, watcher, mut stop)
+        let key_rc: u8 = match run_with_entries("wtype", args, env_entries, watcher, mut stop) {
+            .Ok(value) => value,
+            .Err(error) => return .Some(PreviewFailure {
+                message: "key press failed: ${std.text.show(error)}"
+                show_picker_err: false
+                code: 127u8
+            }),
+        }
         if stop_code(watcher, mut stop) is .Some(code) {
             return .Some(PreviewFailure { message: "", show_picker_err: false, code })
         }
@@ -325,7 +328,14 @@ priv fn run_preview_session(
     }
     let geometry: str = "${session.crop_x},${session.crop_y} ${session.picker_w}x${session.picker_h}"
     let grim_args: [str; 3] = ["-g", geometry, session.capture_path.clone()]
-    let grim_rc: u8 = run_with_entries("grim", grim_args, env_entries, watcher, mut stop)
+    let grim_rc: u8 = match run_with_entries("grim", grim_args, env_entries, watcher, mut stop) {
+        .Ok(value) => value,
+        .Err(error) => return .Some(PreviewFailure {
+            message: "screenshot failed: ${std.text.show(error)}"
+            show_picker_err: false
+            code: 127u8
+        }),
+    }
     if stop_code(watcher, mut stop) is .Some(code) {
         return .Some(PreviewFailure { message: "", show_picker_err: false, code })
     }
@@ -370,13 +380,13 @@ priv fn cleanup_preview_children(
     move sway: std.sys.IoChild,
     watcher: std.sys.SignalWatcher,
     mut stop: StopState,
-) needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
-    let _ = terminate_child(move picker, watcher, mut stop, 2_000_000_000u64)
-    let _ = terminate_child(move fake, watcher, mut stop, 2_000_000_000u64)
-    let _ = terminate_child(move sway, watcher, mut stop, 2_000_000_000u64)
+) needs { std.sys.Process, std.sys.Signals, std.sys.Clock, std.sys.Stdio } {
+    terminate_child_cleanup("picker", move picker, watcher, mut stop, 2_000_000_000u64)
+    terminate_child_cleanup("fake daemon", move fake, watcher, mut stop, 2_000_000_000u64)
+    terminate_child_cleanup("headless sway", move sway, watcher, mut stop, 2_000_000_000u64)
 }
 
-priv fn cmd_preview(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
+priv fn cmd_preview(args: [std.bytes.Bytes]) -> u8 needs {
     std.sys.Env,
     std.sys.Fs,
     std.sys.Stdio,
@@ -397,6 +407,10 @@ priv fn cmd_preview(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     if options.help {
         say_err(preview_usage().clone())
         return 0u8
+    }
+    let repo_opt: Option<str> = require_repo()
+    let .Some(repo) = repo_opt else {
+        return 2u8
     }
     let out_opt: Option<std.path.OsPath> = match options.out {
         .Some(value) => abs_from_cwd_os(value),
@@ -560,7 +574,7 @@ priv fn cmd_preview(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
             repo,
             build_options,
             std.path.OsPath.from_str(built),
-            false,
+            .Quiet,
             watcher,
             mut stop,
         )
@@ -595,29 +609,28 @@ priv fn cmd_preview(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     let socket_path: str = std.path.join(run, "procheiro/procheiro.sock")
     let fake_log: str = std.path.join(work, "fake.log")
     let fake_out: str = std.path.join(work, "fake.out")
-    let self_path_opt: Option<str> = try {
-        .Some(std.sys.Process.self_path()?)
-    } catch {
-        std.sys.IoError { .. } => .None,
-    }
-    let .Some(self_path) = self_path_opt else {
-        say_err("cannot determine procheiro-dev executable path")
-        return 1u8
+    let self_outcome: Result<str, std.sys.IoError> = try std.sys.Process.self_path()
+    let self_path: str = match self_outcome {
+        .Ok(value) => value,
+        .Err(error) => {
+            say_err("cannot determine procheiro-dev executable path: ${std.text.show(error)}")
+            return 1u8
+        },
     }
     let fake_args: [str; 3] = ["fake-daemon", socket_path.clone(), fake_log.clone()]
     let fake_cmd: std.sys.Command = make_command(self_path, fake_args)
-    let fake_env: Vec<str> = sandbox_env_default(dirs, .None, true, .Normal, renderer, renderer_allow)
+    let fake_env: Vec<str> = sandbox_env_default(dirs, .None, .Headless, .Normal, renderer, renderer_allow)
     fake_cmd.env = .Some(fake_env)
-    let fake_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_redirect(fake_cmd, fake_out, true, "")
+    let fake_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_redirect(fake_cmd, fake_out, .Merged, "")
     let fake_child: std.sys.IoChild = match fake_spawn {
         .Ok(value) => value,
         .Err(error) => {
-            say_err("cannot start fake daemon: ${std.sys.IoKind.message(error.kind)}")
+            say_err("cannot start fake daemon: ${std.text.show(error)}")
             return 1u8
         },
     }
     if !wait_for_socket(socket_path, 50u64, 100i64, watcher, mut stop) {
-        let _ = terminate_child(move fake_child, watcher, mut stop, 2_000_000_000u64)
+        terminate_child_cleanup("fake daemon", move fake_child, watcher, mut stop, 2_000_000_000u64)
         if stop_code(watcher, mut stop) is .Some(code) {
             return code
         }
@@ -628,14 +641,14 @@ priv fn cmd_preview(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     let sway_log: str = std.path.join(work, "sway.log")
     let sway_args: [str; 2] = ["-c", sway_conf.clone()]
     let sway_cmd: std.sys.Command = make_command("sway", sway_args)
-    let sway_env: Vec<str> = sandbox_env_default(dirs, .None, true, .Normal, renderer, renderer_allow)
+    let sway_env: Vec<str> = sandbox_env_default(dirs, .None, .Headless, .Normal, renderer, renderer_allow)
     sway_cmd.env = .Some(sway_env)
-    let sway_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_redirect(sway_cmd, sway_log, true, "")
+    let sway_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_redirect(sway_cmd, sway_log, .Merged, "")
     let sway_child: std.sys.IoChild = match sway_spawn {
         .Ok(value) => value,
         .Err(error) => {
-            let _ = terminate_child(move fake_child, watcher, mut stop, 2_000_000_000u64)
-            say_err("cannot start headless sway: ${std.sys.IoKind.message(error.kind)}")
+            terminate_child_cleanup("fake daemon", move fake_child, watcher, mut stop, 2_000_000_000u64)
+            say_err("cannot start headless sway: ${std.text.show(error)}")
             return 1u8
         },
     }
@@ -644,15 +657,11 @@ priv fn cmd_preview(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     let attempt: u64 = 0u64
     while attempt < 50u64 && !sway_ready {
         if stop_code(watcher, mut stop) is .Some(code) {
-            let _ = terminate_child(move sway_child, watcher, mut stop, 2_000_000_000u64)
-            let _ = terminate_child(move fake_child, watcher, mut stop, 2_000_000_000u64)
+            terminate_child_cleanup("headless sway", move sway_child, watcher, mut stop, 2_000_000_000u64)
+            terminate_child_cleanup("fake daemon", move fake_child, watcher, mut stop, 2_000_000_000u64)
             return code
         }
-        let listed: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try {
-            .Ok(std.sys.Fs.list(run)?)
-        } catch {
-            std.sys.IoError { .. } => .Ok(Vec.new<std.sys.DirEntry>()),
-        }
+        let listed: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try std.sys.Fs.list(run)
         match listed {
             .Ok(entries) => {
                 for entry in entries {
@@ -663,7 +672,12 @@ priv fn cmd_preview(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
                     }
                 }
             },
-            .Err(_) => (),
+            .Err(error) => {
+                terminate_child_cleanup("headless sway", move sway_child, watcher, mut stop, 2_000_000_000u64)
+                terminate_child_cleanup("fake daemon", move fake_child, watcher, mut stop, 2_000_000_000u64)
+                say_err("cannot list sway runtime directory ${run}: ${std.text.show(error)}")
+                return 1u8
+            },
         }
         if !sway_ready {
             std.time.sleep(std.time.millis(100i64))
@@ -671,8 +685,8 @@ priv fn cmd_preview(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
         attempt += 1u64
     }
     if !sway_ready {
-        let _ = terminate_child(move sway_child, watcher, mut stop, 2_000_000_000u64)
-        let _ = terminate_child(move fake_child, watcher, mut stop, 2_000_000_000u64)
+        terminate_child_cleanup("headless sway", move sway_child, watcher, mut stop, 2_000_000_000u64)
+        terminate_child_cleanup("fake daemon", move fake_child, watcher, mut stop, 2_000_000_000u64)
         if stop_code(watcher, mut stop) is .Some(code) {
             return code
         }
@@ -689,20 +703,20 @@ priv fn cmd_preview(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     let picker_env: Vec<str> = sandbox_env_entries(
         dirs,
         .Some(wayland_display.clone()),
-        true,
+        .Headless,
         .Normal,
         renderer,
         renderer_allow,
         extra.view_of(),
     )
     picker_cmd.env = .Some(picker_env)
-    let picker_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_redirect(picker_cmd, picker_out, false, picker_err)
+    let picker_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_redirect(picker_cmd, picker_out, .Separate, picker_err)
     let picker_child: std.sys.IoChild = match picker_spawn {
         .Ok(value) => value,
         .Err(error) => {
-            let _ = terminate_child(move sway_child, watcher, mut stop, 2_000_000_000u64)
-            let _ = terminate_child(move fake_child, watcher, mut stop, 2_000_000_000u64)
-            say_err("cannot start picker: ${std.sys.IoKind.message(error.kind)}")
+            terminate_child_cleanup("headless sway", move sway_child, watcher, mut stop, 2_000_000_000u64)
+            terminate_child_cleanup("fake daemon", move fake_child, watcher, mut stop, 2_000_000_000u64)
+            say_err("cannot start picker: ${std.text.show(error)}")
             return 1u8
         },
     }

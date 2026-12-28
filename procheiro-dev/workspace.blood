@@ -8,6 +8,20 @@ priv struct Stage {
     priv ws: str
 }
 
+/// Which parts of the isolated workspace a build or check stages.
+@derive(Copy)
+priv enum BuildScope {
+    Full
+    Compositor
+}
+
+/// Whether builds stream compiler output and report the installed binary.
+@derive(Copy)
+priv enum BuildReport {
+    Quiet
+    Announced
+}
+
 priv fn build_usage() -> str {
     "usage: procheiro-dev build [-o OUT] [--check] [--verify] [--gallery] [--compositor]\n"
 }
@@ -24,7 +38,7 @@ priv fn require_blood() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
     true
 }
 
-priv fn require_toolchain(need_src: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn require_toolchain(scope: BuildScope) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if !require_blood() {
         return false
     }
@@ -37,7 +51,7 @@ priv fn require_toolchain(need_src: bool) -> bool needs { std.sys.Env, std.sys.F
         say_err("BLOOD_CC is not executable: ${cc}")
         return false
     }
-    if need_src {
+    if scope is .Full {
         let src: str = std.sys.Env.var_non_empty("BLOOD_SRC") ?? ""
         if src.is_empty() {
             say_err("missing BLOOD_SRC; run inside 'nix develop' or set BLOOD_SRC to a Blood v0.0.24 source checkout")
@@ -54,11 +68,11 @@ priv fn require_toolchain(need_src: bool) -> bool needs { std.sys.Env, std.sys.F
     true
 }
 
-/// Stages the isolated workspace from `repo` and, for normal builds, the pinned
+/// Stages the isolated workspace from `repo` and, for full builds, the pinned
 /// Blood source packages at BLOOD_SRC. Returns `None` after printing a diagnostic.
 priv fn stage_workspace(
     repo: str,
-    compositor_only: bool,
+    scope: BuildScope,
 ) -> Option<Stage> needs {
     std.sys.Env,
     std.sys.Fs,
@@ -81,16 +95,16 @@ priv fn stage_workspace(
     let src: str = std.sys.Env.var_non_empty("BLOOD_SRC") ?? ""
     let staged: Result<(), std.sys.IoError> = try {
         std.sys.Fs.create_dir_mode(ws, 0o700u32)?
-        if compositor_only {
+        if scope is .Compositor {
             copy_tree(
                 std.path.OsPath.from_str(std.path.join(repo, "procheiro-wayland")),
                 std.path.OsPath.from_str(std.path.join(ws, "procheiro-wayland")),
-                true,
+                .Skip,
             )?
             copy_tree(
                 std.path.OsPath.from_str(std.path.join(repo, "procheiro-compositor")),
                 std.path.OsPath.from_str(std.path.join(ws, "procheiro-compositor")),
-                true,
+                .Skip,
             )?
             chmod_tree_writable(std.path.OsPath.from_str(ws))?
             std.sys.write_text(
@@ -105,7 +119,7 @@ priv fn stage_workspace(
                 copy_tree(
                     std.path.OsPath.from_str(std.path.join(pkg_root, name)),
                     std.path.OsPath.from_str(std.path.join(pkg_dst, name)),
-                    false,
+                    .Include,
                 )?
             }
             let members: str = "\"procheiro-core\", \"procheiro-wayland\", \"procheiro-compositor\", \"procheiro\", \"procheiro-dev\", \"pkg/abi\", \"pkg/color\", \"pkg/gpu\", \"pkg/motion\", \"pkg/ui\", \"pkg/ui/authority\", \"pkg/ui/doc\", \"pkg/ui/handoff\", \"pkg/ui/render_plan\", \"pkg/ui/tokens\", \"pkg/toml\""
@@ -113,7 +127,7 @@ priv fn stage_workspace(
                 copy_tree(
                     std.path.OsPath.from_str(std.path.join(pkg_root, "verify")),
                     std.path.OsPath.from_str(std.path.join(pkg_dst, "verify")),
-                    false,
+                    .Include,
                 )?
                 members.push(", \"pkg/verify\"")
             }
@@ -121,7 +135,7 @@ priv fn stage_workspace(
                 copy_tree(
                     std.path.OsPath.from_str(std.path.join(repo, name)),
                     std.path.OsPath.from_str(std.path.join(ws, name)),
-                    true,
+                    .Skip,
                 )?
             }
             let _ = std.sys.Fs.copy_file(
@@ -167,7 +181,7 @@ priv fn run_blood(
     set_env: [(str, str)],
     watcher: std.sys.SignalWatcher,
     mut stop: StopState,
-) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Clock } {
+) -> Result<u8, std.sys.IoError> needs { std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Clock } {
     let cmd: std.sys.Command = blood_command(args, cwd, unset, set_env)
     run_inherited_watched(mut cmd, watcher, mut stop)
 }
@@ -179,7 +193,7 @@ priv fn run_blood_quiet(
     set_env: [(str, str)],
     watcher: std.sys.SignalWatcher,
     mut stop: StopState,
-) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Clock } {
+) -> Result<u8, std.sys.IoError> needs { std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Clock } {
     let cmd: std.sys.Command = blood_command(args, cwd, unset, set_env)
     run_quiet_watched(mut cmd, watcher, mut stop)
 }
@@ -250,10 +264,10 @@ priv fn render_gallery(
             return 1u8
         },
     }
-    if !require_toolchain(true) {
+    if !require_toolchain(.Full) {
         return 2u8
     }
-    let stage_opt: Option<Stage> = stage_workspace(repo, false)
+    let stage_opt: Option<Stage> = stage_workspace(repo, .Full)
     let .Some(stage) = stage_opt else {
         return 1u8
     }
@@ -323,7 +337,13 @@ priv fn render_gallery(
         ("BLOOD_JOBS", "1"),
         ("BLOOD_CC", cc),
     ]
-    let rc: u8 = run_blood(blood_args, stage.ws, ISOLATED_ENV_UNSET, env_set, watcher, mut stop)
+    let rc: u8 = match run_blood(blood_args, stage.ws, ISOLATED_ENV_UNSET, env_set, watcher, mut stop) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run blood test procheiro", error)
+            return 127u8
+        },
+    }
     if rc != 0u8 {
         return rc
     }
@@ -375,10 +395,10 @@ priv fn build_compositor(
     std.os.Libc,
     PosixFs,
 } {
-    if !require_toolchain(false) {
+    if !require_toolchain(.Compositor) {
         return 2u8
     }
-    let stage_opt: Option<Stage> = stage_workspace(repo, true)
+    let stage_opt: Option<Stage> = stage_workspace(repo, .Compositor)
     let .Some(stage) = stage_opt else {
         return 1u8
     }
@@ -390,7 +410,13 @@ priv fn build_compositor(
     let cc: str = std.sys.Env.var_non_empty("BLOOD_CC") ?? ""
     let blood_args: [str; 4] = ["build", "procheiro-compositor", "-o", built_path.clone()]
     let env_set: [(str, str); 1] = [("BLOOD_CC", cc)]
-    let rc: u8 = run_blood(blood_args, stage.ws, [], env_set, watcher, mut stop)
+    let rc: u8 = match run_blood(blood_args, stage.ws, [], env_set, watcher, mut stop) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run blood build procheiro-compositor", error)
+            return 1u8
+        },
+    }
     if rc != 0u8 {
         if rc == 130u8 || rc == 143u8 {
             return rc
@@ -423,7 +449,7 @@ priv fn build_normal(
     repo: str,
     options: BuildOptions,
     out: std.path.OsPath,
-    announce: bool,
+    report: BuildReport,
     watcher: std.sys.SignalWatcher,
     mut stop: StopState,
 ) -> u8 needs {
@@ -437,10 +463,10 @@ priv fn build_normal(
     std.os.Libc,
     PosixFs,
 } {
-    if !require_toolchain(true) {
+    if !require_toolchain(.Full) {
         return 2u8
     }
-    let stage_opt: Option<Stage> = stage_workspace(repo, false)
+    let stage_opt: Option<Stage> = stage_workspace(repo, .Full)
     let .Some(stage) = stage_opt else {
         return 1u8
     }
@@ -455,21 +481,39 @@ priv fn build_normal(
         let env_set: [(str, str); 1] = [("BLOOD_CC", cc.clone())]
         for target in ["procheiro", "procheiro-compositor"] {
             let check_args: [str; 2] = ["check", target.clone()]
-            let rc: u8 = run_blood(check_args, stage.ws, [], env_set, watcher, mut stop)
+            let rc: u8 = match run_blood(check_args, stage.ws, [], env_set, watcher, mut stop) {
+                .Ok(value) => value,
+                .Err(error) => {
+                    report_process_error("cannot run blood check ${target}", error)
+                    return 127u8
+                },
+            }
             if rc != 0u8 {
                 return rc
             }
         }
         for target in ["procheiro", "procheiro-compositor"] {
             let test_args: [str; 2] = ["test", target.clone()]
-            let rc: u8 = run_blood(test_args, stage.ws, [], env_set, watcher, mut stop)
+            let rc: u8 = match run_blood(test_args, stage.ws, [], env_set, watcher, mut stop) {
+                .Ok(value) => value,
+                .Err(error) => {
+                    report_process_error("cannot run blood test ${target}", error)
+                    return 127u8
+                },
+            }
             if rc != 0u8 {
                 return rc
             }
         }
         for target in ["procheiro", "procheiro-compositor"] {
             let lint_args: [str; 2] = ["lint", target.clone()]
-            let rc: u8 = run_blood(lint_args, stage.ws, [], env_set, watcher, mut stop)
+            let rc: u8 = match run_blood(lint_args, stage.ws, [], env_set, watcher, mut stop) {
+                .Ok(value) => value,
+                .Err(error) => {
+                    report_process_error("cannot run blood lint ${target}", error)
+                    return 127u8
+                },
+            }
             if rc != 0u8 {
                 return rc
             }
@@ -482,10 +526,17 @@ priv fn build_normal(
     let built_path: str = std.path.join(stage.work, "procheiro")
     let blood_args: [str; 4] = ["build", "procheiro", "-o", built_path.clone()]
     let env_set: [(str, str); 1] = [("BLOOD_CC", cc)]
-    let rc: u8 = if announce {
+    let build_run: Result<u8, std.sys.IoError> = if report is .Announced {
         run_blood(blood_args, stage.ws, [], env_set, watcher, mut stop)
     } else {
         run_blood_quiet(blood_args, stage.ws, [], env_set, watcher, mut stop)
+    }
+    let rc: u8 = match build_run {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run blood build procheiro", error)
+            return 1u8
+        },
     }
     if rc != 0u8 {
         if rc == 130u8 || rc == 143u8 {
@@ -511,7 +562,7 @@ priv fn build_normal(
             return 1u8
         },
     }
-    if announce {
+    if report is .Announced {
         say("procheiro built: ${std.path.OsPath.display_safe(out)}\n")
     }
     0u8
@@ -528,7 +579,7 @@ priv fn report_build_arg_error(error: ArgError) needs { std.sys.Stdio } {
     }
 }
 
-priv fn cmd_build(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
+priv fn cmd_build(args: [std.bytes.Bytes]) -> u8 needs {
     std.sys.Env,
     std.sys.Fs,
     std.sys.Stdio,
@@ -549,6 +600,10 @@ priv fn cmd_build(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     if options.help {
         say(build_usage())
         return 0u8
+    }
+    let repo_opt: Option<str> = require_repo()
+    let .Some(repo) = repo_opt else {
+        return 2u8
     }
     let watcher_opt: Option<std.sys.SignalWatcher> = open_stop_watcher()
     let .Some(watcher) = watcher_opt else {
@@ -578,7 +633,7 @@ priv fn cmd_build(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
         say_err("cannot resolve output path")
         return 2u8
     }
-    build_normal(repo, options, out, true, watcher, mut stop)
+    build_normal(repo, options, out, .Announced, watcher, mut stop)
 }
 
 priv fn cmd_gallery(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
@@ -643,7 +698,13 @@ priv fn cmd_check(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     for verb in ["check", "test", "lint"] {
         let cmd: std.sys.Command = make_command("blood", [verb.clone()])
         std.sys.in_dir(mut cmd, repo)
-        let rc: u8 = run_inherited_watched(mut cmd, watcher, mut stop)
+        let rc: u8 = match run_inherited_watched(mut cmd, watcher, mut stop) {
+            .Ok(value) => value,
+            .Err(error) => {
+                report_process_error("cannot run blood ${verb}", error)
+                return 127u8
+            },
+        }
         if rc != 0u8 {
             return rc
         }
@@ -651,7 +712,7 @@ priv fn cmd_check(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     say("== package checks: procheiro\n")
     let options: BuildOptions = BuildOptions { out: .None, check: true, verify: false, gallery: false, compositor: false, help: false }
     let out: std.path.OsPath = std.path.OsPath.from_str(std.path.join(repo, "bin/procheiro"))
-    let rc4: u8 = build_normal(repo, options, out, true, watcher, mut stop)
+    let rc4: u8 = build_normal(repo, options, out, .Announced, watcher, mut stop)
     if rc4 != 0u8 {
         return rc4
     }

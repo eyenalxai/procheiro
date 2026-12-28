@@ -13,12 +13,52 @@ test "watched process runner captures status and streams" {
             defer close_stop_watcher_quiet(move watcher)
             let stop = StopState {}
             let cmd = make_command("/bin/sh", ["-c", "printf out; printf err >&2; exit 7"])
-            let result = run_captured_watched(cmd, watcher, mut stop)
+            let result = run_captured_watched(cmd, watcher, mut stop)?
             assert result.code == 7u8
             assert result.stdout == "out"
             assert result.stderr == "err"
             assert !result.timed_out
             assert !result.interrupted
+        }
+    }
+}
+
+test "watched process failures preserve IoError kind and path" {
+    provide { std.sys.Host } {
+        provide { std.sys.Signals.Test } {
+            let watcher = match open_stop_watcher() {
+                .Some(value) => value,
+                .None => {
+                    assert false
+                    return
+                },
+            }
+            defer close_stop_watcher_quiet(move watcher)
+            let stop = StopState {}
+            let captured_cmd = make_command("/nonexistent-proch57-captured", [])
+            match run_captured_watched(captured_cmd, watcher, mut stop) {
+                .Ok(_) => assert false,
+                .Err(error) => {
+                    assert error.kind is std.sys.IoKind.NotFound
+                    assert error.path == "/nonexistent-proch57-captured"
+                },
+            }
+            let inherited_cmd = make_command("/nonexistent-proch57-inherited", [])
+            match run_inherited_watched(mut inherited_cmd, watcher, mut stop) {
+                .Ok(_) => assert false,
+                .Err(error) => {
+                    assert error.kind is std.sys.IoKind.NotFound
+                    assert error.path == "/nonexistent-proch57-inherited"
+                },
+            }
+            let quiet_cmd = make_command("/nonexistent-proch57-quiet", [])
+            match run_quiet_watched(mut quiet_cmd, watcher, mut stop) {
+                .Ok(_) => assert false,
+                .Err(error) => {
+                    assert error.kind is std.sys.IoKind.NotFound
+                    assert error.path == "/nonexistent-proch57-quiet"
+                },
+            }
         }
     }
 }
@@ -43,7 +83,7 @@ test "terminate_child sends SIGTERM and waits for a graceful exit" {
             let ready: str = std.path.join(root, "ready")
             let script = "trap 'exit 0' TERM; : > '${ready}'; while true; do sleep 0.05; done"
             let cmd = make_command("/bin/sh", ["-c", script])
-            let child = spawn_redirect(cmd, log_a, true, log_b)?
+            let child = spawn_redirect(cmd, log_a, .Merged, log_b)?
             let pid: u32 = child.pid()
             assert process_alive(pid)
             let spins: u64 = 0u64
@@ -51,7 +91,7 @@ test "terminate_child sends SIGTERM and waits for a graceful exit" {
                 spins += 1u64
             }
             assert file_exists(ready)
-            let code: u8 = terminate_child(move child, watcher, mut stop, 2_000_000_000u64)
+            let code: u8 = terminate_child(move child, watcher, mut stop, 2_000_000_000u64)?
             assert code == 0u8
             assert !process_alive(pid)
             assert stop.code is .None
@@ -79,7 +119,7 @@ test "terminate_child aborts a child that ignores SIGTERM after timeout" {
             let ready: str = std.path.join(root, "ready")
             let script = "trap '' TERM; : > '${ready}'; while true; do sleep 0.05; done"
             let cmd = make_command("/bin/sh", ["-c", script])
-            let child = spawn_redirect(cmd, log_a, true, log_b)?
+            let child = spawn_redirect(cmd, log_a, .Merged, log_b)?
             let pid: u32 = child.pid()
             assert process_alive(pid)
             let spins: u64 = 0u64
@@ -87,7 +127,7 @@ test "terminate_child aborts a child that ignores SIGTERM after timeout" {
                 spins += 1u64
             }
             assert file_exists(ready)
-            let code: u8 = terminate_child(move child, watcher, mut stop, 150_000_000u64)
+            let code: u8 = terminate_child(move child, watcher, mut stop, 150_000_000u64)?
             assert code == 143u8
             assert !process_alive(pid)
         }
@@ -111,9 +151,9 @@ test "wait_child timeout aborts child and returns 124" {
             let log_a: str = std.path.join(std.r#test.TempDir.path(td), "a.log")
             let log_b: str = std.path.join(std.r#test.TempDir.path(td), "b.log")
             let cmd = make_command("/bin/sh", ["-c", "sleep 30"])
-            let child = spawn_redirect(cmd, log_a, true, log_b)?
+            let child = spawn_redirect(cmd, log_a, .Merged, log_b)?
             let pid: u32 = child.pid()
-            let code: u8 = wait_child(move child, watcher, mut stop, 100_000_000u64)
+            let code: u8 = wait_child(move child, watcher, mut stop, 100_000_000u64)?
             assert code == 124u8
             assert !process_alive(pid)
         }
