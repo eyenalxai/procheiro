@@ -102,7 +102,7 @@ smoke scripts; `live_smoke.sh` still requires `procheiro-dev` (or
 
 ## Auto-start lifecycle verification
 
-Automated Blood tests (256 total in the single package, plus 145 in the core and
+Automated Blood tests (256 total in the single package, plus 150 in the core and
 developer-tool workspace) cover reuse without
 spawn, detached spawn with bounded Status polling, concurrent fresh starts
 converging on one server, early lock-loss race tolerance, bounded failure

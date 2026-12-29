@@ -1146,9 +1146,22 @@ priv fn cmd_headless(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
         if !require_toolchain(.Full) {
             return 2u8
         }
-    } else if !is_executable_file(env_bin) {
-        say_err("${env_var} is not executable: ${env_bin}")
-        return 2u8
+    } else {
+        if !is_executable_file(env_bin) {
+            say_err("${env_var} is not executable: ${env_bin}")
+            return 2u8
+        }
+        if !require_toolchain(.Compositor) {
+            return 2u8
+        }
+    }
+    if !binary_available("sway") {
+        say_err("sway is required for the headless harness")
+        return 1u8
+    }
+    if !binary_available("wl-paste") {
+        say_err("wl-paste is required for the headless harness")
+        return 1u8
     }
     let watcher: std.sys.SignalWatcher = match open_stop_watcher() {
         .Ok(value) => value,

@@ -563,7 +563,7 @@ priv fn build_normal(
     let cc: str = std.sys.Env.var_non_empty("BLOOD_CC") ?? ""
     let blood_src: str = std.sys.Env.var_non_empty("BLOOD_SRC") ?? ""
     if options.check || options.verify {
-        say("== health: procheiro workspace=${stage.ws} blood_src=${blood_src}\n")
+        say("== health: procheiro workspace=<staging> blood_src=${blood_src}\n")
         let env_set: [(str, str); 1] = [("BLOOD_CC", cc.clone())]
         for target in ["procheiro", "procheiro-compositor"] {
             let check_args: [str; 2] = ["check", target.clone()]
