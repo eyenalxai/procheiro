@@ -148,7 +148,7 @@ nix run .#preview -- -o bin/picker-preview.png --type git
 `procheiro-dev`; `procheiro-dev check` also runs the isolated `procheiro`
 package checks, without opening a window or touching the clipboard.
 `procheiro-dev build` remains the isolated-workspace builder used by the flake
-and scripts: `--check` runs package checks only, `--verify` adds a build,
+and developer commands: `--check` runs package checks only, `--verify` adds a build,
 `--gallery` renders the gallery, and `--compositor` builds the scripted
 compositor package. `procheiro-dev build` writes `bin/procheiro` by default
 (`-o OUT` overrides the path) and links both the UI/wgpu-native stack and the

@@ -25,7 +25,7 @@ pub enum GalleryError.Kind {
     UnexpectedCapture
 }
 
-/// Gallery validation failure with a typed kind and shell-compatible diagnostic.
+/// Gallery validation failure with a typed kind and diagnostic.
 @derive(std.Eq, Show)
 pub struct GalleryError {
     pub kind: GalleryError.Kind
@@ -136,7 +136,7 @@ pub fn parse_gallery_manifest(text: str) -> Option<Vec<GalleryCapture>> {
 }
 
 /// Reads and validates a gallery manifest path. Missing, malformed, or empty manifests
-/// produce a diagnostic matching the former shell validator.
+/// produce a typed gallery error with a diagnostic.
 pub fn load_gallery_manifest_at(path: str) -> Result<Vec<GalleryCapture>, GalleryError> needs { std.sys.Fs } {
     let text: str = try {
         std.sys.Fs.read_text(path)?

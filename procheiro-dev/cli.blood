@@ -457,8 +457,8 @@ priv fn text_has_picker_trace(text: str, width: u32, height: u32) -> bool {
     false
 }
 
-/// Inserts spaces after JSON `:` and `,` separators outside strings so command
-/// logs match the former Python `json.dumps` formatting.
+/// Inserts spaces after JSON `:` and `,` separators outside strings for
+/// compact command-log formatting.
 priv fn space_json(text: str) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len() + 16u64)
     let in_string: bool = false

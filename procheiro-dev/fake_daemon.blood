@@ -9,7 +9,7 @@ priv struct FakeSearchResult {
     priv issue: Option<str>
 }
 
-/// Deterministic fixture entries matching the former Python fake daemon.
+/// Deterministic fixture entries for fake-daemon smoke tests.
 priv fn fake_entries() -> Vec<procheiro_core.Entry> {
     let entries: Vec<procheiro_core.Entry> = Vec.with_capacity<procheiro_core.Entry>(4u64)
     entries.push(procheiro_core.Entry {

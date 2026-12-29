@@ -38,13 +38,14 @@ nixpkgs rev `a70507a5bf7d2cf17e49402ec3da4471a4d2867d`):
   passed in the sandbox; warning that incompatible aarch64-linux checks were
   omitted).
 - `nix build` -> built the `procheiro-0.3.0` derivation;
-  `bin/procheiro --version` printed `procheiro 0.3.0`.
+  `result/bin/procheiro --version` printed `procheiro 0.3.0`.
 - `procheiro-dev gallery -o /tmp/opencode/proch59-gallery` -> rendered all 24
   manifest captures at their requested logical sizes and scales: 16 baseline
   `720x480` Scale1x PNGs (`01-empty` through `14-long-list`, `16-status-copied`,
-  and `17-shortcuts`) plus 8 responsive PNGs (`320x280`, `360x600`, `480x320`,
+  and `17-shortcuts`) plus 7 responsive PNGs (`320x280`, `360x600`, `480x320`,
   `1024x768`, `300x260`) and `25-720x480-scale2x-text.png` at physical
-  `1440x960`, exit 0 (RADV warning only).
+  `1440x960` (8 responsive captures including the Scale2x case), exit 0 (RADV
+  warning only).
 - `procheiro-dev preview -o /tmp/opencode/proch59-preview.png --size 320x280 --type git`
   -> printed `headless picker preview: /tmp/opencode/proch59-preview.png` and
   wrote a `320x280` PNG, exit 0.
@@ -288,7 +289,7 @@ procheiro-dev preview --width 1024 --height 768 --key F1 -o /tmp/proch-picker-pr
 Observed with NixOS 26.11 (Blood 0.0.24) in the dev shell during this windowless
 pass:
 
-- `procheiro-dev gallery -o /tmp/opencode/proch60-gallery` rendered all 24
+- `procheiro-dev gallery -o /tmp/opencode/proch59-gallery` rendered all 24
   captures from `procheiro/picker/gallery_manifest.tsv`: 16 baseline `720x480`
   Scale1x PNGs (`01-empty` through `14-long-list`, `16-status-copied`, and
   `17-shortcuts`, including list, query, filters, regex error, preview
@@ -305,9 +306,9 @@ pass:
   manifest to require its count and each capture's physical pixel dimensions.
   The gallery test runs with `WAYLAND_DISPLAY`, `DISPLAY`, and
   `HYPRLAND_INSTANCE_SIGNATURE` unset and creates no layer on Hyprland.
-- `procheiro-dev preview -o /tmp/opencode/proch60-preview.png --size 320x280 --type git`
+- `procheiro-dev preview -o /tmp/opencode/proch59-preview.png --size 320x280 --type git`
   exited 0, printed `headless picker preview:
-  /tmp/opencode/proch60-preview.png`, and wrote a `320x280` PNG showing the
+  /tmp/opencode/proch59-preview.png`, and wrote a `320x280` PNG showing the
   filtered picker with the fake daemon preview on a contrasting slate backdrop
   (so the transparent card margin and exterior shadow are visible). It runs
   Sway with `WLR_BACKENDS=headless`, `WLR_RENDERER=pixman`,

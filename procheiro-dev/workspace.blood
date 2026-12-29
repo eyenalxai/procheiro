@@ -788,8 +788,12 @@ priv fn cmd_check(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     std.os.Libc,
     PosixFs,
 } {
-    if !args.is_empty() {
-        say_err("check accepts no arguments")
+    let core_only: bool = if args.is_empty() {
+        false
+    } else if args.len() == 1u64 && std.bytes.eq(args[0u64].view_of(), b"--core") {
+        true
+    } else {
+        say_err("check accepts no arguments or --core")
         return 2u8
     }
     if !require_blood() {
@@ -818,6 +822,10 @@ priv fn cmd_check(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
         if rc != 0u8 {
             return rc
         }
+    }
+    if core_only {
+        say("verify ok: core checks\n")
+        return 0u8
     }
     say("== package checks: procheiro\n")
     let options: BuildOptions = BuildOptions { out: .None, check: true, verify: false, gallery: false, compositor: false, help: false }
