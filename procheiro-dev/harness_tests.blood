@@ -351,10 +351,19 @@ test "picker startup and exit trace parsers validate fields structurally" {
 
 test "hyprland layer JSON parser finds nested procheiro namespace" {
     let layers = "{\"HDMI-A-1\":{\"levels\":{\"0\":[{\"namespace\":\"hyprpaper\"}],\"2\":[{\"namespace\":\"procheiro\",\"pid\":12}]}}}"
-    assert hyprland_layer_present_json(layers, "procheiro")
-    assert !hyprland_layer_present_json(layers, "quickshell")
-    assert !hyprland_layer_present_json("{\"HDMI-A-1\":{\"levels\":{}}}", "procheiro")
-    assert !hyprland_layer_present_json("not json", "procheiro")
+    assert match hyprland_layer_present_json(layers, "procheiro") {
+        .Ok(value) => value,
+        .Err(_) => false,
+    }
+    assert match hyprland_layer_present_json(layers, "quickshell") {
+        .Ok(value) => !value,
+        .Err(_) => false,
+    }
+    assert match hyprland_layer_present_json("{\"HDMI-A-1\":{\"levels\":{}}}", "procheiro") {
+        .Ok(value) => !value,
+        .Err(_) => false,
+    }
+    assert hyprland_layer_present_json("not json", "procheiro").is_err()
 }
 
 test "octal mode text and labeled mode checks match stat output" {

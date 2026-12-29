@@ -31,6 +31,9 @@ priv fn cmd_live_hyprland_smoke() -> u8 needs {
     defer close_stop_watcher_quiet(move watcher)
     let stop: StopState = StopState { code: .None }
     if !hyprland_reachable(watcher, mut stop) {
+        if live_check_stop_before(watcher, mut stop) is .Some(code) {
+            return code
+        }
         say_err("live smoke skipped: no reachable Hyprland session")
         return 0u8
     }

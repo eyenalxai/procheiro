@@ -34,6 +34,9 @@ priv fn live_finish_picker(
             return 1u8
         },
         .Err(error) => {
+            if live_check_stop_before(watcher, mut stop) is .Some(code) {
+                return code
+            }
             report_process_error("cannot query Hyprland layers", error)
             return 1u8
         },
@@ -82,8 +85,12 @@ priv fn live_picker_session_start(
             return .Err(1u8)
         },
         .Err(error) => {
-            report_process_error("cannot query Hyprland layers", error)
+            let stop_code_value: Option<u8> = live_check_stop_before(watcher, mut stop)
             live_terminate_child("picker", move child, watcher)
+            if stop_code_value is .Some(code) {
+                return .Err(code)
+            }
+            report_process_error("cannot query Hyprland layers", error)
             return .Err(1u8)
         },
     }
@@ -119,6 +126,9 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
     let stop: StopState = StopState { code: .None }
 
     if !hyprland_reachable(watcher, mut stop) {
+        if live_check_stop_before(watcher, mut stop) is .Some(code) {
+            return code
+        }
         say_err("live smoke prerequisite missing: no reachable Hyprland session")
         return 2u8
     }
@@ -684,6 +694,9 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
             return 1u8
         },
         .Err(error) => {
+            if live_check_stop_before(watcher, mut stop) is .Some(code) {
+                return code
+            }
             report_process_error("cannot query Hyprland layers", error)
             return 1u8
         },

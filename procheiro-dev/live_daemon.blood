@@ -36,6 +36,9 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
     let stop: StopState = StopState { code: .None }
 
     if !hyprland_reachable(watcher, mut stop) {
+        if live_check_stop_before(watcher, mut stop) is .Some(code) {
+            return code
+        }
         say_err("live smoke prerequisite missing: no reachable Hyprland session")
         return 2u8
     }

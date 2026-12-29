@@ -6,9 +6,9 @@ unit, and acceptance work.
 `procheiro-dev` with no arguments defaults to `check` (safe headless checks).
 `procheiro-dev live`, `procheiro-dev live-picker-daemon-smoke`, and
 `procheiro-dev acceptance` intentionally open the picker layer on the live
-Hyprland output and take keyboard focus; `procheiro-dev live-daemon-smoke` opens
-no layer but uses and clears the real clipboard, and
-`procheiro-dev live-hyprland-smoke` is a read-only host selection capture. Use
+Hyprland output and take keyboard focus; `live-daemon-smoke`,
+`live-picker-daemon-smoke`, and `acceptance` use and clear the real clipboard
+(not restored), and `live-hyprland-smoke` is a read-only host selection capture. Use
 the invisible previews described at the end of this document for visual
 inspection without appearing on the live session.
 
@@ -97,8 +97,9 @@ startup trace check requires layer-shell, `contrast_ok=true`,
 `rendered_pairs=ok`, and nonzero logical and physical width/height fields
 without asserting a theme value.
 Live acceptance and layer-showing smoke subcommands remain opt-in visible/focus
-checks; `live-daemon-smoke` opens no layer but uses and clears the real
-clipboard, and `live-hyprland-smoke` only reads the host selection.
+checks; `live-daemon-smoke` opens no layer, and `live-daemon-smoke`,
+`live-picker-daemon-smoke`, and `acceptance` use and clear the real clipboard
+(not restored); `live-hyprland-smoke` only reads the host selection.
 
 By static review of the Blood preflight, missing prerequisites exit non-zero;
 for example `BLOOD_CC=/nonexistent/wgpu-cc procheiro-dev acceptance` exits 2

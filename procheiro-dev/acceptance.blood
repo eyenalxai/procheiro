@@ -30,6 +30,9 @@ priv fn cmd_acceptance() -> u8 needs {
     let stop: StopState = StopState { code: .None }
 
     if !hyprland_reachable(watcher, mut stop) {
+        if live_check_stop_before(watcher, mut stop) is .Some(code) {
+            return code
+        }
         say_err("live smoke prerequisite missing: no reachable Hyprland session")
         return 2u8
     }
@@ -326,6 +329,9 @@ priv fn cmd_acceptance() -> u8 needs {
             return 1u8
         },
         .Err(error) => {
+            if live_check_stop_before(watcher, mut stop) is .Some(code) {
+                return code
+            }
             report_process_error("cannot query Hyprland layers", error)
             return 1u8
         },

@@ -33,13 +33,13 @@ priv fn json_value_has_layer(function_value: std.json.Value, layer_ns: str) -> b
     }
 }
 
-/// True when `hyprctl layers -j` JSON contains a layer with the given namespace.
-priv fn hyprland_layer_present_json(text: str, layer_ns: str) -> bool {
+/// Parses `hyprctl layers -j` JSON and reports whether it contains the namespace.
+priv fn hyprland_layer_present_json(text: str, layer_ns: str) -> Result<bool, JsonCheckError> {
     let root: std.json.Value = match parse_json(text) {
         .Ok(value) => value,
-        .Err(_) => return false,
+        .Err(error) => return .Err(error),
     }
-    json_value_has_layer(root, layer_ns)
+    .Ok(json_value_has_layer(root, layer_ns))
 }
 
 /// Runs `hyprctl version` and reports whether the live session is reachable.
@@ -48,7 +48,14 @@ priv fn hyprland_reachable(
     mut stop: StopState,
 ) -> bool needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
     match live_run_captured_host("hyprctl", ["version"], watcher, mut stop) {
-        .Ok(result) => result.code == 0u8,
+        .Ok(result) => if result.interrupted {
+            match stop_code(watcher, mut stop) {
+                .Ok(_) => false,
+                .Err(_) => false,
+            }
+        } else {
+            result.code == 0u8
+        },
         .Err(_) => false,
     }
 }
@@ -60,11 +67,20 @@ priv fn hyprland_has_layer(
     mut stop: StopState,
 ) -> Result<bool, std.sys.IoError> needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
     match live_run_captured_host("hyprctl", ["layers", "-j"], watcher, mut stop) {
-        .Ok(result) => if result.code == 0u8 && !result.interrupted {
-            .Ok(hyprland_layer_present_json(result.stdout, layer_ns))
+        .Ok(result) => if result.interrupted {
+            let code: u8 = match stop_code(watcher, mut stop) {
+                .Ok(.Some(value)) => value,
+                .Ok(.None) => 1u8,
+                .Err(_) => 1u8,
+            }
+            .Err(std.sys.io(std.sys.IoKind.Other { code: code.to_i32() }, "hyprctl layers -j"))
+        } else if result.code != 0u8 {
+            .Err(std.sys.io(std.sys.IoKind.Other { code: result.code.to_i32() }, "hyprctl layers -j"))
         } else {
-            let code: i32 = if result.code == 0u8 { 1i32 } else { result.code.to_i32() }
-            .Err(std.sys.io(std.sys.IoKind.Other { code }, "hyprctl layers -j"))
+            match hyprland_layer_present_json(result.stdout, layer_ns) {
+                .Ok(present) => .Ok(present),
+                .Err(_) => .Err(std.sys.io(std.sys.IoKind.Invalid, "hyprctl layers -j")),
+            }
         },
         .Err(error) => .Err(error.clone()),
     }
@@ -83,13 +99,19 @@ priv fn live_wait_layer_for_pid(
     std.sys.Process,
     std.sys.Signals,
     std.sys.Clock,
+    std.sys.Stdio,
 } {
     let i: u64 = 0u64
     while i < attempts {
         match hyprland_has_layer(layer_ns, watcher, mut stop) {
             .Ok(true) => return .Ok(LiveWait.Ready),
             .Ok(false) => (),
-            .Err(error) => return .Err(error.clone()),
+            .Err(error) => {
+                if live_check_stop_before(watcher, mut stop) is .Some(_) {
+                    return .Ok(LiveWait.Stopped)
+                }
+                return .Err(error.clone())
+            },
         }
         match stop_code(watcher, mut stop) {
             .Ok(.Some(_)) => return .Ok(LiveWait.Stopped),
@@ -111,7 +133,13 @@ priv fn live_wait_layer_for_pid(
         } else {
             .Ok(LiveWait.Exited)
         },
-        .Err(error) => .Err(error.clone()),
+        .Err(error) => {
+            if live_check_stop_before(watcher, mut stop) is .Some(_) {
+                .Ok(LiveWait.Stopped)
+            } else {
+                .Err(error.clone())
+            }
+        },
     }
 }
 
@@ -123,7 +151,7 @@ priv fn hyprland_layer_gone(
 ) -> Result<bool, std.sys.IoError> needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
     match hyprland_has_layer(layer_ns, watcher, mut stop) {
         .Ok(present) => .Ok(!present),
-        .Err(error) => .Err(error.clone()),
+        .Err(error) => .Err(error),
     }
 }
 
