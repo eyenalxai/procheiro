@@ -133,18 +133,17 @@ test "PROCHEIRO_PICKER_MOTION parses full reduced instant and falls back to full
     assert motion_pref_label(.Reduced) == "reduced"
     assert motion_pref_label(.Instant) == "instant"
 
-    let dark = Palette.fallback()
-    let full = picker_trace_line(true, dark, PickerFonts.builtin(), .Full, 720u32, 480u32, 1440u32, 960u32)
+    let palette = Palette.builtin()
+    let full = picker_trace_line(true, palette, PickerFonts.builtin(), .Full, 720u32, 480u32, 1440u32, 960u32)
     assert full.contains("motion=full")
     assert full.contains("layer_shell=true")
-    assert full.contains("theme=fallback")
     assert full.contains("contrast_ok=true")
     assert full.contains("font_set=builtin")
     assert full.contains("rendered_pairs=ok")
     assert full.contains("logical_w=720 logical_h=480 physical_w=1440 physical_h=960")
-    let reduced = picker_trace_line(true, dark, PickerFonts.builtin(), .Reduced, 720u32, 480u32, 720u32, 480u32)
+    let reduced = picker_trace_line(true, palette, PickerFonts.builtin(), .Reduced, 720u32, 480u32, 720u32, 480u32)
     assert reduced.contains("motion=reduced")
-    let instant = picker_trace_line(true, dark, PickerFonts.builtin(), .Instant, 720u32, 480u32, 720u32, 480u32)
+    let instant = picker_trace_line(true, palette, PickerFonts.builtin(), .Instant, 720u32, 480u32, 720u32, 480u32)
     assert instant.contains("motion=instant")
 }
 
@@ -152,7 +151,7 @@ test "panel entrance renders a readable interactive first frame and settles with
     let s = picker_boot(motion_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = motion_open_armed(mut s, mut sh, .Full)
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
     let root = motion_style_of(w, ui.key("window").child("root"))
     assert root.scale == PANEL_SCALE_FROM
     assert root.opacity == 1.0
@@ -201,7 +200,7 @@ test "panel entrance drops scale and rise under reduced motion and snaps under i
     let s = picker_boot(motion_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = motion_open_armed(mut s, mut sh, .Reduced)
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
     assert motion_style_of(w, ui.key("window").child("root")).scale == 1.0
     assert motion_style_of(w, ui.key("window").child("root")).bg == .Some(pal.surface.ui())
     assert s.motion.mark_entrance_started()
@@ -301,7 +300,7 @@ test "selection check and fills land in the input frame with no bar marker anima
     let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
     assert w.slab.v.decl.find(picker_row_check_id(1u64)) is .Some(_)
     assert w.slab.v.decl.find(picker_row_check_id(2u64)) is .None
     assert motion_style_of(w, picker_row_id(1u64)).bg == .Some(pal.selected.ui())
@@ -398,7 +397,7 @@ test "filter indicator fills morph with SNAP timings and chip hover and press an
     let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
     let all_chip = picker_chip_id(.All)
     let image_chip = picker_chip_id(.Url)
     assert motion_style_of(w, all_chip).bg == .Some(pal.selected.ui())
@@ -496,7 +495,7 @@ test "focus fills snap under full motion for controls and actions" {
     w.prefer(.Full)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
     let _ = motion_tick(mut w, mut s, mut sh, 300_000_000u64)
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
     w.input_with(mut s, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
     w.input_with(mut s, plain(.Tab), draw_picker, on_picker)
@@ -546,7 +545,7 @@ test "focus changes keep unrelated hover and active fills on their motion curves
     let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
     let _ = motion_tick(mut w, mut s, mut sh, 300_000_000u64)
     let pinned = picker_chip_id(.Pinned)
     let pinned_rect = motion_rect(w, pinned)
@@ -608,7 +607,7 @@ test "row removal fades the departing row in 150 ms, reflows neighbors on REFLOW
     let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
     let above = picker_row_slot_id(1u64)
     let moving = picker_row_slot_id(4u64)
     let above_before = motion_rect(w, above)
@@ -757,7 +756,7 @@ test "image reveal fades and scales once with SWIFT enter and snaps under reduce
     assert !w.wants_frame()
 
     // Reduced keeps only the capped fade, snapping scale and settling by 180 ms.
-    let sr = PickerState.new(Palette.fallback())
+    let sr = PickerState.new(Palette.builtin())
     let entries_r: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
     entries_r.push(motion_image_entry(10u64))
     let rr = procheiro_core.SearchResults { entries: move entries_r, regex_error: .None }
@@ -791,7 +790,7 @@ test "image reveal fades and scales once with SWIFT enter and snaps under reduce
     assert motion_style_of(wr, reveal).scale == 1.0
     assert !wr.wants_frame()
 
-    let si = PickerState.new(Palette.fallback())
+    let si = PickerState.new(Palette.builtin())
     let entries2: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
     entries2.push(motion_image_entry(10u64))
     let r2 = procheiro_core.SearchResults { entries: move entries2, regex_error: .None }
@@ -819,7 +818,7 @@ test "image reveal fades and scales once with SWIFT enter and snaps under reduce
 }
 
 test "loading indicator appears after 150 ms stays 300 ms and stops on settle" {
-    let s = PickerState.new(Palette.fallback())
+    let s = PickerState.new(Palette.builtin())
     let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
     entries.push(motion_image_entry(10u64))
     let results = procheiro_core.SearchResults { entries: move entries, regex_error: .None }
@@ -876,7 +875,7 @@ test "loading indicator appears after 150 ms stays 300 ms and stops on settle" {
     assert !w.wants_frame()
 
     // Settling before 150 ms never shows the loading indicator.
-    let s2 = PickerState.new(Palette.fallback())
+    let s2 = PickerState.new(Palette.builtin())
     let entries2: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
     entries2.push(motion_image_entry(10u64))
     let results2 = procheiro_core.SearchResults { entries: move entries2, regex_error: .None }
@@ -902,7 +901,7 @@ test "loading indicator appears after 150 ms stays 300 ms and stops on settle" {
     assert w2.slab.v.decl.find(thumb) is .Some(_)
 
     // Instant shows loading immediately and drops it on settle.
-    let s3 = PickerState.new(Palette.fallback())
+    let s3 = PickerState.new(Palette.builtin())
     let entries3: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
     entries3.push(motion_image_entry(10u64))
     let results3 = procheiro_core.SearchResults { entries: move entries3, regex_error: .None }
@@ -1005,7 +1004,7 @@ test "image loading minimum holds when image A settles and selection moves to lo
 }
 
 test "failed image keeps the loading minimum before showing the error" {
-    let s = PickerState.new(Palette.fallback())
+    let s = PickerState.new(Palette.builtin())
     let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
     entries.push(motion_image_entry(10u64))
     let results = procheiro_core.SearchResults { entries: move entries, regex_error: .None }
@@ -1059,7 +1058,7 @@ test "focus dot snaps visible immediately and regex error fades with its settled
         assert !s.motion.needs_frame()
         assert !w.wants_frame()
     }
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
 
     // Regex error SWIFT fade.
     let se = picker_boot(motion_plain_entries())
@@ -1124,28 +1123,33 @@ test "settled motion tokens use the specified durations and zero bounce" {
     assert REDUCED_FADE_HORIZON_NS <= 180_000_000u64
 }
 
-test "theme switches resize and scroll tracking land in the input frame under full motion" {
-    // Theme switch while a fill transition is live snaps every style.
+test "palette changes resize and scroll tracking land in the input frame under full motion" {
+    // A palette update while a fill transition is live snaps every style.
     let s = picker_boot(motion_plain_entries())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Full)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
-    let theme_chip_rect = motion_rect(w, picker_chip_id(.Url))
+    let chip_rect = motion_rect(w, picker_chip_id(.Url))
     w.input_with(mut s, ui.Input.Move {
-        x: theme_chip_rect.x + theme_chip_rect.w * 0.5
-        y: theme_chip_rect.y + theme_chip_rect.h * 0.5
+        x: chip_rect.x + chip_rect.w * 0.5
+        y: chip_rect.y + chip_rect.h * 0.5
     }, draw_picker, on_picker)
     w.invalidate()
     let _ = motion_step(mut w, s, mut sh)
     assert w.motion.items.len() > 0u64
-    s.palette = Palette.fallback_for(.Light)
+    let custom = Palette {
+        base: Rgba { red: 0x11u8, green: 0x12u8, blue: 0x13u8, alpha: 1.0 }
+        hover: Rgba { red: 0x21u8, green: 0x22u8, blue: 0x23u8, alpha: 1.0 }
+        selected: Rgba { red: 0x31u8, green: 0x32u8, blue: 0x33u8, alpha: 1.0 }
+        ..Palette.builtin()
+    }
+    s.palette = custom.clone()
     w.invalidate()
     let _ = motion_step(mut w, s, mut sh)
-    let light = Palette.fallback_for(.Light)
-    assert motion_style_of(w, ui.key("window").child("root")).bg == .Some(light.base.ui())
-    assert motion_style_of(w, picker_chip_id(.Url)).bg == .Some(light.hover.ui())
-    assert motion_style_of(w, picker_row_id(1u64)).bg == .Some(light.selected.ui())
+    assert motion_style_of(w, ui.key("window").child("root")).bg == .Some(custom.base.ui())
+    assert motion_style_of(w, picker_chip_id(.Url)).bg == .Some(custom.hover.ui())
+    assert motion_style_of(w, picker_row_id(1u64)).bg == .Some(custom.selected.ui())
     assert w.motion.items.len() == 0u64
     assert !w.wants_frame()
     assert !s.motion.needs_frame()
@@ -1628,7 +1632,7 @@ test "reduced motion caps opacity and color fades to 120-180 ms and drops moveme
     let wf = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     wf.prefer(.Reduced)
     let _ = wf.step_with(sf, mut shf, ui.OutlineText {}, draw_picker)
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
     let url_chip = picker_chip_id(.Url)
     ui.dispatch_with(mut wf, mut sf, Msg.Filter(.Url), draw_picker, on_picker)
     wf.invalidate()
@@ -1673,7 +1677,7 @@ test "reduced motion caps opacity and color fades to 120-180 ms and drops moveme
     assert !sk.motion.needs_frame()
 
     // Loading text appears on schedule and stays in place without movement.
-    let sl = PickerState.new(Palette.fallback())
+    let sl = PickerState.new(Palette.builtin())
     let entries_l: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
     entries_l.push(motion_image_entry(10u64))
     let results_l = procheiro_core.SearchResults { entries: move entries_l, regex_error: .None }
@@ -1823,7 +1827,7 @@ test "deleting a filtered-out or pending entry spawns no ghost or reflow and pre
     let preview_before = picker_node_text(w, picker_preview_text_id()) ?? ""
     assert preview_before == "git status preview"
     assert !w.wants_frame()
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
 
     // Entry id 2 is URL-filtered out of the .Text list.
     s.apply_delete_result(2u64, true)

@@ -197,7 +197,7 @@ priv fn picker_image_info() -> procheiro_core.ImageInfo {
 }
 
 priv fn picker_boot(move entries: Vec<procheiro_core.Entry>) -> PickerState {
-    let s = PickerState.new(Palette.fallback())
+    let s = PickerState.new(Palette.builtin())
     let results = procheiro_core.SearchResults { entries: move entries, regex_error: .None }
     s.apply_search(move results, .First)
     s.pending_search = .None

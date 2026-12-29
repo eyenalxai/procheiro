@@ -74,7 +74,7 @@ priv fn require_toolchain(scope: BuildScope) -> bool needs { std.sys.Env, std.sy
             return false
         }
         let pkg_root: str = std.path.join(src, "pkg")
-        for name in ["ui", "abi", "color", "gpu", "motion", "toml"] {
+        for name in ["ui", "abi", "color", "gpu", "motion"] {
             if !dir_exists(std.path.join(pkg_root, name)) {
                 say_err("BLOOD_SRC=${src} has no pkg/${name}")
                 return false
@@ -131,14 +131,14 @@ priv fn stage_workspace(
             let pkg_dst: str = std.path.join(ws, "pkg")
             std.sys.Fs.create_dir_mode(pkg_dst, 0o700u32)?
             let pkg_root: str = std.path.join(src, "pkg")
-            for name in ["abi", "color", "gpu", "motion", "ui", "toml"] {
+            for name in ["abi", "color", "gpu", "motion", "ui"] {
                 copy_tree(
                     std.path.OsPath.from_str(std.path.join(pkg_root, name)),
                     std.path.OsPath.from_str(std.path.join(pkg_dst, name)),
                     .Include,
                 )?
             }
-            let members: str = "\"procheiro-core\", \"procheiro-wayland\", \"procheiro-compositor\", \"procheiro\", \"procheiro-dev\", \"pkg/abi\", \"pkg/color\", \"pkg/gpu\", \"pkg/motion\", \"pkg/ui\", \"pkg/ui/authority\", \"pkg/ui/doc\", \"pkg/ui/handoff\", \"pkg/ui/render_plan\", \"pkg/ui/tokens\", \"pkg/toml\""
+            let members: str = "\"procheiro-core\", \"procheiro-wayland\", \"procheiro-compositor\", \"procheiro\", \"procheiro-dev\", \"pkg/abi\", \"pkg/color\", \"pkg/gpu\", \"pkg/motion\", \"pkg/ui\", \"pkg/ui/authority\", \"pkg/ui/doc\", \"pkg/ui/handoff\", \"pkg/ui/render_plan\", \"pkg/ui/tokens\""
             if dir_exists(std.path.join(pkg_root, "verify")) {
                 copy_tree(
                     std.path.OsPath.from_str(std.path.join(pkg_root, "verify")),

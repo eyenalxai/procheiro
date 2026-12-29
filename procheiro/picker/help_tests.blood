@@ -193,7 +193,7 @@ test "question mark typed in focused search edits the query and does not open he
 }
 
 test "empty-state Clear search pointer control resets query filter and modes and refocuses search" {
-    let state = PickerState.new(Palette.fallback())
+    let state = PickerState.new(Palette.builtin())
     state.query = "zzz"
     state.filter = .Pinned
     state.search_mode = .Regex
@@ -241,7 +241,7 @@ test "Shortcuts close control is pointer operable and refocuses search" {
 }
 
 test "pin delete and confirm with no selection queue nothing and show no copy" {
-    let state = PickerState.new(Palette.fallback())
+    let state = PickerState.new(Palette.builtin())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<Msg>(256u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Instant)
@@ -267,7 +267,7 @@ test "Shortcuts close control shows visible focus and activates with Enter" {
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     assert state.focus_target == FocusTarget.Action(.ToggleHelp)
     assert w.focused() == picker_help_close_id()
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
     assert picker_style_of(w, picker_help_close_id()).bg == .Some(pal.focus.ui())
     assert picker_style_of(w, picker_help_close_id()).color == .Some(pal.base.ui())
     w.input_with(mut state, plain_key_input(.Enter), draw_picker, on_picker)

@@ -16,8 +16,7 @@ pub fn nested_radius(outer: f32, padding: f32) -> f32 {
 pub const WINDOW_MARGIN: f32 = 14.0
 pub const CARD_SHADOW_BLUR: f32 = 4.0
 pub const CARD_SHADOW_DY: f32 = 1.5
-pub const CARD_SHADOW_ALPHA_DARK: f32 = 0.45
-pub const CARD_SHADOW_ALPHA_LIGHT: f32 = 0.22
+pub const CARD_SHADOW_ALPHA: f32 = 0.45
 
 /// Shared layout and view spacing.
 pub const SEARCH_ROW_HEIGHT: f32 = 40.0

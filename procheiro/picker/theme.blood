@@ -1,8 +1,6 @@
-/// Omarchy theme loading and OKLCH palette derivation for the picker. Reads
-/// `colors.toml` and `shell.toml` anchors through `pkg/toml`, resolves
-/// `hyprland.*` placeholders app-side, derives every role in OKLCH, validates
-/// only rendered contrast pairs, repairs lightness without changing hue, and
-/// falls back to the validated built-in palette for the active polarity.
+/// Fixed built-in picker palette and rendered-pair contrast validation.
+/// The picker uses one contrast-validated color set and reads no host color
+/// files. All surface roles are opaque; border roles do not exist.
 namespace procheiro
 
 /// Straight-alpha sRGB colour used by the picker palette.
@@ -14,20 +12,7 @@ pub struct Rgba {
     pub alpha: f32 = 1.0
 }
 
-@derive(Copy, Eq, Show)
-pub enum PalettePolarity {
-    Dark,
-    Light,
-}
-
-@derive(Copy, Eq, Show)
-pub enum ThemeOrigin {
-    Omarchy,
-    Fallback,
-}
-
-/// Picker colour palette derived from Omarchy anchors or the built-in fallback.
-/// All surface roles are opaque; border roles do not exist.
+/// Picker colour palette: one fixed built-in set of semantic roles.
 pub struct Palette {
     pub base: Rgba
     pub surface: Rgba
@@ -41,46 +26,25 @@ pub struct Palette {
     pub muted: Rgba
     pub danger: Rgba
     pub success: Rgba
-    pub polarity: PalettePolarity
-    pub origin: ThemeOrigin
 }
 
 // WCAG 2.1 floors: 4.5:1 for UI text and 3:1 for focus/state marks. APCA targets
 // are documented as |Lc| >= 75 (90 preferred) for text and >= 30 for marks;
 // validation stays on the WCAG floors with no extra measurement dependency.
 priv const CONTRAST_TEXT_MIN: f32 = 4.5
-priv const SURFACE_STEP: f32 = 0.06
-priv const HOVER_STEP: f32 = 0.09
-priv const RAISED_STEP: f32 = 0.12
-priv const SELECTED_STEP: f32 = 0.135
-priv const PRESSED_STEP: f32 = 0.15
-priv const LADDER_MIN_STEP: f32 = 0.045
 
-priv const DARK_BASE_RGB: u32 = 0x12151bu32
-priv const DARK_SURFACE_RGB: u32 = 0x1f232bu32
-priv const DARK_RAISED_RGB: u32 = 0x2d323cu32
-priv const DARK_SELECTED_RGB: u32 = 0x2f3748u32
-priv const DARK_HOVER_RGB: u32 = 0x262a33u32
-priv const DARK_PRESSED_RGB: u32 = 0x343943u32
-priv const DARK_TEXT_RGB: u32 = 0xe4e8efu32
-priv const DARK_MUTED_RGB: u32 = 0xa4abb9u32
-priv const DARK_FOCUS_RGB: u32 = 0xf0f2f4u32
-priv const DARK_ACCENT_RGB: u32 = 0x73aef8u32
-priv const DARK_DANGER_RGB: u32 = 0xfb817au32
-priv const DARK_SUCCESS_RGB: u32 = 0x7cd591u32
-
-priv const LIGHT_BASE_RGB: u32 = 0xf9fafdu32
-priv const LIGHT_SURFACE_RGB: u32 = 0xe8ebf1u32
-priv const LIGHT_RAISED_RGB: u32 = 0xd5d9e1u32
-priv const LIGHT_SELECTED_RGB: u32 = 0xd0d9eau32
-priv const LIGHT_HOVER_RGB: u32 = 0xdee1e8u32
-priv const LIGHT_PRESSED_RGB: u32 = 0xccd1dau32
-priv const LIGHT_TEXT_RGB: u32 = 0x1c1f27u32
-priv const LIGHT_MUTED_RGB: u32 = 0x4f5562u32
-priv const LIGHT_FOCUS_RGB: u32 = 0x0e0f13u32
-priv const LIGHT_ACCENT_RGB: u32 = 0x1b589eu32
-priv const LIGHT_DANGER_RGB: u32 = 0xa51e24u32
-priv const LIGHT_SUCCESS_RGB: u32 = 0x006129u32
+priv const BASE_RGB: u32 = 0x12151bu32
+priv const SURFACE_RGB: u32 = 0x1f232bu32
+priv const RAISED_RGB: u32 = 0x2d323cu32
+priv const SELECTED_RGB: u32 = 0x2f3748u32
+priv const HOVER_RGB: u32 = 0x262a33u32
+priv const PRESSED_RGB: u32 = 0x343943u32
+priv const TEXT_RGB: u32 = 0xe4e8efu32
+priv const MUTED_RGB: u32 = 0xa4abb9u32
+priv const FOCUS_RGB: u32 = 0xf0f2f4u32
+priv const ACCENT_RGB: u32 = 0x73aef8u32
+priv const DANGER_RGB: u32 = 0xfb817au32
+priv const SUCCESS_RGB: u32 = 0x7cd591u32
 
 /// Builds a colour from packed `0xRRGGBB`.
 priv fn Rgba.from_rgb(rgb: u32, alpha: f32 = 1.0) -> Rgba {
@@ -102,472 +66,26 @@ pub fn Rgba.ui(color: Rgba) -> ui.Color {
     ui.Color.from_rgb(color.packed(), color.alpha)
 }
 
-priv fn mix_channel(from: u8, to: u8, amount: f32) -> u8 {
-    std.f32.round(from.to_f32() + (to.to_f32() - from.to_f32()) * amount).to_u8()
-}
-
-/// Composites `foreground` over opaque `background` and returns an opaque colour.
-priv fn Rgba.over(background: Rgba, foreground: Rgba) -> Rgba {
-    let alpha = std.f32.clamp(foreground.alpha, 0.0, 1.0)
-    Rgba {
-        red: mix_channel(background.red, foreground.red, alpha)
-        green: mix_channel(background.green, foreground.green, alpha)
-        blue: mix_channel(background.blue, foreground.blue, alpha)
-        alpha: 1.0
-    }
-}
-
-priv fn linear_channel(value: u8) -> f32 {
-    let scaled = value.to_f32() / 255.0
-    if scaled <= 0.04045 {
-        scaled / 12.92
-    } else {
-        ((scaled + 0.055) / 1.055).pow(2.4)
-    }
-}
-
-priv fn linear_to_byte(value: f32) -> u8 {
-    let clamped = std.f32.clamp(value, 0.0, 1.0)
-    let encoded = if clamped <= 0.0031308 {
-        clamped * 12.92
-    } else {
-        1.055 * (clamped.pow(1.0 / 2.4)) - 0.055
-    }
-    std.f32.round(encoded * 255.0).to_u8()
-}
-
-/// Relative luminance of an opaque colour, used to pick a light/dark fallback.
-priv fn Rgba.luminance(color: Rgba) -> f32 {
-    0.2126 * linear_channel(color.red) + 0.7152 * linear_channel(color.green) + 0.0722 * linear_channel(color.blue)
-}
-
-@derive(Copy)
-priv struct Oklch {
-    l: f32
-    c: f32
-    h: f32
-}
-
-priv fn Rgba.to_oklch(color: Rgba) -> Oklch {
-    let red = linear_channel(color.red)
-    let green = linear_channel(color.green)
-    let blue = linear_channel(color.blue)
-    let l0 = 0.4122214708 * red + 0.5363325363 * green + 0.0514459929 * blue
-    let m0 = 0.2119034982 * red + 0.6806995451 * green + 0.1073969566 * blue
-    let s0 = 0.0883024619 * red + 0.2817188376 * green + 0.6299787005 * blue
-    let l1 = std.f32.cbrt(l0)
-    let m1 = std.f32.cbrt(m0)
-    let s1 = std.f32.cbrt(s0)
-    let lightness = 0.2104542553 * l1 + 0.7936177850 * m1 - 0.0040720468 * s1
-    let a = 1.9779984951 * l1 - 2.4285922050 * m1 + 0.4505937099 * s1
-    let b = 0.0259040371 * l1 + 0.7827717662 * m1 - 0.8086757660 * s1
-    let chroma = std.f32.hypot(a, b)
-    let degrees = std.f32.atan2(b, a) * 57.29577951
-    Oklch {
-        l: lightness
-        c: chroma
-        h: if degrees < 0.0 { degrees + 360.0 } else { degrees }
-    }
-}
-
-priv fn oklch_linear_channels(ok: Oklch) -> (f32, f32, f32) {
-    let radians = ok.h * 0.017453292
-    let a = ok.c * std.f32.cos(radians)
-    let b = ok.c * std.f32.sin(radians)
-    let l1 = ok.l + 0.3963377774 * a + 0.2158037573 * b
-    let m1 = ok.l - 0.1055613458 * a - 0.0638541728 * b
-    let s1 = ok.l - 0.0894841775 * a - 1.2914855480 * b
-    let l3 = l1 * l1 * l1
-    let m3 = m1 * m1 * m1
-    let s3 = s1 * s1 * s1
-    (
-        4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3,
-        -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3,
-        -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3,
-    )
-}
-
-priv fn oklch_in_gamut(ok: Oklch) -> bool {
-    let (red, green, blue) = oklch_linear_channels(ok)
-    red >= -0.0001 && red <= 1.0001 && green >= -0.0001 && green <= 1.0001 && blue >= -0.0001 && blue <= 1.0001
-}
-
-/// Converts OKLCH to opaque sRGB, reducing chroma only when needed to stay in gamut
-/// so lightness and hue are preserved.
-priv fn oklch_to_rgba(ok: Oklch) -> Rgba {
-    let l = std.f32.clamp(ok.l, 0.0, 1.0)
-    let c = std.f32.max(ok.c, 0.0)
-    let h = ok.h
-    let fitted = if oklch_in_gamut(Oklch { l, c, h }) {
-        c
-    } else {
-        let lo = 0.0
-        let hi = c
-        for _ in 0..20u64 {
-            let mid = (lo + hi) * 0.5
-            if oklch_in_gamut(Oklch { l, c: mid, h }) { lo = mid } else { hi = mid }
-        }
-        lo
-    }
-    let (red, green, blue) = oklch_linear_channels(Oklch { l, c: fitted, h })
-    Rgba {
-        red: linear_to_byte(red)
-        green: linear_to_byte(green)
-        blue: linear_to_byte(blue)
-        alpha: 1.0
-    }
-}
-
 priv fn contrast_ratio(a: Rgba, b: Rgba) -> f32 {
     ui.tokens.contrast_ratio(a.packed(), b.packed())
 }
 
-priv fn fallback_palette(polarity: PalettePolarity) -> Palette {
-    match polarity {
-        .Light => Palette {
-            base: Rgba.from_rgb(LIGHT_BASE_RGB)
-            surface: Rgba.from_rgb(LIGHT_SURFACE_RGB)
-            raised: Rgba.from_rgb(LIGHT_RAISED_RGB)
-            selected: Rgba.from_rgb(LIGHT_SELECTED_RGB)
-            hover: Rgba.from_rgb(LIGHT_HOVER_RGB)
-            pressed: Rgba.from_rgb(LIGHT_PRESSED_RGB)
-            accent: Rgba.from_rgb(LIGHT_ACCENT_RGB)
-            focus: Rgba.from_rgb(LIGHT_FOCUS_RGB)
-            text: Rgba.from_rgb(LIGHT_TEXT_RGB)
-            muted: Rgba.from_rgb(LIGHT_MUTED_RGB)
-            danger: Rgba.from_rgb(LIGHT_DANGER_RGB)
-            success: Rgba.from_rgb(LIGHT_SUCCESS_RGB)
-            polarity: .Light
-            origin: .Fallback
-        }
-        .Dark => Palette {
-            base: Rgba.from_rgb(DARK_BASE_RGB)
-            surface: Rgba.from_rgb(DARK_SURFACE_RGB)
-            raised: Rgba.from_rgb(DARK_RAISED_RGB)
-            selected: Rgba.from_rgb(DARK_SELECTED_RGB)
-            hover: Rgba.from_rgb(DARK_HOVER_RGB)
-            pressed: Rgba.from_rgb(DARK_PRESSED_RGB)
-            accent: Rgba.from_rgb(DARK_ACCENT_RGB)
-            focus: Rgba.from_rgb(DARK_FOCUS_RGB)
-            text: Rgba.from_rgb(DARK_TEXT_RGB)
-            muted: Rgba.from_rgb(DARK_MUTED_RGB)
-            danger: Rgba.from_rgb(DARK_DANGER_RGB)
-            success: Rgba.from_rgb(DARK_SUCCESS_RGB)
-            polarity: .Dark
-            origin: .Fallback
-        }
+/// Returns the fixed built-in picker palette.
+pub fn Palette.builtin() -> Palette {
+    Palette {
+        base: Rgba.from_rgb(BASE_RGB)
+        surface: Rgba.from_rgb(SURFACE_RGB)
+        raised: Rgba.from_rgb(RAISED_RGB)
+        selected: Rgba.from_rgb(SELECTED_RGB)
+        hover: Rgba.from_rgb(HOVER_RGB)
+        pressed: Rgba.from_rgb(PRESSED_RGB)
+        accent: Rgba.from_rgb(ACCENT_RGB)
+        focus: Rgba.from_rgb(FOCUS_RGB)
+        text: Rgba.from_rgb(TEXT_RGB)
+        muted: Rgba.from_rgb(MUTED_RGB)
+        danger: Rgba.from_rgb(DANGER_RGB)
+        success: Rgba.from_rgb(SUCCESS_RGB)
     }
-}
-
-pub fn Palette.fallback() -> Palette {
-    fallback_palette(.Dark)
-}
-
-pub fn Palette.fallback_for(polarity: PalettePolarity) -> Palette {
-    fallback_palette(polarity)
-}
-
-priv fn hex_nibble(code: u32) -> i32 {
-    if code >= 48u32 && code <= 57u32 { (code - 48u32).to_i32() }
-    else if code >= 97u32 && code <= 102u32 { (code - 97u32 + 10u32).to_i32() }
-    else if code >= 65u32 && code <= 70u32 { (code - 65u32 + 10u32).to_i32() }
-    else { -1i32 }
-}
-
-priv fn parse_hex_color(raw: str) -> Option<u32> {
-    let trimmed = raw.trim()
-    if trimmed.is_empty() { return .None }
-    let start: u64 = try { trimmed.find("#")? + 1u64 } catch { NotFound {} => 0u64 }
-    if start + 6u64 > trimmed.len() { return .None }
-    let value: u32 = 0u32
-    for i in 0..6u64 {
-        let nibble = hex_nibble(trimmed.byte(start + i).to_u32())
-        if nibble < 0i32 { return .None }
-        value = (value << 4u32) | nibble.to_u32()
-    }
-    .Some(value)
-}
-
-priv fn empty_table() -> toml.Value {
-    toml.Value.Table { entries: Vec.new<toml.Entry>() }
-}
-
-priv fn parse_document(text: str) -> toml.Value {
-    if text.trim().is_empty() { return empty_table() }
-    try {
-        toml.parse(text)?
-    } catch {
-        toml.Error { .. } => empty_table(),
-    }
-}
-
-priv fn table_string(doc: toml.Value, section: str, key: str) -> Option<str> {
-    if section.is_empty() { return doc.get_str(key) }
-    match doc.get_table(section) {
-        .Some(table) => table.get_str(key),
-        .None => .None,
-    }
-}
-
-priv fn number_from_value(value: toml.Value) -> Option<f64> {
-    match value {
-        toml.Value.Float { v: number } => .Some(number),
-        toml.Value.Int { v: number } => .Some(number.to_f64()),
-        _ => .None,
-    }
-}
-
-priv fn doc_number(doc: toml.Value, section: str, key: str) -> Option<f64> {
-    let value: Option<toml.Value> = if section.is_empty() {
-        doc.get(key)
-    } else {
-        match doc.get_table(section) {
-            .Some(table) => table.get(key),
-            .None => .None,
-        }
-    }
-    match value {
-        .Some(found) => number_from_value(found),
-        .None => .None,
-    }
-}
-
-priv fn parse_alpha(shell: toml.Value, key: str, fallback: f32) -> f32 {
-    let .Some(number) = doc_number(shell, "menu", key) else { return fallback }
-    let value = number.to_f32()
-    if !std.f32.is_finite(value) || value < 0.0 || value > 1.0 { fallback } else { value }
-}
-
-priv fn colors_hex(colors: toml.Value, key: str) -> Option<str> {
-    colors.get_str(key)
-}
-
-priv fn resolve_color(colors: toml.Value, shell: toml.Value, raw: Option<str>) -> Option<u32> {
-    let .Some(value) = raw else { return .None }
-    let trimmed = value.trim()
-    if trimmed.starts_with("hyprland.") {
-        let suffix = trimmed[9u64..trimmed.len()].trim()
-        if table_string(shell, "hyprland", suffix) is .Some(found) {
-            if parse_hex_color(found) is .Some(rgb) { return .Some(rgb) }
-        }
-        let underscored = suffix.replace("-", "_")
-        if table_string(colors, "", underscored) is .Some(found) {
-            if parse_hex_color(found) is .Some(rgb) { return .Some(rgb) }
-        }
-        if table_string(colors, "", suffix) is .Some(found) {
-            if parse_hex_color(found) is .Some(rgb) { return .Some(rgb) }
-        }
-        for key in ["active_border_color", "accent", "foreground"] {
-            if table_string(colors, "", key) is .Some(found) {
-                if parse_hex_color(found) is .Some(rgb) { return .Some(rgb) }
-            }
-        }
-        return .None
-    }
-    parse_hex_color(trimmed)
-}
-
-/// Reads a `[menu]` token with its alpha, falling back to a `colors.toml` key.
-/// `shell.toml` menu border and selected-* tokens are intentionally never read.
-priv fn anchor_color(
-    colors: toml.Value,
-    shell: toml.Value,
-    menu_key: str,
-    colors_key: str,
-    alpha_key: str,
-) -> Option<Rgba> {
-    let raw: Option<str> = match table_string(shell, "menu", menu_key) {
-        .Some(value) => .Some(value)
-        .None => colors_hex(colors, colors_key),
-    }
-    let .Some(rgb) = resolve_color(colors, shell, raw) else { return .None }
-    .Some(Rgba.from_rgb(rgb, parse_alpha(shell, alpha_key, 1.0)))
-}
-
-priv fn pair_passes(fg: Rgba, bgs: [Rgba], min_ratio: f32) -> bool {
-    for bg in bgs {
-        if contrast_ratio(fg, bg) < min_ratio { return false }
-    }
-    true
-}
-
-@derive(Copy, Eq, Show)
-priv enum RepairDirection {
-    Up,
-    Down,
-}
-
-/// Repairs a role by moving only OKLCH lightness (keeping hue and requested chroma)
-/// until every background pair clears `min_ratio`; returns `None` when neither
-/// direction can satisfy the floor.
-priv fn repair_oklch(
-    ok: Oklch,
-    bgs: [Rgba],
-    min_ratio: f32,
-    direction: RepairDirection,
-) -> Option<Oklch> {
-    if pair_passes(oklch_to_rgba(ok), bgs, min_ratio) { return .Some(ok) }
-    let preferred = match direction {
-        .Up => 1.0,
-        .Down => -1.0,
-    }
-    for attempt in 0..2u64 {
-        let step_direction = if attempt == 0u64 { preferred } else { -preferred }
-        for step in 1..=100u64 {
-            let l = std.f32.clamp(ok.l + step_direction * step.to_f32() * 0.01, 0.0, 1.0)
-            let candidate = Oklch { l, c: ok.c, h: ok.h }
-            if pair_passes(oklch_to_rgba(candidate), bgs, min_ratio) { return .Some(candidate) }
-            if (step_direction > 0.0 && l >= 1.0) || (step_direction < 0.0 && l <= 0.0) { break }
-        }
-    }
-    .None
-}
-
-/// Builds a contrast-validated palette from Omarchy `colors.toml` and `shell.toml`
-/// text. Background, text, accent, and red anchor the palette; remaining roles
-/// derive in OKLCH, alpha tokens composite over base, and unrepairable themes fall
-/// back to the validated built-in palette for their polarity.
-pub fn Palette.from_omarchy(colors: str, shell: str) -> Palette {
-    if colors.trim().is_empty() && shell.trim().is_empty() {
-        return Palette.fallback()
-    }
-    let colors_doc = parse_document(colors)
-    let shell_doc = parse_document(shell)
-    let background_anchor = anchor_color(colors_doc, shell_doc, "background", "background", "background-alpha")
-    let polarity: PalettePolarity = match colors_doc.get_str("mode") {
-        .Some(mode) => if mode.trim() == "light" { .Light } else { .Dark }
-        .None => match background_anchor {
-            .Some(bg) => if Rgba.luminance(bg) > 0.5 { .Light } else { .Dark }
-            .None => .Dark
-        },
-    }
-    let fallback = Palette.fallback_for(polarity)
-    let .Some(bg_anchor) = background_anchor else { return fallback }
-    let .Some(text_anchor) = anchor_color(colors_doc, shell_doc, "text", "foreground", "text-alpha") else { return fallback }
-    let accent_anchor = match anchor_color(colors_doc, shell_doc, "accent", "accent", "accent-alpha") {
-        .Some(color) => color
-        .None => fallback.accent
-    }
-    let danger_anchor = match anchor_color(colors_doc, shell_doc, "red", "red", "red-alpha") {
-        .Some(color) => color
-        .None => fallback.danger
-    }
-
-    // Alpha tokens composite over the opaque base. A translucent background
-    // composites over the built-in base for its polarity.
-    let base = Rgba.over(fallback.base, bg_anchor)
-    let text_effective = Rgba.over(base, text_anchor)
-    let accent_effective = Rgba.over(base, accent_anchor)
-    let danger_effective = Rgba.over(base, danger_anchor)
-
-    let light = polarity is .Light
-    let direction = if light { -1.0 } else { 1.0 }
-    let base_ok = base.to_oklch()
-    let surface_l = base_ok.l + direction * SURFACE_STEP
-    let hover_l = base_ok.l + direction * HOVER_STEP
-    let raised_l = base_ok.l + direction * RAISED_STEP
-    let selected_l = base_ok.l + direction * SELECTED_STEP
-    let pressed_l = base_ok.l + direction * PRESSED_STEP
-    if surface_l < 0.0 || surface_l > 1.0 || hover_l < 0.0 || hover_l > 1.0
-        || raised_l < 0.0 || raised_l > 1.0 || selected_l < 0.0 || selected_l > 1.0
-        || pressed_l < 0.0 || pressed_l > 1.0
-    {
-        return fallback
-    }
-
-    let base_hue = base_ok.h
-    let surface = oklch_to_rgba(Oklch { l: surface_l, c: base_ok.c * 1.2, h: base_hue })
-    let hover = oklch_to_rgba(Oklch { l: hover_l, c: base_ok.c * 1.3, h: base_hue })
-    let raised = oklch_to_rgba(Oklch { l: raised_l, c: base_ok.c * 1.45, h: base_hue })
-    let pressed = oklch_to_rgba(Oklch { l: pressed_l, c: base_ok.c * 1.5, h: base_hue })
-
-    let text_ok = text_effective.to_oklch()
-    let accent_ok = accent_effective.to_oklch()
-    // Selection is its own solid role: a quieter step than pressed, tinted on the
-    // accent hue so selected and keyboard-focused rows never collapse to one fill.
-    let selected = oklch_to_rgba(Oklch {
-        l: selected_l
-        c: std.f32.max(base_ok.c * 1.6, 0.04)
-        h: accent_ok.h
-    })
-    let danger_ok = danger_effective.to_oklch()
-    let muted_ok = Oklch {
-        l: text_ok.l + (base_ok.l - text_ok.l) * 0.28
-        c: std.f32.max(text_ok.c, base_ok.c) * 1.15
-        h: text_ok.h
-    }
-    let focus_ok = Oklch {
-        l: if light {
-            std.f32.min(text_ok.l - 0.04, 0.18)
-        } else {
-            std.f32.max(text_ok.l + 0.04, 0.94)
-        }
-        c: std.f32.min(text_ok.c, 0.012)
-        h: text_ok.h
-    }
-    let success_ok = Oklch {
-        l: if light { 0.43 } else { 0.80 }
-        c: 0.125
-        h: 150.0
-    }
-
-    let draft = Palette {
-        base
-        surface
-        raised
-        selected
-        hover
-        pressed
-        accent: accent_effective
-        focus: oklch_to_rgba(focus_ok)
-        text: text_effective
-        muted: oklch_to_rgba(muted_ok)
-        danger: danger_effective
-        success: oklch_to_rgba(success_ok)
-        polarity
-        origin: .Omarchy
-    }
-    let surfaces: [Rgba; 6] = [draft.base, draft.surface, draft.raised, draft.selected, draft.hover, draft.pressed]
-    let focus_surfaces: [Rgba; 4] = [draft.base, draft.raised, draft.selected, draft.pressed]
-    let text_direction: RepairDirection = if light { .Down } else { .Up }
-    let .Some(text_fixed) = repair_oklch(text_ok, surfaces, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
-    let .Some(muted_fixed) = repair_oklch(muted_ok, surfaces, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
-    let .Some(accent_fixed) = repair_oklch(accent_ok, surfaces, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
-    let .Some(danger_fixed) = repair_oklch(danger_ok, surfaces, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
-    let .Some(success_fixed) = repair_oklch(success_ok, surfaces, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
-    let .Some(focus_fixed) = repair_oklch(focus_ok, focus_surfaces, CONTRAST_TEXT_MIN, text_direction) else { return fallback }
-
-    let out = Palette {
-        base: draft.base
-        surface: draft.surface
-        raised: draft.raised
-        selected: draft.selected
-        hover: draft.hover
-        pressed: draft.pressed
-        accent: oklch_to_rgba(accent_fixed)
-        focus: oklch_to_rgba(focus_fixed)
-        text: oklch_to_rgba(text_fixed)
-        muted: oklch_to_rgba(muted_fixed)
-        danger: oklch_to_rgba(danger_fixed)
-        success: oklch_to_rgba(success_fixed)
-        polarity
-        origin: .Omarchy
-    }
-
-    let base_l = out.base.to_oklch().l
-    let surface_l_out = out.surface.to_oklch().l
-    let raised_l_out = out.raised.to_oklch().l
-    let step_surface = surface_l_out - base_l
-    let step_raised = raised_l_out - surface_l_out
-    let ladder_ok = if light {
-        step_surface <= -LADDER_MIN_STEP && step_raised <= -LADDER_MIN_STEP
-    } else {
-        step_surface >= LADDER_MIN_STEP && step_raised >= LADDER_MIN_STEP
-    }
-    if !ladder_ok || !Palette.contrast_ok(out) {
-        return fallback
-    }
-    out
 }
 
 /// Rendered-pair contract (PROCH-42, PROCH-53):
@@ -604,33 +122,4 @@ pub fn Palette.contrast_ok(p: Palette) -> bool {
     if contrast_ratio(p.focus, p.selected) < CONTRAST_TEXT_MIN { return false }
     if contrast_ratio(p.focus, p.pressed) < CONTRAST_TEXT_MIN { return false }
     true
-}
-
-pub fn Palette.ui_theme(p: Palette) -> ui.tokens.Theme {
-    match p.polarity {
-        .Light => ui.tokens.Theme.Light,
-        .Dark => ui.tokens.Theme.Dark,
-    }
-}
-
-priv fn read_text_or(path: str, fallback: str) -> str needs { std.sys.Fs } {
-    try {
-        std.sys.Fs.read_text(path)?
-    } catch {
-        std.sys.IoError { .. } => fallback.clone(),
-        std.Malformed { .. } => fallback.clone(),
-    }
-}
-
-pub fn Palette.load_from_dir(dir: str) -> Palette needs { std.sys.Fs } {
-    let colors = read_text_or(std.path.join(dir, "colors.toml"), "")
-    let shell = read_text_or(std.path.join(dir, "shell.toml"), "")
-    Palette.from_omarchy(colors, shell)
-}
-
-pub fn Palette.load_current() -> Palette needs { std.sys.Env, std.sys.Fs } {
-    match std.sys.state_dir() {
-        .Some(base) => Palette.load_from_dir(std.path.join(base, "omarchy/current/theme")),
-        .None => Palette.fallback(),
-    }
 }

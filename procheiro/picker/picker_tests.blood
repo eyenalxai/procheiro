@@ -34,7 +34,7 @@ test "the search field id is the full root path" {
 }
 
 test "focusing the search field after the first frame enables typing" {
-    let state = procheiro.PickerState.new(procheiro.Palette.fallback())
+    let state = procheiro.PickerState.new(procheiro.Palette.builtin())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<procheiro.Msg>(256u64, procheiro.WINDOW_WIDTH, procheiro.WINDOW_HEIGHT)
     w.prefer(.Instant)
@@ -51,7 +51,7 @@ test "focusing the search field after the first frame enables typing" {
 }
 
 test "a fresh picker fits the 720x480 layout and snaps under instant motion" {
-    let state = procheiro.PickerState.new(procheiro.Palette.fallback())
+    let state = procheiro.PickerState.new(procheiro.Palette.builtin())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<procheiro.Msg>(256u64, procheiro.WINDOW_WIDTH, procheiro.WINDOW_HEIGHT)
     w.prefer(.Instant)
@@ -219,7 +219,7 @@ test "enter queues a copy for the selected entry and closes only after a copied 
 }
 
 test "enter without a selection queues nothing and shows no status copy" {
-    let state = procheiro.PickerState.new(procheiro.Palette.fallback())
+    let state = procheiro.PickerState.new(procheiro.Palette.builtin())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<procheiro.Msg>(128u64, procheiro.WINDOW_WIDTH, procheiro.WINDOW_HEIGHT)
     w.prefer(.Instant)
@@ -370,7 +370,7 @@ test "stale decode results are ignored after a selection change" {
 }
 
 test "missing daemon renders cleanly and escape closes" {
-    let state = procheiro.PickerState.new(procheiro.Palette.fallback())
+    let state = procheiro.PickerState.new(procheiro.Palette.builtin())
     state.mark_daemon_unavailable("Daemon unavailable — start procheiro serve")
     assert state.daemon is .Unavailable { .. }
     assert state.pending_search is .None
@@ -388,7 +388,7 @@ test "missing daemon renders cleanly and escape closes" {
 }
 
 test "startup failure reason stays visible in the unavailable picker status" {
-    let state = procheiro.PickerState.new(procheiro.Palette.fallback())
+    let state = procheiro.PickerState.new(procheiro.Palette.builtin())
     let reason = "background server failed to start: Wayland connection failed"
     state.mark_daemon_unavailable(reason)
     match state.daemon {
@@ -509,20 +509,23 @@ priv fn assert_palette_color(c: ui.Color, pal: Palette) {
     assert false
 }
 
-test "picker trace records font set theme origin contrast and rendered-pair state" {
-    let dark = Palette.fallback()
-    let line = picker_trace_line(true, dark, PickerFonts.geist(), .Full, 720u32, 480u32, 1440u32, 960u32)
-    assert line == "picker: layer_shell=true theme=fallback contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=1440 physical_h=960"
+test "picker trace records font set contrast and rendered-pair state" {
+    let palette = Palette.builtin()
+    let line = picker_trace_line(true, palette, PickerFonts.geist(), .Full, 720u32, 480u32, 1440u32, 960u32)
+    assert line == "picker: layer_shell=true contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=1440 physical_h=960"
 
-    let colors = "mode = \"dark\"\nbackground = \"#12151b\"\nforeground = \"#e4e8ef\"\naccent = \"#73aef8\"\nred = \"#fb817a\"\n"
-    let omarchy = Palette.from_omarchy(colors, "")
-    let omarchy_line = picker_trace_line(false, omarchy, PickerFonts.builtin(), .Reduced, 320u32, 280u32, 640u32, 560u32)
-    assert omarchy_line.contains("theme=omarchy")
-    assert omarchy_line.contains("contrast_ok=true")
-    assert omarchy_line.contains("font_set=builtin")
-    assert omarchy_line.contains("motion=reduced")
-    assert omarchy_line.contains("rendered_pairs=ok")
-    assert omarchy_line.contains("logical_w=320 logical_h=280 physical_w=640 physical_h=560")
+    let reduced_line = picker_trace_line(false, palette, PickerFonts.builtin(), .Reduced, 320u32, 280u32, 640u32, 560u32)
+    assert reduced_line == "picker: layer_shell=false contrast_ok=true font_set=builtin motion=reduced rendered_pairs=ok logical_w=320 logical_h=280 physical_w=640 physical_h=560"
+}
+
+test "picker trace reports failing contrast and rendered pairs" {
+    let failing = Palette {
+        success: Rgba { red: 0x80u8, green: 0x80u8, blue: 0x80u8, alpha: 1.0 }
+        ..Palette.builtin()
+    }
+    let line = picker_trace_line(true, failing, PickerFonts.geist(), .Full, 720u32, 480u32, 720u32, 480u32)
+    assert line.contains("contrast_ok=false")
+    assert line.contains("rendered_pairs=fail")
 }
 
 test "picker physical trace size uses reported pixels and falls back to display and ui scale" {
@@ -562,7 +565,7 @@ test "default populated frame has zero borders and only the registered card shad
             shadow_styles += 1u64
             assert st.shadow_blur == CARD_SHADOW_BLUR
             assert st.shadow_dy == CARD_SHADOW_DY
-            assert st.shadow_alpha == CARD_SHADOW_ALPHA_DARK
+            assert st.shadow_alpha == CARD_SHADOW_ALPHA
         }
         assert st.glass is ui.Glass.Flat
         assert st.glass_rim is .None
@@ -572,7 +575,7 @@ test "default populated frame has zero borders and only the registered card shad
         }
     }
     assert shadow_styles == 1u64
-    assert picker_style_of(w, ui.key("window").child("root")).shadow_alpha == CARD_SHADOW_ALPHA_DARK
+    assert picker_style_of(w, ui.key("window").child("root")).shadow_alpha == CARD_SHADOW_ALPHA
     let shadow_quads = 0u64
     for q in sh.core.fb.quads {
         let border = std.simd.f16x4.to_array(q.border)
@@ -608,7 +611,7 @@ test "selection uses a reserved accent check shape and neutral non-changing text
     let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Instant)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
     assert state.selected == 0u64
 
     let selected_row = picker_row_id(1u64)
@@ -658,7 +661,7 @@ test "search focus shows raised fill and neutral focus ink" {
     let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Instant)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
     assert state.focus_target == FocusTarget.Search
     let focused_style = picker_style_of(w, search_id())
     assert focused_style.bg == .Some(pal.raised.ui())
@@ -681,7 +684,7 @@ test "keyboard focus shows a neutral focus dot and selected check on every inter
     let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Instant)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
     w.input_with(mut state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
 
@@ -772,7 +775,7 @@ test "hover and pressed states use dots and fills without bars or geometry shift
     let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Instant)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
 
     // Selected row: hover keeps the selected fill and check; press swaps to the
     // pressed fill without geometry shift or a bar.
@@ -888,7 +891,7 @@ test "accent appears only as selection and active filter check ink" {
     let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Instant)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
     let n = w.slab.v.decl.len()
     let row_check = picker_row_check_id(1u64)
     let active_check = picker_chip_id(.All).child("active_check_layer").child("active_check")
@@ -924,7 +927,7 @@ test "active filter chip shows a contrasting non-color check on the selected ste
     let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Instant)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
     let chip = picker_chip_id(.All)
     assert picker_style_of(w, chip).bg == .Some(pal.selected.ui())
     assert picker_style_of(w, picker_chip_label_id(.All)).color == .Some(pal.text.ui())
@@ -962,7 +965,7 @@ test "footer status keeps neutral muted styling and full copy" {
     let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Instant)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
     assert picker_node_text(w, picker_footer_status_id()) is .Some("Copied")
     assert picker_style_of(w, picker_footer_status_id()).color == .Some(pal.muted.ui())
     assert picker_style_of(w, picker_footer_status_id()).font == meta_font(PickerFonts.builtin())
@@ -972,9 +975,9 @@ test "footer status keeps neutral muted styling and full copy" {
     assert w.slab.v.decl.find(picker_footer_hints_id()) is .None
 }
 
-test "picker styles stay on palette types radii and motion tokens for both font sets and themes" {
+test "picker styles stay on palette types radii and motion tokens for both font sets" {
     let geist = PickerFonts.geist()
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
     let state = picker_boot(sample_entries())
     state.fonts = geist
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
@@ -1029,12 +1032,12 @@ test "picker styles stay on palette types radii and motion tokens for both font 
         if st.shadow_alpha > 0.0 || st.shadow_blur > 0.0 || st.shadow_dy > 0.0 {
             assert st.shadow_blur == CARD_SHADOW_BLUR
             assert st.shadow_dy == CARD_SHADOW_DY
-            assert st.shadow_alpha == CARD_SHADOW_ALPHA_DARK
+            assert st.shadow_alpha == CARD_SHADOW_ALPHA
         }
     }
 
     assert picker_style_of(w, ui.key("window").child("root")).radius == RADIUS_WINDOW
-    assert picker_style_of(w, ui.key("window").child("root")).shadow_alpha == CARD_SHADOW_ALPHA_DARK
+    assert picker_style_of(w, ui.key("window").child("root")).shadow_alpha == CARD_SHADOW_ALPHA
     assert picker_style_of(w, ui.key("window").child("root")).pad.left == 0.0
     assert picker_style_of(w, picker_listpane_id()).radius == RADIUS_PLATE
     assert picker_style_of(w, picker_listpane_id()).pad.left == LIST_PLATE_PADDING
@@ -1073,28 +1076,6 @@ test "picker styles stay on palette types radii and motion tokens for both font 
             assert st.font.face < FACE_GEIST_REGULAR
         }
     }
-
-    // Switching palette polarity redraws with tokens and remains snap/instant.
-    let state_light = picker_boot(sample_entries())
-    state_light.palette = Palette.fallback_for(.Light)
-    state_light.fonts = geist
-    let sh_light = ui.Window.headless(ui.tokens.Theme.Light)
-    let w_light = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
-    w_light.prefer(.Instant)
-    let _ = w_light.step_with(state_light, mut sh_light, ui.OutlineText {}, draw_picker)
-    let light_pal = Palette.fallback_for(.Light)
-    for st in w_light.slab.v.decl.styles {
-        match st.transition {
-            .Inherit | .Snap => (),
-            .Curve(spring) => assert spring.bounce == 0.0,
-        }
-    }
-    assert picker_style_of(w_light, ui.key("window").child("root")).bg == .Some(light_pal.base.ui())
-    assert picker_style_of(w_light, ui.key("window").child("root")).shadow_alpha == CARD_SHADOW_ALPHA_LIGHT
-    assert picker_style_of(w_light, search_id()).bg == .Some(light_pal.raised.ui())
-    assert picker_style_of(w_light, search_id()).color == .Some(light_pal.focus.ui())
-    assert picker_style_of(w_light, picker_row_id(1u64)).bg == .Some(light_pal.selected.ui())
-    assert picker_style_of(w_light, picker_row_title_id(1u64)).color == .Some(light_pal.text.ui())
 }
 
 test "filter sheet chips use the nested radius rule" {
@@ -1129,7 +1110,7 @@ test "search bar uses Search placeholder, a fixed Geist Mono count slot, and act
     assert picker_node_text(w, count_id) is .None
     assert picker_style_of(w, count_id).font == count_font(PickerFonts.geist())
     assert picker_node_text(w, mode_id) is .None
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
     assert color_is(picker_style_of(w, mode_id).color, pal.muted.ui())
 
     state.query = "git"
@@ -1470,7 +1451,7 @@ test "image preview states use Loading image… and Image preview unavailable wi
 }
 
 test "empty daemon and regex error states render settled copy once with a blank preview" {
-    let empty = PickerState.new(Palette.fallback())
+    let empty = PickerState.new(Palette.builtin())
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     let w = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Instant)
@@ -1482,7 +1463,7 @@ test "empty daemon and regex error states render settled copy once with a blank 
     assert w.slab.v.decl.find(picker_preview_pmeta_id()) is .None
     assert w.slab.v.decl.find(picker_preview_text_id()) is .None
 
-    let daemon = PickerState.new(Palette.fallback())
+    let daemon = PickerState.new(Palette.builtin())
     daemon.mark_daemon_unavailable("Daemon connection lost")
     let sh2 = ui.Window.headless(ui.tokens.Theme.Dark)
     let w2 = ui.Scene.open<Msg>(512u64, WINDOW_WIDTH, WINDOW_HEIGHT)
@@ -1495,7 +1476,7 @@ test "empty daemon and regex error states render settled copy once with a blank 
     assert picker_node_text(w2, footer_status) is .None
     assert picker_count_text_occurrences(w2, "Daemon connection lost") == 0u64
 
-    let regex_state = PickerState.new(Palette.fallback())
+    let regex_state = PickerState.new(Palette.builtin())
     regex_state.query = "[unclosed"
     regex_state.search_mode = .Regex
     regex_state.regex_error = .Some("unclosed character class")
@@ -1505,7 +1486,7 @@ test "empty daemon and regex error states render settled copy once with a blank 
     let _ = w3.step_with(regex_state, mut sh3, ui.OutlineText {}, draw_picker)
     let mode_id = ui.key("window").child("root").child("filters").child("mode")
     assert picker_node_text(w3, mode_id) is .Some("! unclosed character class")
-    assert color_is(picker_style_of(w3, mode_id).color, Palette.fallback().danger.ui())
+    assert color_is(picker_style_of(w3, mode_id).color, Palette.builtin().danger.ui())
     assert picker_count_text_occurrences(w3, "unclosed character class") == 1u64
     assert picker_node_text(w3, title_id) is .Some("No matches")
     assert picker_node_text(w3, action_id) is .Some("Clear search")
@@ -1556,7 +1537,7 @@ test "pointer press keeps the search field focused and stable through release" {
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     w.input_with(mut state, ui.Input.Focus { id: search_id() }, draw_picker, on_picker)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
     assert w.focused() == search_id()
 
     // Pressing a filter chip keeps the search field focused and styled before release.
@@ -1611,7 +1592,7 @@ test "history rows are inset and spaced inside a surface list plate without bar 
     let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Instant)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
     let plate = picker_listpane_id()
     assert picker_style_of(w, plate).bg == .Some(pal.surface.ui())
     assert picker_style_of(w, plate).radius == 12.0
@@ -1752,7 +1733,7 @@ test "keyboard Enter activates focused controls and open sheets isolate list sho
 }
 
 test "Clear search action shows visible focus and activates on Enter" {
-    let state = PickerState.new(Palette.fallback())
+    let state = PickerState.new(Palette.builtin())
     state.query = "zzz"
     state.pending_search = .None
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
@@ -1760,7 +1741,7 @@ test "Clear search action shows visible focus and activates on Enter" {
     w.prefer(.Instant)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     let clear_id = ui.key("window").child("root").child("body").child("listpane").child("emptylist").child("empty_action")
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
     w.input_with(mut state, ui.Input.Focus { id: clear_id }, draw_picker, on_picker)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
     assert state.focus_target == FocusTarget.Action(.ClearSearch)
@@ -1825,7 +1806,7 @@ test "failure footer status uses the danger role" {
     let w = ui.Scene.open<Msg>(1024u64, WINDOW_WIDTH, WINDOW_HEIGHT)
     w.prefer(.Instant)
     let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw_picker)
-    let pal = Palette.fallback()
+    let pal = Palette.builtin()
     assert picker_style_of(w, picker_footer_status_id()).color == .Some(pal.danger.ui())
 }
 

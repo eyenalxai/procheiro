@@ -202,33 +202,42 @@ test "build argument parser preserves conflict and usage errors" {
     }
 }
 
-test "picker trace parser validates fields structurally without regex" {
-    let good = "picker: layer_shell=true theme=fallback contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=1440 physical_h=960"
+test "picker trace parser validates keyed fields structurally without regex" {
+    let good = "picker: layer_shell=true contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=1440 physical_h=960"
     let trace = match parse_picker_trace_line(good) {
         .Some(value) => value,
         .None => {
             assert false
-            PickerTrace { theme: "", font_set: "", motion: "", logical_w: 0u32, logical_h: 0u32, physical_w: 0u32, physical_h: 0u32 }
+            PickerTrace { font_set: "", motion: "", logical_w: 0u32, logical_h: 0u32, physical_w: 0u32, physical_h: 0u32 }
         },
     }
-    assert trace.theme == "fallback"
     assert trace.font_set == "geist"
     assert trace.motion == "full"
     assert trace.logical_w == 720u32
     assert trace.logical_h == 480u32
     assert trace.physical_w == 1440u32
     assert trace.physical_h == 960u32
-    let preview_line = "picker: layer_shell=true theme=fallback contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480"
+    let reordered = "picker: physical_h=960 logical_w=720 motion=reduced font_set=builtin layer_shell=true rendered_pairs=ok logical_h=480 contrast_ok=true physical_w=1440"
+    let parsed = parse_picker_trace_line(reordered) ?? PickerTrace { font_set: "", motion: "", logical_w: 0u32, logical_h: 0u32, physical_w: 0u32, physical_h: 0u32 }
+    assert parsed.font_set == "builtin"
+    assert parsed.motion == "reduced"
+    assert parsed.logical_w == 720u32
+    assert parsed.logical_h == 480u32
+    assert parsed.physical_w == 1440u32
+    assert parsed.physical_h == 960u32
+    let preview_line = "picker: layer_shell=true contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480"
     assert text_has_picker_trace("noise\n${preview_line}\nmore", 720u32, 480u32)
     assert !text_has_picker_trace(preview_line, 720u32, 481u32)
-    assert parse_picker_trace_line("picker: layer_shell=false theme=fallback contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480") is .None
-    assert parse_picker_trace_line("picker: layer_shell=true theme=other contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480") is .Some(_)
-    assert parse_picker_trace_line("picker: layer_shell=true theme= contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480") is .None
-    assert parse_picker_trace_line("picker: layer_shell=true theme=omarchy contrast_ok=false font_set=builtin motion=reduced rendered_pairs=ok logical_w=320 logical_h=280 physical_w=320 physical_h=280") is .None
-    assert parse_picker_trace_line("picker: layer_shell=true theme=omarchy contrast_ok=true font_set=other motion=instant rendered_pairs=ok logical_w=320 logical_h=280 physical_w=320 physical_h=280") is .None
-    assert parse_picker_trace_line("picker: layer_shell=true theme=omarchy contrast_ok=true font_set=builtin motion=other rendered_pairs=ok logical_w=320 logical_h=280 physical_w=320 physical_h=280") is .None
-    assert parse_picker_trace_line("picker: layer_shell=true theme=omarchy contrast_ok=true font_set=builtin motion=instant rendered_pairs=bad logical_w=320 logical_h=280 physical_w=320 physical_h=280") is .None
-    assert parse_picker_trace_line("picker: layer_shell=true theme=omarchy contrast_ok=true font_set=builtin motion=instant rendered_pairs=ok logical_w=0 logical_h=280 physical_w=320 physical_h=280") is .None
+    assert parse_picker_trace_line("picker: layer_shell=false contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480") is .None
+    assert parse_picker_trace_line("picker: layer_shell=true contrast_ok=false font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480") is .None
+    assert parse_picker_trace_line("picker: layer_shell=true contrast_ok=true font_set=other motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480") is .None
+    assert parse_picker_trace_line("picker: layer_shell=true contrast_ok=true font_set=geist motion=other rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480") is .None
+    assert parse_picker_trace_line("picker: layer_shell=true contrast_ok=true font_set=geist motion=full rendered_pairs=bad logical_w=720 logical_h=480 physical_w=720 physical_h=480") is .None
+    assert parse_picker_trace_line("picker: layer_shell=true contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=0 logical_h=480 physical_w=720 physical_h=480") is .None
+    assert parse_picker_trace_line("picker: layer_shell=true contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=0 physical_h=480") is .None
+    assert parse_picker_trace_line("picker: layer_shell=true contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720") is .None
+    assert parse_picker_trace_line("picker: layer_shell=true contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480 layer_shell=true") is .None
+    assert parse_picker_trace_line("picker: layer_shell=true contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=1440 physical_h=960 extra=1") is .None
     assert parse_picker_trace_line("random text") is .None
 }
 
