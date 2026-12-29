@@ -4,6 +4,19 @@ priv fn ratio(a: Rgba, b: Rgba) -> f32 {
     ui.tokens.contrast_ratio(a.packed(), b.packed())
 }
 
+priv fn linear_channel(value: u8) -> f32 {
+    let scaled = value.to_f32() / 255.0
+    if scaled <= 0.04045 {
+        scaled / 12.92
+    } else {
+        ((scaled + 0.055) / 1.055).pow(2.4)
+    }
+}
+
+priv fn luminance(color: Rgba) -> f32 {
+    0.2126 * linear_channel(color.red) + 0.7152 * linear_channel(color.green) + 0.0722 * linear_channel(color.blue)
+}
+
 priv fn assert_text_surfaces(p: Palette, fg: Rgba) {
     assert ratio(fg, p.base) >= 4.5
     assert ratio(fg, p.surface) >= 4.5
@@ -61,6 +74,15 @@ test "built-in palette matches the fixed color set and rendered-pair floors" {
     assert again.base.packed() == p.base.packed()
     assert again.selected.packed() == p.selected.packed()
     assert again.success.packed() == p.success.packed()
+}
+
+test "built-in palette surface ladder rises with verified luminance steps" {
+    let p = procheiro.Palette.builtin()
+    assert luminance(p.surface) - luminance(p.base) >= 0.002
+    assert luminance(p.hover) - luminance(p.surface) >= 0.002
+    assert luminance(p.raised) - luminance(p.hover) >= 0.002
+    assert luminance(p.selected) - luminance(p.raised) >= 0.002
+    assert luminance(p.pressed) - luminance(p.selected) >= 0.002
 }
 
 test "rendered-pair validation rejects failing success contrast" {
