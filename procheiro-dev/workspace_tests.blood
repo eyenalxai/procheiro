@@ -24,6 +24,24 @@ test "gallery env override keeps raw non-UTF-8 output path bytes" {
     }
 }
 
+test "check argument parser accepts default and core-only scopes" {
+    let empty: Vec<std.bytes.Bytes> = Vec.new<std.bytes.Bytes>()
+    assert parse_check_options(empty.view_of()) is .Ok(.All)
+    let core: Vec<std.bytes.Bytes> = Vec.with_capacity<std.bytes.Bytes>(1u64)
+    let core_raw: Vec<u8> = std.bytes.of_str("--core")
+    core.push(std.bytes.Bytes.from_vec(move core_raw))
+    assert parse_check_options(core.view_of()) is .Ok(.CoreOnly)
+    let bad: Vec<std.bytes.Bytes> = Vec.with_capacity<std.bytes.Bytes>(1u64)
+    let bad_raw: Vec<u8> = std.bytes.of_str("--other")
+    bad.push(std.bytes.Bytes.from_vec(move bad_raw))
+    match parse_check_options(bad.view_of()) {
+        .Ok(_) => assert false,
+        .Err(.Usage) => assert false,
+        .Err(.Message { .. }) => (),
+        .Err(.Conflict { .. }) => assert false,
+    }
+}
+
 test "staging path labels replace only the workspace prefix" {
     assert staging_path_label("/tmp/procheiro-build.abc", "/tmp/procheiro-build.abc") == "<staging>"
     assert staging_path_label("/tmp/procheiro-build.abc", "/tmp/procheiro-build.abc/ws/app.blood") == "<staging>/ws/app.blood"

@@ -260,7 +260,7 @@ priv fn live_assert_host_config_unchanged(label: str, before: str) -> bool needs
 }
 
 /// Reads `/proc/<pid>/cmdline` or `/proc/<pid>/environ` bytes into NUL-separated
-/// non-empty strings, replacing invalid UTF-8 like Python's decode-with-replace.
+/// non-empty strings, replacing invalid UTF-8 with the replacement character.
 priv fn split_nul_text(raw: [u8]) -> Vec<str> {
     let out: Vec<str> = Vec.new<str>()
     let segment: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -585,7 +585,7 @@ priv fn octal_mode_text(bits: u64) -> str {
     out
 }
 
-/// Verifies a path's mode equals `expected_bits`, returning the legacy message on mismatch.
+/// Verifies a path's mode equals `expected_bits`, returning the expected message on mismatch.
 priv fn live_check_mode(path: str, expected_bits: u64, expected_text: str, label: str) -> Option<str> needs { std.sys.Fs } {
     let actual_bits: Option<u64> = path_mode_bits(path)
     match actual_bits {
@@ -799,7 +799,7 @@ priv fn entry_exists(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-/// Resolves `procheiro-dev` from `PROCHEIRO_DEV_BIN` or PATH with legacy errors.
+/// Resolves `procheiro-dev` from `PROCHEIRO_DEV_BIN` or PATH with command diagnostics.
 priv fn live_require_dev_bin(label: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if std.sys.Env.var_non_empty("PROCHEIRO_DEV_BIN") is .Some(configured) {
         if !is_executable_file(configured) {

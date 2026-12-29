@@ -777,6 +777,25 @@ priv fn cmd_gallery(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     render_gallery(repo, out_dir, watcher, mut stop)
 }
 
+/// Scope selected by the `check` subcommand.
+@derive(Copy, std.Eq, std.Show)
+priv enum CheckOptions {
+    All
+    CoreOnly
+}
+
+/// Parses `check` arguments: none for full checks or `--core` for the root
+/// workspace only.
+priv fn parse_check_options(args: [std.bytes.Bytes]) -> Result<CheckOptions, ArgError> {
+    if args.is_empty() {
+        return .Ok(CheckOptions.All)
+    }
+    if args.len() == 1u64 && std.bytes.eq(args[0u64].view_of(), b"--core") {
+        return .Ok(CheckOptions.CoreOnly)
+    }
+    .Err(ArgError.Message { message: "check accepts no arguments or --core" })
+}
+
 priv fn cmd_check(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     std.sys.Env,
     std.sys.Fs,
@@ -788,9 +807,21 @@ priv fn cmd_check(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     std.os.Libc,
     PosixFs,
 } {
-    if !args.is_empty() {
-        say_err("check accepts no arguments")
-        return 2u8
+    let core_only: bool = match parse_check_options(args) {
+        .Ok(.CoreOnly) => true,
+        .Ok(.All) => false,
+        .Err(.Usage) => {
+            say_err("check accepts no arguments or --core")
+            return 2u8
+        },
+        .Err(.Message { message }) => {
+            say_err(message)
+            return 2u8
+        },
+        .Err(.Conflict { message }) => {
+            say_err(message)
+            return 2u8
+        },
     }
     if !require_blood() {
         return 2u8
@@ -818,6 +849,10 @@ priv fn cmd_check(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
         if rc != 0u8 {
             return rc
         }
+    }
+    if core_only {
+        say("verify ok: core checks\n")
+        return 0u8
     }
     say("== package checks: procheiro\n")
     let options: BuildOptions = BuildOptions { out: .None, check: true, verify: false, gallery: false, compositor: false, help: false }

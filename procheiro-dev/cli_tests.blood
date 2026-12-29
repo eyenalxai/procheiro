@@ -52,7 +52,7 @@ priv fn preview_usage_only(args: [str]) -> bool {
     }
 }
 
-test "preview argument parser enforces size forms and legacy errors" {
+test "preview argument parser enforces size forms and error classes" {
     let empty: Vec<std.bytes.Bytes> = bytes_args([])
     let defaults = match parse_preview_options(empty.view_of()) {
         .Ok(value) => value,
@@ -241,7 +241,7 @@ test "picker trace parser validates keyed fields structurally without regex" {
     assert parse_picker_trace_line("random text") is .None
 }
 
-test "json spacing matches python-style command log separators" {
+test "json spacing matches compact command log separators" {
     assert space_json("{\"version\":1,\"command\":{\"search\":{\"query\":\"git\"}}}") == "{\"version\": 1, \"command\": {\"search\": {\"query\": \"git\"}}}"
     assert space_json("{\"a\":1,\"b\":2}") == "{\"a\": 1, \"b\": 2}"
     let already = "{\"a\": 1, \"b\": 2}"

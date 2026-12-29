@@ -192,9 +192,7 @@ let
 
   coreCheck = mkCheck "core" ''
     cd "$TMPDIR/repo"
-    blood check
-    blood test
-    blood lint
+    PROCHEIRO_BUILD_TMP="$TMPDIR" procheiro-dev check --core
   '';
 
   packageCheck = mkCheck "procheiro" ''

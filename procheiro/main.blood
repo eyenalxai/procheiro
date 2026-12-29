@@ -1,7 +1,7 @@
 /// Procheiro single-binary entry: no arguments opens the picker, `serve` runs the
 /// foreground server, and every other invocation uses the CLI command surface.
 /// `PROCHEIRO_HARNESS_MODE=1` selects the shim test harness used by the Wayland
-/// compositor harness scripts.
+/// compositor and headless harnesses.
 namespace procheiro
 
 priv fn harness_mode() -> bool needs { std.sys.Env } {
