@@ -72,7 +72,7 @@ priv fn parse_positive_u32(raw: str) -> PositiveParse {
     PositiveParse.Ok { value: value.to_u32() }
 }
 
-/// Parses and validates one manifest line set, returning shell-compatible diagnostics
+/// Parses and validates one manifest line set, returning typed diagnostics
 /// on malformed entries, bad widths/heights, or unsupported scales.
 pub fn validate_gallery_manifest_text(text: str) -> Result<Vec<GalleryCapture>, GalleryError> {
     let captures: Vec<GalleryCapture> = Vec.with_capacity<GalleryCapture>(32u64)

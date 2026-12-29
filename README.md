@@ -57,9 +57,9 @@ host's nixpkgs 26.11 revision and Blood v0.0.24 source commit
   package, apps, or dev shell.
 - `nix build`: the single `procheiro` binary at `result/bin/procheiro`.
 - `nix flake check`: safe headless checks: the root workspace (`procheiro-core`,
-  `procheiro-wayland`, `procheiro-compositor`, `procheiro-dev`; 162 tests)
-  through `blood check`, `blood test`, and `blood lint`, plus isolated
-  `procheiro` and `procheiro-compositor` package checks (249 + 6 tests) via
+  `procheiro-wayland`, `procheiro-compositor`, `procheiro-dev`; 163 tests)
+  through `procheiro-dev check --core`, plus isolated `procheiro` and
+  `procheiro-compositor` package checks (249 + 6 tests) via
   `procheiro-dev build --check`, never the live Hyprland or clipboard smokes.
 - `nix run .#`: the built `procheiro` binary.
 

@@ -300,7 +300,7 @@ test "proc and inet parsing detects socket and table inode overlap" {
     assert inet_overlap_inodes(["333"], [tcp.clone(), udp.clone()]).is_empty()
 }
 
-test "clipboard mime selection and clear predicates follow legacy ordering" {
+test "clipboard mime selection and clear predicates follow expected ordering" {
     let types = "text/uri-list\nimage/png\ntext/plain;charset=utf-8\n"
     assert clipboard_supported_mime(types) == .Some("text/plain;charset=utf-8")
     assert clipboard_supported_mime("image/jpeg\nimage/png\n") == .Some("image/png")

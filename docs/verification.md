@@ -28,7 +28,7 @@ procheiro-dev headless
 Observed in the final windowless verification pass on NixOS 26.11 (Blood 0.0.24,
 nixpkgs rev `a70507a5bf7d2cf17e49402ec3da4471a4d2867d`):
 
-- `procheiro-dev check` -> core workspace `ok: check`, 162/162 tests,
+- `procheiro-dev check` -> core workspace `ok: check`, 163/163 tests,
   `ok: 0 lint findings`; package `ok: check`, 249/249 tests, compositor 6/6
   tests, `ok: 0 lint findings`; `procheiro checks ok`;
   `verify ok: core and procheiro checks`. No lint warning or advice diagnostics
@@ -79,12 +79,12 @@ procheiro-dev acceptance
 ```
 
 Not executed in this environment: the visible-layer and keyboard-focus
-constraint intentionally skipped `procheiro-dev acceptance`. The superseded
-shell acceptance workflow had previously produced an `acceptance ok:` line;
-that historical observation belongs to the superseded workflow, not to the
-current Blood command. The new command is statically reviewed as parity with
-that workflow and its shared harness helpers are covered by unit tests, but its
-live Hyprland path was not run here.
+constraint intentionally skipped `procheiro-dev acceptance`. The earlier
+acceptance workflow had previously produced an `acceptance ok:` line; that
+historical observation belongs to the earlier workflow, not to the current
+Blood command. The new command is statically reviewed as parity with that
+workflow and its shared harness helpers are covered by unit tests, but its live
+Hyprland path was not run here.
 
 The subcommand starts with no pre-started server and exercises first-use auto-start
 through `procheiro doctor`: exactly one `Starting background server...` line on
@@ -115,7 +115,7 @@ smoke subcommands; `procheiro-dev live` still requires `procheiro-dev` (or
 
 ## Auto-start lifecycle verification
 
-Automated Blood tests (249 total in the single package, plus 162 in the core and
+Automated Blood tests (249 total in the single package, plus 163 in the core and
 developer-tool workspace, including live harness helper coverage) cover reuse
 without spawn, detached spawn with bounded Status polling, concurrent fresh
 starts converging on one server, early lock-loss race tolerance, bounded failure
@@ -124,8 +124,8 @@ silence, doctor auto-start with all checks, protocol/daemon-rejected errors
 never triggering auto-start, picker auto-start/failure without stderr notice,
 and `serve` never spawning.
 
-The superseded shell live harnesses had previously been run with
-`PROCHEIRO_BIN=bin/procheiro`; those observations belong to the superseded
+The earlier live harness workflow had previously been run with
+`PROCHEIRO_BIN=bin/procheiro`; those observations belong to the earlier
 workflows, not to the new Blood `procheiro-dev` commands. In this windowless
 pass the new live smoke commands and acceptance were not executed; they are
 static parity ports with helper unit test coverage:
