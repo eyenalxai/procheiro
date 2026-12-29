@@ -29,7 +29,7 @@ Observed in this windowless verification pass on NixOS 26.11 (Blood 0.0.24,
 nixpkgs rev `a70507a5bf7d2cf17e49402ec3da4471a4d2867d`):
 
 - `procheiro-dev check` -> core workspace `ok: check`, 162/162 tests,
-  `ok: 0 lint findings`; package `ok: check`, 248/248 tests, compositor 6/6
+  `ok: 0 lint findings`; package `ok: check`, 249/249 tests, compositor 6/6
   tests, `ok: 0 lint findings`; `procheiro checks ok`;
   `verify ok: core and procheiro checks`. No lint warning or advice diagnostics
   were emitted.
@@ -115,7 +115,7 @@ smoke subcommands; `procheiro-dev live` still requires `procheiro-dev` (or
 
 ## Auto-start lifecycle verification
 
-Automated Blood tests (248 total in the single package, plus 162 in the core and
+Automated Blood tests (249 total in the single package, plus 162 in the core and
 developer-tool workspace, including live harness helper coverage) cover reuse
 without spawn, detached spawn with bounded Status polling, concurrent fresh
 starts converging on one server, early lock-loss race tolerance, bounded failure
