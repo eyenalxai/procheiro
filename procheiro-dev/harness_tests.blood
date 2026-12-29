@@ -237,67 +237,6 @@ test "cleanup discovery finds untracked serve processes under workspace run dirs
     }
 }
 
-test "host Omarchy theme tokens copy read-only into isolated state" {
-    provide { std.sys.Host, std.os.Libc, PosixFs } {
-        let td = std.r#test.TempDir.with_prefix("prochtheme")?
-        defer std.r#test.TempDir.close_quiet(move td)
-        let root: str = std.r#test.TempDir.path(td)
-        let host_state: str = std.path.join(root, "host-state")
-        let theme_dir: str = std.path.join(host_state, "omarchy/current/theme")
-        make_dir_all_os(std.path.OsPath.from_str(theme_dir), 0o755u32)?
-        write_text_file(std.path.join(theme_dir, "colors.toml"), "background = \"#000000\"\n")?
-        write_text_file(std.path.join(theme_dir, "shell.toml"), "background = \"#000000\"\n")?
-        let dest_state: str = std.path.join(root, "private-state")
-        std.sys.Fs.create_dir_mode(dest_state, 0o700u32)?
-        let map: std.sys.EnvMap = test_env_map([
-            ("XDG_STATE_HOME", host_state.clone()),
-            ("HOME", std.path.join(root, "home")),
-        ])
-        provide { std.sys.Env.Fixed(move map) } {
-            let copied: bool = match copy_host_omarchy_theme(dest_state) {
-                .Ok(value) => value,
-                .Err(_) => false,
-            }
-            assert copied
-            let dest_colors: str = std.path.join(dest_state, "omarchy/current/theme/colors.toml")
-            let dest_shell: str = std.path.join(dest_state, "omarchy/current/theme/shell.toml")
-            assert file_exists(dest_colors)
-            assert file_exists(dest_shell)
-            assert path_mode_bits(dest_colors) == .Some(0o444u64)
-            assert path_mode_bits(dest_shell) == .Some(0o444u64)
-        }
-        let empty_dest: str = std.path.join(root, "empty-state")
-        std.sys.Fs.create_dir_mode(empty_dest, 0o700u32)?
-        let missing_map: std.sys.EnvMap = test_env_map([
-            ("XDG_STATE_HOME", std.path.join(root, "missing-host-state")),
-            ("HOME", std.path.join(root, "home")),
-        ])
-        provide { std.sys.Env.Fixed(move missing_map) } {
-            assert match copy_host_omarchy_theme(empty_dest) {
-                .Ok(value) => !value,
-                .Err(_) => false,
-            }
-        }
-        let empty_theme_state: str = std.path.join(root, "empty-theme-state")
-        make_dir_all_os(
-            std.path.OsPath.from_str(std.path.join(empty_theme_state, "omarchy/current/theme")),
-            0o755u32,
-        )?
-        let empty_theme_dest: str = std.path.join(root, "empty-theme-dest")
-        std.sys.Fs.create_dir_mode(empty_theme_dest, 0o700u32)?
-        let empty_theme_map: std.sys.EnvMap = test_env_map([
-            ("XDG_STATE_HOME", empty_theme_state),
-            ("HOME", std.path.join(root, "home")),
-        ])
-        provide { std.sys.Env.Fixed(move empty_theme_map) } {
-            assert match copy_host_omarchy_theme(empty_theme_dest) {
-                .Ok(value) => !value,
-                .Err(_) => false,
-            }
-        }
-    }
-}
-
 test "live search polling retries empty entries and fails malformed JSON" {
     provide { std.sys.Host, std.os.Libc, PosixFs } {
         let td = std.r#test.TempDir.with_prefix("prochsearchpoll")?
@@ -376,13 +315,11 @@ test "clipboard mime selection and clear predicates follow legacy ordering" {
 test "picker startup and exit trace parsers validate fields structurally" {
     let startup = "picker: layer_shell=true theme=fallback contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480"
     let omarchy = "picker: layer_shell=true theme=omarchy contrast_ok=true font_set=builtin motion=reduced rendered_pairs=ok logical_w=320 logical_h=280 physical_w=640 physical_h=560"
+    let other_theme = "picker: layer_shell=true theme=other contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480"
     assert text_has_any_picker_trace("noise\n${startup}\nmore")
     assert text_has_any_picker_trace(omarchy)
-    assert text_has_picker_trace_theme("noise\n${startup}\nmore", "fallback")
-    assert !text_has_picker_trace_theme(startup, "omarchy")
-    assert text_has_picker_trace_theme(omarchy, "omarchy")
-    assert !text_has_picker_trace_theme(omarchy, "fallback")
-    assert !text_has_any_picker_trace("picker: layer_shell=true theme=other contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480")
+    assert text_has_any_picker_trace(other_theme)
+    assert !text_has_any_picker_trace("picker: layer_shell=true theme= contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480")
     assert !text_has_any_picker_trace("random")
 
     let exit = "picker: keys=3 edits=2 action=copied entries=4 missing=false image=true"

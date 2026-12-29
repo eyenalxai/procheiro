@@ -351,7 +351,7 @@ priv fn cmd_acceptance() -> u8 needs {
     let picker_text: str = live_read_text_or_empty(picker_err)
     if !text_has_any_picker_trace(picker_text) {
         print_log_file(picker_err)
-        say_err("picker theme/contrast/font/motion/size trace was not valid")
+        say_err("picker contrast/font/motion/size trace was not valid")
         return 1u8
     }
     if !live_assert_no_inet(picker_pid, "picker") {

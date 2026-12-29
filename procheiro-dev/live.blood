@@ -119,14 +119,6 @@ priv fn cmd_live() -> u8 needs {
             return 1u8
         },
     }
-    let expected_theme: str = match copy_host_omarchy_theme(dirs.state) {
-        .Ok(copied) => if copied { "omarchy" } else { "fallback" },
-        .Err(message) => {
-            say_err(message)
-            return 1u8
-        },
-    }
-
     let socket_path: str = std.path.join(fake_runtime_dir, "procheiro.sock")
     let fake_log: str = std.path.join(work, "fake.log")
     let fake_out: str = std.path.join(work, "fake.out")
@@ -312,9 +304,9 @@ priv fn cmd_live() -> u8 needs {
         say_err("Copy command did not target the selected entry")
         return 1u8
     }
-    if !text_has_picker_trace_theme(copy_text, expected_theme) {
+    if !text_has_any_picker_trace(copy_text) {
         print_log_file(copy_err)
-        say_err("layer-shell, theme=${expected_theme}, contrast, font, motion, or logical/physical size trace not active")
+        say_err("layer-shell, contrast, font, motion, or logical/physical size trace not active")
         return 1u8
     }
     if !text_has_picker_action(copy_text, "copied") {

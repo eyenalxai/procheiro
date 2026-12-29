@@ -176,14 +176,13 @@ picker layer on live Hyprland and take keyboard focus; `acceptance` and
 `live-daemon-smoke` opens no layer but uses and clears the real clipboard;
 `live-hyprland-smoke` only reads the host selection for comparison.
 `procheiro-dev live` uses a fake server over a temporary Unix socket and a
-temporary `XDG_RUNTIME_DIR`, copies host Omarchy theme tokens into private state
-when present, expects `theme=omarchy` when host tokens were copied and
-`theme=fallback` otherwise, never touches the clipboard, launches `procheiro`
-with no arguments, verifies the Overlay layer, types `git` with `wtype`,
-verifies search and `Changed`-event refresh, presses Enter to copy id 1, checks
-the image preview decode/upload trace, and verifies layer cleanup. The fake
-server speaks the shared newline-JSON protocol and parses the same typed filter
-tokens.
+temporary `XDG_RUNTIME_DIR`, checks a valid picker startup trace (layer-shell,
+contrast, font, motion, and logical/physical size) without asserting a theme
+value, never touches the clipboard, launches `procheiro` with no arguments,
+verifies the Overlay layer, types `git` with `wtype`, verifies search and
+`Changed`-event refresh, presses Enter to copy id 1, checks the image preview
+decode/upload trace, and verifies layer cleanup. The fake server speaks the
+shared newline-JSON protocol and parses the same typed filter tokens.
 
 ## Invisible UI previews
 

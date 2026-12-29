@@ -678,12 +678,61 @@ priv fn cmd_preview(args: [std.bytes.Bytes]) -> u8 needs {
         home: home.clone()
         cache: cache.clone()
     }
-    match copy_host_omarchy_theme(state) {
-        .Ok(_) => (),
-        .Err(message) => {
-            say_err(message)
-            return 1u8
-        },
+    let host_home: str = std.sys.Env.var_non_empty("HOME") ?? ""
+    let user_state: str = std.sys.Env.var_non_empty("XDG_STATE_HOME") ?? std.path.join(host_home, ".local/state")
+    let theme_dir: str = std.path.join(user_state, "omarchy/current/theme")
+    if dir_exists(theme_dir) {
+        let dest_dir: str = std.path.join(state, "omarchy/current/theme")
+        let made: Result<(), std.sys.IoError> = try {
+            std.sys.Fs.make_dir_all(dest_dir)?
+            .Ok(())
+        } catch {
+            std.sys.IoError { kind, .. } => .Err(std.sys.io(kind, dest_dir)),
+        }
+        match made {
+            .Ok(_) => (),
+            .Err(error) => {
+                say_err("cannot create theme state directory: ${std.sys.IoKind.message(error.kind)}")
+                return 1u8
+            },
+        }
+        for token in ["colors.toml", "shell.toml"] {
+            let source: str = std.path.join(theme_dir, token)
+            if file_exists(source) {
+                let dest: str = std.path.join(dest_dir, token)
+                let copied: Result<u64, std.sys.IoError> = try {
+                    .Ok(std.sys.Fs.copy_file(source, dest)?)
+                } catch {
+                    std.sys.IoError { kind, path } => if kind is std.sys.IoKind.NotFound {
+                        .Ok(0u64)
+                    } else {
+                        .Err(std.sys.io(kind, path))
+                    },
+                }
+                match copied {
+                    .Ok(_) => (),
+                    .Err(error) => {
+                        say_err("cannot copy theme token ${token}: ${std.sys.IoKind.message(error.kind)}")
+                        return 1u8
+                    },
+                }
+                if file_exists(dest) {
+                    let chmod_result: Result<(), std.sys.IoError> = try {
+                        chmod_path(dest, 0o444u32)?
+                        .Ok(())
+                    } catch {
+                        std.sys.IoError { kind, .. } => .Err(std.sys.io(kind, dest)),
+                    }
+                    match chmod_result {
+                        .Ok(_) => (),
+                        .Err(error) => {
+                            say_err("cannot secure theme token ${token}: ${std.sys.IoKind.message(error.kind)}")
+                            return 1u8
+                        },
+                    }
+                }
+            }
+        }
     }
     let proc_bin: str = if proc_bin_env.is_empty() {
         let built: str = std.path.join(work, "procheiro")

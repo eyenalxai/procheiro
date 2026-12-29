@@ -329,7 +329,7 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
     }
     if !text_has_any_picker_trace(live_read_text_or_empty(preview_err)) {
         print_log_file(preview_err)
-        say_err("layer-shell, theme, contrast, font, motion, or logical/physical size trace not active")
+        say_err("layer-shell, contrast, font, motion, or logical/physical size trace not active")
         return 1u8
     }
     match wtype_run(["-k", "Escape"], watcher, mut stop) {

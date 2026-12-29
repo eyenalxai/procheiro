@@ -28,7 +28,7 @@ procheiro-dev headless
 Observed in this windowless verification pass on NixOS 26.11 (Blood 0.0.24,
 nixpkgs rev `a70507a5bf7d2cf17e49402ec3da4471a4d2867d`):
 
-- `procheiro-dev check` -> core workspace `ok: check`, 163/163 tests,
+- `procheiro-dev check` -> core workspace `ok: check`, 162/162 tests,
   `ok: 0 lint findings`; package `ok: check`, 256/256 tests, compositor 6/6
   tests, `ok: 0 lint findings`; `procheiro checks ok`;
   `verify ok: core and procheiro checks`. No lint warning or advice diagnostics
@@ -92,9 +92,10 @@ stderr, all doctor checks passing, owner-only runtime/state/socket/database
 modes, and silent JSON reuse. It also checks `/proc/<pid>/fd` against
 `/proc/<pid>/net/{tcp,tcp6,udp,udp6,raw,raw6}` while the auto-started server and
 picker are running to assert neither process holds an INET socket. Its picker
-startup trace check requires layer-shell, theme source, `contrast_ok=true`,
+startup trace check requires layer-shell, `contrast_ok=true`,
 `font_set=geist|builtin`, the resolved `motion=full|reduced|instant`,
-`rendered_pairs=ok`, and nonzero logical and physical width/height fields.
+`rendered_pairs=ok`, and nonzero logical and physical width/height fields
+without asserting a theme value.
 Live acceptance and smoke subcommands keep their visible-layer/focus intent and
 remain opt-in checks.
 
@@ -113,7 +114,7 @@ smoke subcommands; `procheiro-dev live` still requires `procheiro-dev` (or
 
 ## Auto-start lifecycle verification
 
-Automated Blood tests (256 total in the single package, plus 163 in the core and
+Automated Blood tests (256 total in the single package, plus 162 in the core and
 developer-tool workspace, including live harness helper coverage) cover reuse
 without spawn, detached spawn with bounded Status polling, concurrent fresh
 starts converging on one server, early lock-loss race tolerance, bounded failure
@@ -142,11 +143,10 @@ test coverage:
   image preview ready, search+copy, Ctrl+P pin, Delete delete, layer cleanup,
   and startup failure opened unavailable status with a bounded reason.
 - `procheiro-dev live` opens the picker layer/takes focus and never touches the
-  real clipboard; it copies host Omarchy theme tokens into private state when
-  present and expects `theme=omarchy` only when token files were copied,
-  otherwise `theme=fallback` (the trace failure message names the expected
-  theme). It checks layer-shell, typed query, Changed-event refresh, copy id 1,
-  image preview upload, and layer cleanup.
+  real clipboard; it checks a valid picker startup trace (layer-shell, contrast,
+  font, motion, and logical/physical size) without asserting a theme value, then
+  checks typed query, Changed-event refresh, copy id 1, image preview upload,
+  and layer cleanup.
 - `procheiro-dev live-hyprland-smoke` opens no layer and is a read-only capture:
   it skips with exit 0 when the host clipboard has no readable selection and
   otherwise compares captured bytes and offer types without writing the host
@@ -167,11 +167,9 @@ use temporary `HOME`/XDG state, runtime, config, and cache directories; the real
 clipboard is used for the test payload and cleared on exit; host config
 (`~/.config/hypr`, `~/.config/omarchy`, `~/.config/systemd/user`, and
 `~/.local/state/procheiro`) is snapshotted before and after and must be
-unchanged. `procheiro-dev live` uses a fake server over a temporary Unix socket
-and temporary runtime/log files, copies host Omarchy tokens into the private
-state tree when present, expects `theme=omarchy` when host token files were
-copied and `theme=fallback` otherwise, never reads or writes the real clipboard,
-and does not write host configuration.
+unchanged. `procheiro-dev live` uses a fake server over a temporary Unix socket,
+temporary runtime/log files, and private state, never reads or writes the real
+clipboard, and does not write host configuration.
 
 ## Systemd user unit verification
 

@@ -58,7 +58,7 @@ host's nixpkgs 26.11 revision and Blood v0.0.24 source commit
   package, apps, or dev shell.
 - `nix build`: the single `procheiro` binary at `result/bin/procheiro`.
 - `nix flake check`: safe headless checks: the root workspace (`procheiro-core`,
-  `procheiro-wayland`, `procheiro-compositor`, `procheiro-dev`; 163 tests)
+  `procheiro-wayland`, `procheiro-compositor`, `procheiro-dev`; 162 tests)
   through `blood check`, `blood test`, and `blood lint`, plus isolated
   `procheiro` and `procheiro-compositor` package checks (256 + 6 tests) via
   `procheiro-dev build --check`, never the live Hyprland or clipboard smokes.
@@ -563,12 +563,13 @@ The acceptance subcommand:
    clipboard, verifies both are captured and searchable through the CLI.
 5. Opens the picker layer by launching `procheiro` with no arguments on
    Hyprland, verifies the `procheiro` namespace and startup trace fields
-   (`layer_shell=true`, `theme=fallback|omarchy`, `contrast_ok=true`,
-   `rendered_pairs=ok`, `font_set=geist|builtin`, the resolved
-   `motion=full|reduced|instant`, and logical and physical width/height), asserts the picker holds no INET sockets, types the
-   unique target with `wtype`, presses Enter, verifies the picker trace reports
-   focused search and `action=copied`, the layer and process exit cleanly, and
-   the clipboard contains the target rather than the decoy.
+   (`layer_shell=true`, `contrast_ok=true`, `rendered_pairs=ok`,
+   `font_set=geist|builtin`, the resolved `motion=full|reduced|instant`, and
+   logical and physical width/height; the trace theme value is not asserted),
+   asserts the picker holds no INET sockets, types the unique target with
+   `wtype`, presses Enter, verifies the picker trace reports focused search and
+   `action=copied`, the layer and process exit cleanly, and the clipboard
+   contains the target rather than the decoy.
 6. Verifies history is intact after copy, runs `clear` and confirms entries,
    bytes, and server-owned live selection are gone, stops the auto-started
    server gracefully with socket/lock removed, and asserts host configuration is
@@ -618,13 +619,12 @@ procheiro-dev live-hyprland-smoke
   requires `WAYLAND_DISPLAY`, `hyprctl`, `wtype`, and `procheiro-dev` (or
   `PROCHEIRO_DEV_BIN`) for `fake-daemon`, plus `blood`/`BLOOD_SRC`/`BLOOD_CC`
   unless `PROCHEIRO_BIN` is supplied; a supplied `PROCHEIRO_BIN` must be
-  executable and is preflighted before temporary state is created. It copies
-  host Omarchy theme tokens into the private state tree when present and expects
-  `theme=omarchy` only when host token files were copied, otherwise
-  `theme=fallback`; the trace failure message names the expected theme. It then
-  launches `procheiro` with no arguments against a fake server over a temporary
-  Unix socket: typed query, Changed-event refresh, copy, image preview upload,
-  and layer cleanup.
+  executable and is preflighted before temporary state is created. It checks a
+  valid picker startup trace (layer-shell, contrast, font, motion, and
+  logical/physical size) without asserting a specific theme value, then launches
+  `procheiro` with no arguments against a fake server over a temporary Unix
+  socket: typed query, Changed-event refresh, copy, image preview upload, and
+  layer cleanup.
 - `procheiro-dev live-hyprland-smoke` opens no layer or window and is a
   read-only capture: it reads the current host selection without writing it,
   compares captured bytes and offer types, and skips cleanly when the host
