@@ -59,7 +59,7 @@ host's nixpkgs 26.11 revision and Blood v0.0.24 source commit
   legacy live smoke scripts; package and flake-app closures do not include it.
 - `nix build`: the single `procheiro` binary at `result/bin/procheiro`.
 - `nix flake check`: safe headless checks: the root workspace (`procheiro-core`,
-  `procheiro-wayland`, `procheiro-compositor`, `procheiro-dev`; 145 tests)
+  `procheiro-wayland`, `procheiro-compositor`, `procheiro-dev`; 150 tests)
   through `blood check`, `blood test`, and `blood lint`, plus isolated
   `procheiro` and `procheiro-compositor` package checks (256 + 6 tests) via
   `procheiro-dev build --check`, never the live Hyprland or clipboard smokes.
@@ -671,13 +671,14 @@ pixel dimensions. It uses no pixel goldens. `procheiro-dev gallery` assembles
 the isolated workspace, clears old PNGs in the output directory, enables the
 gallery test with `PROCHEIRO_GALLERY_OUT`, and runs
 `blood test procheiro -k gallery --show-output` with cached verdicts disabled
-directly in that final output directory for UTF-8 paths. For non-UTF-8 output
-paths (the child environment requires strings), it stages captures in a private
-UTF-8 temporary directory, copies the PNGs into the raw-byte output directory
-preserving modes, verifies the manifest count and pixel dimensions in the final
-directory, and prints the final display-safe paths. Normal
-`blood test procheiro` runs return immediately when `PROCHEIRO_GALLERY_OUT` is
-unset.
+directly in that final output directory for UTF-8 paths. Both `-o DIR` and
+`PROCHEIRO_GALLERY_OUT` are read as lossless `OsPath` bytes; for non-UTF-8
+output paths (the child environment requires strings), it stages captures in a
+private UTF-8 temporary directory, copies the PNGs into the raw-byte output
+directory preserving modes, verifies the manifest count and pixel dimensions
+through the single `procheiro-core` gallery verifier, and prints the final
+display-safe paths. Normal `blood test procheiro` runs return immediately when
+`PROCHEIRO_GALLERY_OUT` is unset.
 
 `procheiro-dev preview` starts a private 0700 runtime/state/config/home/cache
 tree, runs Sway with `WLR_BACKENDS=headless`, `WLR_RENDERER=pixman` (override

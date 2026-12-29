@@ -207,11 +207,11 @@ priv fn run_scripted_harness(
     let tmp: str = match make_temp_dir(tmp_base, "proch16-fake.") {
         .Ok(value) => value,
         .Err(error) => {
-            say_err("cannot create scripted harness temporary directory under ${tmp_base}: ${std.sys.IoKind.message(error.kind)} (${error.path})")
+            say_err("cannot create scripted harness workspace: ${std.sys.IoKind.message(error.kind)} (<scripted harness workspace>)")
             return 1u8
         },
     }
-    defer remove_tree_force(std.path.OsPath.from_str(tmp))
+    defer remove_tree_force_labeled(std.path.OsPath.from_str(tmp), "<scripted harness workspace>")
     let dirs: SandboxDirs = match make_sandbox_dirs(tmp) {
         .Ok(value) => value,
         .Err(error) => {
@@ -1020,11 +1020,11 @@ priv fn run_sway_harness(
     let tmp: str = match make_temp_dir(tmp_base, "proch16-headless.") {
         .Ok(value) => value,
         .Err(error) => {
-            say_err("cannot create headless harness temporary directory under ${tmp_base}: ${std.sys.IoKind.message(error.kind)} (${error.path})")
+            say_err("cannot create headless harness workspace: ${std.sys.IoKind.message(error.kind)} (<headless harness workspace>)")
             return 1u8
         },
     }
-    defer remove_tree_force(std.path.OsPath.from_str(tmp))
+    defer remove_tree_force_labeled(std.path.OsPath.from_str(tmp), "<headless harness workspace>")
     let dirs: SandboxDirs = match make_sandbox_dirs(tmp) {
         .Ok(value) => value,
         .Err(error) => {
@@ -1134,6 +1134,22 @@ priv fn cmd_headless(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
         say_err("headless accepts no arguments")
         return 2u8
     }
+    let harness_bin_env: str = std.sys.Env.var_non_empty("HARNESS_BIN") ?? ""
+    let proc_bin_env_opt: Option<str> = std.sys.Env.var_non_empty("PROCHEIRO_BIN")
+    let env_bin: str = if harness_bin_env.is_empty() {
+        proc_bin_env_opt ?? ""
+    } else {
+        harness_bin_env.clone()
+    }
+    let env_var: str = if harness_bin_env.is_empty() { "PROCHEIRO_BIN" } else { "HARNESS_BIN" }
+    if env_bin.is_empty() {
+        if !require_toolchain(.Full) {
+            return 2u8
+        }
+    } else if !is_executable_file(env_bin) {
+        say_err("${env_var} is not executable: ${env_bin}")
+        return 2u8
+    }
     let watcher: std.sys.SignalWatcher = match open_stop_watcher() {
         .Ok(value) => value,
         .Err(error) => {
@@ -1143,24 +1159,22 @@ priv fn cmd_headless(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
     }
     defer close_stop_watcher_quiet(move watcher)
     let stop: StopState = StopState { code: .None }
-    let harness_bin_env: str = std.sys.Env.var_non_empty("HARNESS_BIN") ?? ""
-    let proc_bin_env_opt: Option<str> = std.sys.Env.var_non_empty("PROCHEIRO_BIN")
-    let env_bin: str = if harness_bin_env.is_empty() {
-        proc_bin_env_opt ?? ""
-    } else {
-        harness_bin_env.clone()
+    let bin_work: str = ""
+    defer {
+        if !bin_work.is_empty() {
+            remove_tree_force_labeled(std.path.OsPath.from_str(bin_work), "<headless binary workspace>")
+        }
     }
-    let env_var: str = if harness_bin_env.is_empty() { "PROCHEIRO_BIN" } else { "HARNESS_BIN" }
-    let bin_base: str = live_temp_base()
-    let bin_work: str = match make_temp_dir(bin_base, "procheiro-headless-bin.") {
-        .Ok(value) => value,
-        .Err(error) => {
-            say_err("cannot create headless harness binary workspace under ${bin_base}: ${std.sys.IoKind.message(error.kind)} (${error.path})")
-            return 1u8
-        },
-    }
-    defer remove_tree_force(std.path.OsPath.from_str(bin_work))
     let harness_bin: str = if env_bin.is_empty() {
+        let bin_base: str = live_temp_base()
+        let created: str = match make_temp_dir(bin_base, "procheiro-headless-bin.") {
+            .Ok(value) => value,
+            .Err(error) => {
+                say_err("cannot create headless harness binary workspace: ${std.sys.IoKind.message(error.kind)} (<headless binary workspace>)")
+                return 1u8
+            },
+        }
+        bin_work = created.clone()
         let target: str = std.path.join(bin_work, "procheiro")
         let options: BuildOptions = BuildOptions {
             out: .Some(std.path.OsPath.from_str(target))
@@ -1183,10 +1197,6 @@ priv fn cmd_headless(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
         }
         target
     } else {
-        if !is_executable_file(env_bin) {
-            say_err("${env_var} is not executable: ${env_bin}")
-            return 2u8
-        }
         env_bin
     }
     let scripted_rc: u8 = run_scripted_harness(repo, harness_bin, watcher, mut stop)

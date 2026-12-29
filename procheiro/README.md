@@ -207,7 +207,7 @@ sheet, 360×600 stacked text, 480×320 collapsed short, 1024×768 side text/imag
 old PNGs, runs the opt-in `picker/gallery_tests.blood` test in the isolated
 workspace directly in the final output directory (or stages into a UTF-8
 temporary directory and copies PNGs into the raw-byte directory for non-UTF-8
-paths), opens a headless
+`-o` or `PROCHEIRO_GALLERY_OUT` paths), opens a headless
 window per manifest capture at its requested logical size and scale with
 `.prefer(.Instant)`, renders through `.Headless`, `present_offscreen`, and
 `Window.screenshot`, asserts layout facts, node bounds, focus, selection, scroll

@@ -648,11 +648,11 @@ priv fn cmd_preview(args: [std.bytes.Bytes]) -> u8 needs {
     let work: str = match make_temp_dir(live_base, "procheiro-preview.") {
         .Ok(value) => value,
         .Err(error) => {
-            say_err("cannot create preview workspace under ${live_base}: ${std.sys.IoKind.message(error.kind)}")
+            say_err("cannot create preview workspace: ${std.sys.IoKind.message(error.kind)} (<preview workspace>)")
             return 1u8
         },
     }
-    defer remove_tree_force(std.path.OsPath.from_str(work))
+    defer remove_tree_force_labeled(std.path.OsPath.from_str(work), "<preview workspace>")
     let run: str = std.path.join(work, "run")
     let state: str = std.path.join(work, "state")
     let config: str = std.path.join(work, "config")

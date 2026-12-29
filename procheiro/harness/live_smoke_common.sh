@@ -152,7 +152,7 @@ live_build_binaries() {
         BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="$BLOOD_CC" PROCHEIRO_BUILD_TMP="${PROCHEIRO_BUILD_TMP:-$WORK}" \
             procheiro_dev_cmd build -o "$PROCHEIRO_BIN" >/dev/null
     fi
-    if [ ! -x "$PROCHEIRO_BIN" ]; then
+    if [ ! -f "$PROCHEIRO_BIN" ] || [ ! -x "$PROCHEIRO_BIN" ]; then
         echo "procheiro binary is not executable: $PROCHEIRO_BIN" >&2
         exit 2
     fi

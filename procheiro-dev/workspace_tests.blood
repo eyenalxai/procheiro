@@ -1,0 +1,59 @@
+namespace procheiro_dev
+
+test "gallery env override keeps raw non-UTF-8 output path bytes" {
+    let raw: Vec<u8> = std.bytes.of_str("/tmp/proch57-gallery-")
+    raw.push(255u8)
+    raw.push(46u8)
+    let map: std.sys.EnvMap = std.sys.EnvMap.empty().set_bytes("PROCHEIRO_GALLERY_OUT", raw.view_of())?
+    provide { std.sys.Env.Fixed(move map) } {
+        let resolved: Option<std.path.OsPath> = gallery_env_out_path()
+        let .Some(path) = resolved else {
+            assert false
+            return
+        }
+        assert std.bytes.eq(path.view_of(), raw.view_of())
+    }
+    let empty_raw: Vec<u8> = Vec.new<u8>()
+    let empty_map: std.sys.EnvMap = std.sys.EnvMap.empty().set_bytes("PROCHEIRO_GALLERY_OUT", empty_raw.view_of())?
+    provide { std.sys.Env.Fixed(move empty_map) } {
+        assert gallery_env_out_path() is .None
+    }
+    let unset_map: std.sys.EnvMap = std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(move unset_map) } {
+        assert gallery_env_out_path() is .None
+    }
+}
+
+test "staging path labels replace only the workspace prefix" {
+    assert staging_path_label("/tmp/procheiro-build.abc", "/tmp/procheiro-build.abc") == "<staging>"
+    assert staging_path_label("/tmp/procheiro-build.abc", "/tmp/procheiro-build.abc/ws/app.blood") == "<staging>/ws/app.blood"
+    assert staging_path_label("/tmp/procheiro-build.abc", "/tmp/procheiro-build.abcdef") == "/tmp/procheiro-build.abcdef"
+    assert staging_path_label("/tmp/procheiro-build.abc", "/src/other") == "/src/other"
+}
+
+test "workspace temp creation failures keep temp paths out of diagnostics" {
+    provide { std.sys.Host, std.os.Libc, PosixFs } {
+        let td = std.r#test.TempDir.with_prefix("prochstagefail")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let blocked: str = std.path.join(root, "blocked-file")
+        write_text_file(blocked, "not a directory")?
+        let pairs: [(str, str); 1] = [("PROCHEIRO_BUILD_TMP", blocked.clone())]
+        let map: std.sys.EnvMap = std.sys.EnvMap.from(pairs)?
+        provide { std.sys.Env.Fixed(move map) } {
+            provide { std.sys.Stdio.Capture } {
+                let staged: Option<Stage> = stage_workspace("/repo", .Full)
+                match staged {
+                    .None => (),
+                    .Some(_) => assert false,
+                }
+                let stderr: str = std.sys.Stdio.Capture.stderr_text()?
+                assert stderr.contains("<staging>")
+                assert stderr.contains("cannot create temporary workspace")
+                assert !stderr.contains(blocked)
+                assert !stderr.contains(root)
+                assert !stderr.contains("procheiro-build.")
+            }
+        }
+    }
+}

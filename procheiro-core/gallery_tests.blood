@@ -96,7 +96,7 @@ test "gallery PNG dimension parser checks signature, IHDR, and nonzero size" {
 }
 
 test "gallery output verification rejects missing, extra, malformed, and wrong-size captures" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let td = std.r#test.TempDir.with_prefix("prochgal")?
         defer std.r#test.TempDir.close_quiet(move td)
         let out: str = std.r#test.TempDir.path(td)
@@ -149,5 +149,37 @@ test "gallery output verification rejects missing, extra, malformed, and wrong-s
         let no_dir = error_text(procheiro_core.verify_gallery_output(out, captures.view_of()))
         assert no_dir == "gallery output directory missing: ${out}"
         assert error_kind(procheiro_core.verify_gallery_output(out, captures.view_of())) == .Some(procheiro_core.GalleryError.Kind.OutputDirMissing)
+    }
+}
+
+priv fn raw_path(base: std.path.OsPath, name: [u8]) -> std.path.OsPath {
+    base.join(name)
+}
+
+test "gallery output verification supports non-UTF-8 output directories" {
+    provide { std.sys.Host, std.os.Libc } {
+        let td = std.r#test.TempDir.with_prefix("prochgalraw")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: std.path.OsPath = std.path.OsPath.from_str(std.r#test.TempDir.path(td))
+        let raw_name: Vec<u8> = std.bytes.of_str("gallery-")
+        raw_name.push(255u8)
+        let out_dir: std.path.OsPath = raw_path(root, raw_name.view_of())
+        std.sys.Fs.create_dir_mode_os(out_dir, 0o700u32)?
+        let capture_png: std.path.OsPath = out_dir.join_str("a.png")
+        std.sys.Fs.write_os(capture_png, test_png_header(3u32, 2u32))?
+        let captures: Vec<procheiro_core.GalleryCapture> = Vec.with_capacity<procheiro_core.GalleryCapture>(1u64)
+        captures.push(procheiro_core.GalleryCapture { name: "a", width: 3u32, height: 2u32, scale: 1u32, fixture: "empty" })
+        let verified: Vec<str> = match procheiro_core.verify_gallery_output_os(out_dir, captures.view_of()) {
+            .Ok(value) => value,
+            .Err(error) => {
+                std.r#test.fail_msg("verify failed: ${error.message}")
+                Vec.new<str>()
+            },
+        }
+        assert verified.len() == 1u64
+        assert verified[0u64] == std.path.OsPath.display_safe(capture_png)
+        assert verified[0u64].contains("\\xff")
+        std.sys.Fs.remove_os(capture_png)?
+        std.sys.Fs.remove_os(out_dir)?
     }
 }

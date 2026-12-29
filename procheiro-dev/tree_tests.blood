@@ -175,3 +175,27 @@ test "checked text reads and file probes preserve I/O and malformed diagnostics"
         }
     }
 }
+
+test "cleanup warnings replace workspace paths with logical labels" {
+    provide { std.sys.Host, std.os.Libc, PosixFs } {
+        let td = std.r#test.TempDir.with_prefix("prochcleanlabel")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let parent: str = std.path.join(root, "locked-parent")
+        let work: str = std.path.join(parent, "procheiro-preview.sample")
+        std.sys.Fs.create_dir_mode(parent, 0o700u32)?
+        std.sys.Fs.create_dir_mode(work, 0o700u32)?
+        write_text_file(std.path.join(work, "payload.txt"), "x")?
+        chmod_path(parent, 0o500u32)?
+        let stderr: str = provide { std.sys.Stdio.Capture } {
+            remove_tree_force_labeled(std.path.OsPath.from_str(work), "<preview workspace>")
+            std.sys.Stdio.Capture.stderr_text()?
+        }
+        chmod_path(parent, 0o700u32)?
+        remove_tree_force(std.path.OsPath.from_str(work))
+        assert stderr.contains("cannot remove <preview workspace>")
+        assert !stderr.contains(work)
+        assert !stderr.contains(root)
+        assert !stderr.contains("procheiro-preview.sample")
+    }
+}

@@ -38,13 +38,18 @@ priv fn require_blood() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
     true
 }
 
+priv const STAGING_LABEL: str = "<staging>"
+
 priv fn staging_path_label(work: str, failed_path: str) -> str {
     if failed_path == work {
-        return "<staging>"
+        return STAGING_LABEL.clone()
     }
-    if failed_path.starts_with(work) {
-        let suffix: str = failed_path[work.len()..failed_path.len()].clone()
-        return "<staging>${suffix}"
+    if failed_path.starts_with(work) && failed_path.len() > work.len() {
+        let sep: u8 = failed_path.byte(work.len())
+        if sep == 47u8 || sep == 92u8 {
+            let suffix: str = failed_path[work.len() + 1u64..failed_path.len()].clone()
+            return "${STAGING_LABEL}/${suffix}"
+        }
     }
     failed_path.clone()
 }
@@ -98,7 +103,7 @@ priv fn stage_workspace(
     let work: str = match make_temp_dir(base, "procheiro-build.") {
         .Ok(value) => value,
         .Err(error) => {
-            say_err("cannot create temporary workspace under ${base}: ${std.sys.IoKind.message(error.kind)} (${error.path})")
+            say_err("cannot create temporary workspace: ${std.sys.IoKind.message(error.kind)} (${STAGING_LABEL})")
             return .None
         },
     }
@@ -167,7 +172,7 @@ priv fn stage_workspace(
         .Ok(_) => .Some(Stage { work, ws }),
         .Err(error) => {
             say_err("workspace staging failed: ${std.sys.IoKind.message(error.kind)} ${staging_path_label(work, error.path)}")
-            remove_tree_force(std.path.OsPath.from_str(work))
+            remove_tree_force_labeled(std.path.OsPath.from_str(work), STAGING_LABEL)
             .None
         },
     }
@@ -197,18 +202,6 @@ priv fn run_blood(
     run_inherited_watched(mut cmd, watcher, mut stop)
 }
 
-priv fn run_blood_quiet(
-    args: [str],
-    cwd: str,
-    unset: [str],
-    set_env: [(str, str)],
-    watcher: std.sys.SignalWatcher,
-    mut stop: StopState,
-) -> Result<u8, std.sys.IoError> needs { std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Clock } {
-    let cmd: std.sys.Command = blood_command(args, cwd, unset, set_env)
-    run_quiet_watched(mut cmd, watcher, mut stop)
-}
-
 priv fn resolve_out(explicit: Option<std.path.OsPath>, repo: str, default_rel: str) -> Option<std.path.OsPath> needs { std.sys.Fs } {
     match explicit {
         .Some(value) => abs_from_cwd_os(value),
@@ -216,14 +209,22 @@ priv fn resolve_out(explicit: Option<std.path.OsPath>, repo: str, default_rel: s
     }
 }
 
+priv fn gallery_env_out_path() -> Option<std.path.OsPath> needs { std.sys.Env } {
+    match std.sys.Env.var_bytes("PROCHEIRO_GALLERY_OUT") {
+        .Some(raw) => if raw.is_empty() {
+            .None
+        } else {
+            .Some(std.path.OsPath.from_owned_bytes(move raw))
+        },
+        .None => .None,
+    }
+}
+
 priv fn gallery_out_path(repo: str, explicit: Option<std.path.OsPath>) -> Option<std.path.OsPath> needs { std.sys.Env, std.sys.Fs } {
     match explicit {
         .Some(value) => abs_from_cwd_os(value),
-        .None => match std.sys.Env.var_non_empty("PROCHEIRO_GALLERY_OUT") {
-            .Some(value) => match abs_from_cwd(value) {
-                .Some(resolved) => .Some(std.path.OsPath.from_str(resolved)),
-                .None => .None,
-            },
+        .None => match gallery_env_out_path() {
+            .Some(value) => abs_from_cwd_os(value),
             .None => .Some(std.path.OsPath.from_str(std.path.join(repo, "bin/ui-gallery"))),
         },
     }
@@ -273,107 +274,6 @@ priv fn copy_staged_gallery_pngs(
     }
 }
 
-priv fn gallery_capture_named(captures: [procheiro_core.GalleryCapture], file_name: str) -> bool {
-    for capture in captures {
-        if "${capture.name}.png" == file_name {
-            return true
-        }
-    }
-    false
-}
-
-priv fn verify_gallery_output_os(
-    out_dir: std.path.OsPath,
-    captures: [procheiro_core.GalleryCapture],
-) -> Result<Vec<str>, procheiro_core.GalleryError> needs { std.sys.Fs, std.os.Libc } {
-    let dir_label: str = std.path.OsPath.display_safe(out_dir)
-    let dir_exists: bool = match stat_follow_os_optional(out_dir) {
-        .Ok(.Some(stat)) => stat.kind is std.sys.FileKind.Dir,
-        .Ok(.None) => false,
-        .Err(_) => false,
-    }
-    if !dir_exists {
-        return .Err(procheiro_core.GalleryError {
-            kind: .OutputDirMissing
-            message: "gallery output directory missing: ${dir_label}"
-        })
-    }
-    let entries: Vec<std.sys.DirEntry> = match list_dir_os(out_dir) {
-        .Ok(value) => value,
-        .Err(_) => return .Err(procheiro_core.GalleryError {
-            kind: .OutputDirMissing
-            message: "gallery output directory missing: ${dir_label}"
-        }),
-    }
-    let png_names: Vec<str> = Vec.new<str>()
-    for entry in entries {
-        if entry.name.ends_with(".png") {
-            png_names.push(entry.name.clone())
-        }
-    }
-    if png_names.len() != captures.len() {
-        return .Err(procheiro_core.GalleryError {
-            kind: .OutputCountMismatch
-            message: "gallery produced ${png_names.len()} PNGs, expected ${captures.len()} from manifest"
-        })
-    }
-    let verified: Vec<str> = Vec.with_capacity<str>(captures.len())
-    for capture in captures {
-        let name: str = capture.name.clone()
-        let path: std.path.OsPath = out_dir.join_str("${name}.png")
-        let path_label: str = std.path.OsPath.display_safe(path)
-        let regular: bool = match stat_follow_os_optional(path) {
-            .Ok(.Some(stat)) => stat.kind is std.sys.FileKind.File,
-            .Ok(.None) => false,
-            .Err(_) => false,
-        }
-        if !regular {
-            return .Err(procheiro_core.GalleryError {
-                kind: .MissingCapture
-                message: "gallery missing manifest capture: ${name} (${path_label})"
-            })
-        }
-        let read: Result<Vec<u8>, std.sys.IoError> = try {
-            .Ok(std.sys.Fs.read_os(path)?)
-        } catch {
-            std.sys.IoError { kind, path: failed } => .Err(std.sys.io(kind, failed)),
-        }
-        let bytes: Vec<u8> = match read {
-            .Ok(value) => value,
-            .Err(_) => return .Err(procheiro_core.GalleryError {
-                kind: .UnreadablePng
-                message: "gallery capture ${name} is not a readable PNG: ${path_label}"
-            }),
-        }
-        let dimensions: (u32, u32) = match procheiro_core.png_dimensions(bytes.view_of()) {
-            .Some(value) => value,
-            .None => return .Err(procheiro_core.GalleryError {
-                kind: .UnreadablePng
-                message: "gallery capture ${name} is not a readable PNG: ${path_label}"
-            }),
-        }
-        let expected_width: u64 = capture.width.to_u64() * capture.scale.to_u64()
-        let expected_height: u64 = capture.height.to_u64() * capture.scale.to_u64()
-        if dimensions.0.to_u64() != expected_width || dimensions.1.to_u64() != expected_height {
-            return .Err(procheiro_core.GalleryError {
-                kind: .DimensionMismatch
-                message: "gallery capture ${name} is ${dimensions.0}x${dimensions.1}, expected ${expected_width}x${expected_height} for ${capture.width}x${capture.height} Scale${capture.scale}x"
-            })
-        }
-        verified.push(path_label)
-    }
-    for png_name in png_names {
-        if !gallery_capture_named(captures, png_name) {
-            return .Err(procheiro_core.GalleryError {
-                kind: .UnexpectedCapture
-                message: "gallery produced unexpected capture: ${png_name}"
-            })
-        }
-    }
-    verified.sort()
-    .Ok(move verified)
-}
-
 priv fn replace_display_path(text: str, internal: str, display: str) -> str {
     if internal.is_empty() || !text.contains(internal) {
         return text.clone()
@@ -412,7 +312,7 @@ priv fn render_gallery(
     let .Some(stage) = stage_opt else {
         return 1u8
     }
-    defer remove_tree_force(std.path.OsPath.from_str(stage.work))
+    defer remove_tree_force_labeled(std.path.OsPath.from_str(stage.work), STAGING_LABEL)
     match stop_code(watcher, mut stop) {
         .Ok(.Some(code)) => return code,
         .Ok(.None) => (),
@@ -542,7 +442,7 @@ priv fn render_gallery(
             },
         }
     }
-    let verified: Vec<str> = match verify_gallery_output_os(out_dir, captures.view_of()) {
+    let verified: Vec<str> = match procheiro_core.verify_gallery_output_os(out_dir, captures.view_of()) {
         .Ok(paths) => paths,
         .Err(error) => {
             say_err(error.message)
@@ -578,7 +478,7 @@ priv fn build_compositor(
     let .Some(stage) = stage_opt else {
         return 1u8
     }
-    defer remove_tree_force(std.path.OsPath.from_str(stage.work))
+    defer remove_tree_force_labeled(std.path.OsPath.from_str(stage.work), STAGING_LABEL)
     match stop_code(watcher, mut stop) {
         .Ok(.Some(code)) => return code,
         .Ok(.None) => (),
@@ -651,7 +551,7 @@ priv fn build_normal(
     let .Some(stage) = stage_opt else {
         return 1u8
     }
-    defer remove_tree_force(std.path.OsPath.from_str(stage.work))
+    defer remove_tree_force_labeled(std.path.OsPath.from_str(stage.work), STAGING_LABEL)
     match stop_code(watcher, mut stop) {
         .Ok(.Some(code)) => return code,
         .Ok(.None) => (),
@@ -715,7 +615,16 @@ priv fn build_normal(
     let build_run: Result<u8, std.sys.IoError> = if report is .Announced {
         run_blood(blood_args, stage.ws, [], env_set, watcher, mut stop)
     } else {
-        run_blood_quiet(blood_args, stage.ws, [], env_set, watcher, mut stop)
+        let cmd: std.sys.Command = blood_command(blood_args, stage.ws, [], env_set)
+        match run_captured_watched(cmd, watcher, mut stop) {
+            .Ok(result) => {
+                if !result.stderr.is_empty() {
+                    say_err(replace_display_path(result.stderr, stage.work, STAGING_LABEL))
+                }
+                .Ok(result.code)
+            },
+            .Err(error) => .Err(error),
+        }
     }
     let rc: u8 = match build_run {
         .Ok(value) => value,

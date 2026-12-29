@@ -19,15 +19,15 @@ fi
 command -v wl-paste >/dev/null 2>&1 || { echo "live smoke prerequisite missing: wl-paste unavailable" >&2; exit 2; }
 
 if [ -n "${HARNESS_BIN:-}" ]; then
-    [ -x "$HARNESS_BIN" ] || {
+    if [ ! -f "$HARNESS_BIN" ] || [ ! -x "$HARNESS_BIN" ]; then
         echo "live smoke prerequisite missing: HARNESS_BIN is not executable: $HARNESS_BIN" >&2
         exit 2
-    }
+    fi
 elif [ -n "${PROCHEIRO_BIN:-}" ]; then
-    [ -x "$PROCHEIRO_BIN" ] || {
+    if [ ! -f "$PROCHEIRO_BIN" ] || [ ! -x "$PROCHEIRO_BIN" ]; then
         echo "live smoke prerequisite missing: PROCHEIRO_BIN is not executable: $PROCHEIRO_BIN" >&2
         exit 2
-    }
+    fi
 else
     live_require_build_prerequisites "live smoke"
 fi

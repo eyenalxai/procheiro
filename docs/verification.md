@@ -28,10 +28,10 @@ Observed on NixOS 26.11 (Blood 0.0.24, Clang 21.1.8, nixpkgs rev
 
 - `nix flake check` -> both `checks.x86_64-linux.core` and
   `checks.x86_64-linux.procheiro` built and passed in the sandbox: core workspace
-  145 passed, package 256 + compositor 6 passed, `0 lint findings`.
+  150 passed, package 256 + compositor 6 passed, `0 lint findings`.
 - `nix build` -> built `procheiro 0.3.0`; `nix run .# -- --version` printed
   `procheiro 0.3.0`.
-- `procheiro-dev check` -> core workspace `ok: check`, 145/145 tests,
+- `procheiro-dev check` -> core workspace `ok: check`, 150/150 tests,
   `0 lint findings`; package `ok: check`, 256/256 tests, `0 lint findings`;
   `verify ok: core and procheiro checks`.
 - `procheiro-dev gallery -o /tmp/...` -> 25 manifest captures at their
