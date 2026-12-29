@@ -104,12 +104,14 @@ priv fn cmd_live() -> u8 needs {
         },
     }
     let (work, dirs, config_before) = created
-    defer live_cleanup(LiveServerTracker {}, work)
+    let tracker: LiveServerTracker = LiveServerTracker {}
+    defer live_cleanup(tracker, work)
 
     let bin: str = match live_prepare_procheiro_binary(prereqs, work, watcher, mut stop) {
         .Ok(value) => value,
         .Err(code) => return code,
     }
+    tracker.binary = bin.clone()
 
     let fake_runtime_dir: str = std.path.join(dirs.run, "procheiro")
     match try live_make_private_dir(fake_runtime_dir) {

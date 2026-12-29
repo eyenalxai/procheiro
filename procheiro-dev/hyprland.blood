@@ -60,7 +60,12 @@ priv fn hyprland_has_layer(
     mut stop: StopState,
 ) -> Result<bool, std.sys.IoError> needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
     match live_run_captured_host("hyprctl", ["layers", "-j"], watcher, mut stop) {
-        .Ok(result) => .Ok(hyprland_layer_present_json(result.stdout, layer_ns)),
+        .Ok(result) => if result.code == 0u8 && !result.interrupted {
+            .Ok(hyprland_layer_present_json(result.stdout, layer_ns))
+        } else {
+            let code: i32 = if result.code == 0u8 { 1i32 } else { result.code.to_i32() }
+            .Err(std.sys.io(std.sys.IoKind.Other { code }, "hyprctl layers -j"))
+        },
         .Err(error) => .Err(error.clone()),
     }
 }

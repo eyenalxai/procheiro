@@ -96,8 +96,9 @@ startup trace check requires layer-shell, `contrast_ok=true`,
 `font_set=geist|builtin`, the resolved `motion=full|reduced|instant`,
 `rendered_pairs=ok`, and nonzero logical and physical width/height fields
 without asserting a theme value.
-Live acceptance and smoke subcommands keep their visible-layer/focus intent and
-remain opt-in checks.
+Live acceptance and layer-showing smoke subcommands remain opt-in visible/focus
+checks; `live-daemon-smoke` opens no layer but uses and clears the real
+clipboard, and `live-hyprland-smoke` only reads the host selection.
 
 By static review of the Blood preflight, missing prerequisites exit non-zero;
 for example `BLOOD_CC=/nonexistent/wgpu-cc procheiro-dev acceptance` exits 2
