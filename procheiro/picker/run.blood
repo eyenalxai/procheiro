@@ -455,8 +455,8 @@ pub fn picker_physical_size(logical: PickerSize, actual: ui.PixelSize, display_s
     }
 }
 
-/// Formats the startup trace line, preserving PROCH-44 layer/theme/contrast/size fields
-/// and adding the chosen font set and rendered-pair validation state.
+/// Formats the startup trace line with layer-shell, contrast/rendered-pair,
+/// font-set, motion, and logical/physical size fields.
 pub fn picker_trace_line(
     layer_shell: bool,
     palette: Palette,
@@ -467,19 +467,15 @@ pub fn picker_trace_line(
     physical_w: u32,
     physical_h: u32,
 ) -> str {
-    let theme_source = match palette.origin {
-        .Omarchy => "omarchy",
-        .Fallback => "fallback",
-    }
     let contrast_ok = Palette.contrast_ok(palette)
     let rendered_pairs = if contrast_ok { "ok" } else { "fail" }
     let font_set = PickerFonts.trace_label(fonts)
     let motion_mode = motion_pref_label(motion_pref)
-    "picker: layer_shell=${layer_shell} theme=${theme_source} contrast_ok=${contrast_ok} font_set=${font_set} motion=${motion_mode} rendered_pairs=${rendered_pairs} logical_w=${logical_w} logical_h=${logical_h} physical_w=${physical_w} physical_h=${physical_h}"
+    "picker: layer_shell=${layer_shell} contrast_ok=${contrast_ok} font_set=${font_set} motion=${motion_mode} rendered_pairs=${rendered_pairs} logical_w=${logical_w} logical_h=${logical_h} physical_w=${physical_w} physical_h=${physical_h}"
 }
 
-pub fn run_picker() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.WaylandHost } {
-    let palette = Palette.load_current()
+pub fn run_picker() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks, ui.WindowHost, ui.WaylandHost } {
+    let palette = Palette.builtin()
     let raw_size = std.sys.Env.var("PROCHEIRO_PICKER_SIZE")
     let explicit_size: Option<PickerSize> = match raw_size {
         .Some(value) => parse_picker_size(value),
@@ -489,7 +485,7 @@ pub fn run_picker() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sy
         .Some(value) => value,
         .None => PickerSize.seed(),
     }
-    let sh = ui.Window.open_layer(open_size.width.to_f32(), open_size.height.to_f32(), "Procheiro", palette.ui_theme(), ui.SurfaceMode.FloatingPanel {}, ui.WaylandOptions {
+    let sh = ui.Window.open_layer(open_size.width.to_f32(), open_size.height.to_f32(), "Procheiro", ui.tokens.Theme.Dark, ui.SurfaceMode.FloatingPanel {}, ui.WaylandOptions {
         layer: .Some(ui.WaylandLayer.Overlay)
         keyboard: ui.WaylandKeyboard.Exclusive
         exclusive_zone: 0

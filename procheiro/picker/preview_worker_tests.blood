@@ -32,7 +32,7 @@ priv fn image_entry(id: u64) -> procheiro_core.Entry {
 priv fn ready_image_state(b64: str) -> procheiro.PickerState {
     let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
     entries.push(image_entry(1u64))
-    let state = procheiro.PickerState.new(procheiro.Palette.fallback())
+    let state = procheiro.PickerState.new(procheiro.Palette.builtin())
     let results = procheiro_core.SearchResults { entries: move entries, regex_error: .None }
     state.apply_search(move results, .First)
     state.apply_preview(procheiro_core.PreviewInfo {

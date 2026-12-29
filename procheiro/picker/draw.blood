@@ -1,6 +1,6 @@
 /// Low-level `pkg/ui` picker drawing. The Instant channel always lands in the
 /// input frame (query, rows, caret, selection fill/text, row hover, scroll,
-/// theme, resize); the Animated channel uses settled `pkg/motion` tokens through
+/// palette, resize); the Animated channel uses settled `pkg/motion` tokens through
 /// Paint-only style transitions and a small app-owned motion runtime. Geometry
 /// comes from the responsive `PickerLayout` and palette/type tokens.
 namespace procheiro
@@ -196,14 +196,14 @@ priv fn press_pointer_reply(ev: ui.InputEvent, id: ui.Id, move click: Msg) -> ui
     }
 }
 
-priv fn transition_of(spring: motion.Spring, pref: ui.MotionPref, snap_theme: bool) -> ui.Transition {
-    if snap_theme || pref is .Instant { .Snap }
+priv fn transition_of(spring: motion.Spring, pref: ui.MotionPref, snap_palette: bool) -> ui.Transition {
+    if snap_palette || pref is .Instant { .Snap }
     else if pref is .Reduced { .Curve(REDUCED_STYLE_FADE_SPRING) }
     else { .Curve(spring) }
 }
 
-priv fn reflow_transition_of(spring: motion.Spring, pref: ui.MotionPref, snap_theme: bool) -> ui.Transition {
-    if snap_theme || !(pref is .Full) { .Snap } else { .Curve(spring) }
+priv fn reflow_transition_of(spring: motion.Spring, pref: ui.MotionPref, snap_palette: bool) -> ui.Transition {
+    if snap_palette || !(pref is .Full) { .Snap } else { .Curve(spring) }
 }
 
 priv fn draw_chip(s: PickerState, mut v: ui.View<Msg>, filter: FilterKind, pal: Palette, st: PickerStyles, width: ui.Sizing) {
@@ -1018,7 +1018,7 @@ priv fn build_styles(
     panel: PanelPose,
     error_alpha: f32,
     pref: ui.MotionPref,
-    snap_theme: bool,
+    snap_palette: bool,
     focus_snap: Option<FocusTarget>,
     reveal: RevealPose,
     ghost: PreviewGhostPose,
@@ -1032,19 +1032,16 @@ priv fn build_styles(
     let search_token = search_font(fonts)
     let check_font = ui.Font { align: ui.TextAlign.Center, ..ui.Font.sized(CHECK_MARK_SIZE, ui_medium.face) }
     let nested_control_radius = nested_radius(RADIUS_PLATE, SHEET_PADDING)
-    let press_t = transition_of(PRESS_SPRING, pref, snap_theme)
-    let hover_t = transition_of(HOVER_SPRING, pref, snap_theme)
-    let filter_in_t = transition_of(FILTER_IN_SPRING, pref, snap_theme)
-    let status_t = transition_of(STATUS_SPRING, pref, snap_theme)
-    let reflow_enter_t = reflow_transition_of(ROW_REFLOW_ENTER_SPRING, pref, snap_theme)
-    let reflow_exit_t = reflow_transition_of(ROW_REFLOW_EXIT_SPRING, pref, snap_theme)
-    let rise_active = pref is .Full && !snap_theme && (panel.rise > 0.0 || panel.active)
+    let press_t = transition_of(PRESS_SPRING, pref, snap_palette)
+    let hover_t = transition_of(HOVER_SPRING, pref, snap_palette)
+    let filter_in_t = transition_of(FILTER_IN_SPRING, pref, snap_palette)
+    let status_t = transition_of(STATUS_SPRING, pref, snap_palette)
+    let reflow_enter_t = reflow_transition_of(ROW_REFLOW_ENTER_SPRING, pref, snap_palette)
+    let reflow_exit_t = reflow_transition_of(ROW_REFLOW_EXIT_SPRING, pref, snap_palette)
+    let rise_active = pref is .Full && !snap_palette && (panel.rise > 0.0 || panel.active)
     let rise_t: ui.Transition = if rise_active { .Curve(PANEL_SPRING) } else { .Snap }
     let status_rise = if pref is .Full { STATUS_RISE } else { 0.0 }
-    let shadow_alpha = match pal.polarity {
-        .Light => CARD_SHADOW_ALPHA_LIGHT,
-        .Dark => CARD_SHADOW_ALPHA_DARK,
-    }
+    let shadow_alpha = CARD_SHADOW_ALPHA
 
     PickerStyles {
         ghost_show: ghost.show
@@ -1375,13 +1372,13 @@ pub fn draw_picker(s: PickerState, mut v: ui.View<Msg>) {
     } else {
         s.motion.image_reveal_pose(now, pref, Option<u64>.None, s.selected_id())
     }
-    let theme_changed = s.motion.note_palette(pal)
+    let palette_changed = s.motion.note_palette(pal)
     let layout_changed = s.motion.note_layout(layout)
     let focus_previous = s.motion.note_focus(s.focus_target)
-    let snap_theme = theme_changed || layout_changed
+    let snap_palette = palette_changed || layout_changed
     let panel = s.motion.panel_pose(pal, now, pref)
     let error_alpha = s.motion.error_pose(now, pref, s.regex_error.is_some())
-    let st = build_styles(mut v, pal, s.fonts, panel, error_alpha, pref, snap_theme, focus_previous, reveal, ghost_pose)
+    let st = build_styles(mut v, pal, s.fonts, panel, error_alpha, pref, snap_palette, focus_previous, reveal, ghost_pose)
     // Root padding stays constant; the 6 pt panel rise is Paint-only FLIP on the
     // root children via `panel_rise`, never a layout or padding animation.
     let root_box = ui.Box {

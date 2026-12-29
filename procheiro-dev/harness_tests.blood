@@ -313,13 +313,14 @@ test "clipboard mime selection and clear predicates follow legacy ordering" {
 }
 
 test "picker startup and exit trace parsers validate fields structurally" {
-    let startup = "picker: layer_shell=true theme=fallback contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480"
-    let omarchy = "picker: layer_shell=true theme=omarchy contrast_ok=true font_set=builtin motion=reduced rendered_pairs=ok logical_w=320 logical_h=280 physical_w=640 physical_h=560"
-    let other_theme = "picker: layer_shell=true theme=other contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480"
+    let startup = "picker: layer_shell=true contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480"
+    let compact = "picker: layer_shell=true contrast_ok=true font_set=builtin motion=reduced rendered_pairs=ok logical_w=320 logical_h=280 physical_w=640 physical_h=560"
+    let instant = "picker: layer_shell=true contrast_ok=true font_set=geist motion=instant rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480"
     assert text_has_any_picker_trace("noise\n${startup}\nmore")
-    assert text_has_any_picker_trace(omarchy)
-    assert text_has_any_picker_trace(other_theme)
-    assert !text_has_any_picker_trace("picker: layer_shell=true theme= contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480")
+    assert text_has_any_picker_trace(compact)
+    assert text_has_any_picker_trace(instant)
+    assert !text_has_any_picker_trace("picker: layer_shell=true contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720")
+    assert !text_has_any_picker_trace("picker: layer_shell=true contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480 extra=1")
     assert !text_has_any_picker_trace("random")
 
     let exit = "picker: keys=3 edits=2 action=copied entries=4 missing=false image=true"

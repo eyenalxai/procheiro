@@ -76,8 +76,8 @@ pub fn gallery_image_entries() -> Vec<procheiro_core.Entry> {
     entries
 }
 
-pub fn gallery_state_with(palette: Palette, fonts: PickerFonts, entries: Vec<procheiro_core.Entry>) -> PickerState {
-    let s = PickerState.new(palette)
+pub fn gallery_state(fonts: PickerFonts, entries: Vec<procheiro_core.Entry>) -> PickerState {
+    let s = PickerState.new(Palette.builtin())
     s.fonts = fonts
     let results = procheiro_core.SearchResults { entries: entries.clone(), regex_error: .None }
     s.apply_search(move results, .First)
@@ -85,12 +85,8 @@ pub fn gallery_state_with(palette: Palette, fonts: PickerFonts, entries: Vec<pro
     s
 }
 
-pub fn gallery_state(fonts: PickerFonts, entries: Vec<procheiro_core.Entry>) -> PickerState {
-    gallery_state_with(Palette.fallback(), fonts, entries)
-}
-
 pub fn gallery_filtered_state(kind: FilterKind, fonts: PickerFonts) -> PickerState {
-    let s = PickerState.new(Palette.fallback())
+    let s = PickerState.new(Palette.builtin())
     s.fonts = fonts
     s.filter = kind
     let results = procheiro_core.SearchResults { entries: gallery_entries(), regex_error: .None }
@@ -156,7 +152,7 @@ priv fn gallery_image_ready(fonts: PickerFonts, image_id: ui.ImageId) -> PickerS
 pub fn gallery_fixture_state(capture: procheiro_core.GalleryCapture, fonts: PickerFonts, image_id: ui.ImageId) -> PickerState {
     match capture.fixture {
         "empty" => {
-            let s = PickerState.new(Palette.fallback())
+            let s = PickerState.new(Palette.builtin())
             s.fonts = fonts
             s
         },
@@ -173,7 +169,7 @@ pub fn gallery_fixture_state(capture: procheiro_core.GalleryCapture, fonts: Pick
         "filter-pinned" => gallery_filtered_state(.Pinned, fonts),
         "filter-images" => gallery_filtered_state(.Image, fonts),
         "regex-error" => {
-            let s = PickerState.new(Palette.fallback())
+            let s = PickerState.new(Palette.builtin())
             s.fonts = fonts
             s.search_mode = .Regex
             s.query = "[unclosed"
@@ -194,7 +190,7 @@ pub fn gallery_fixture_state(capture: procheiro_core.GalleryCapture, fonts: Pick
             s
         },
         "daemon-unavailable" => {
-            let s = PickerState.new(Palette.fallback())
+            let s = PickerState.new(Palette.builtin())
             s.fonts = fonts
             s.daemon = .Unavailable { message: "Daemon connection lost" }
             s
@@ -220,11 +216,6 @@ pub fn gallery_fixture_state(capture: procheiro_core.GalleryCapture, fonts: Pick
             let _ = s.list.scroll_to(ui.engine.units(8.0 * PICKER_ROW_HEIGHT))
             s
         },
-        "light-theme" => {
-            let s = gallery_state_with(Palette.fallback_for(.Light), fonts, gallery_entries())
-            gallery_text_preview(mut s, "git status --short\nlight palette preview")
-            s
-        },
         "status-copied" => {
             let s = gallery_state(fonts, gallery_entries())
             s.status = .Some(STATUS_COPIED)
@@ -240,7 +231,7 @@ pub fn gallery_fixture_state(capture: procheiro_core.GalleryCapture, fonts: Pick
         },
         "side-image" => gallery_image_ready(fonts, image_id),
         _ => {
-            let s = PickerState.new(Palette.fallback())
+            let s = PickerState.new(Palette.builtin())
             s.fonts = fonts
             s
         },

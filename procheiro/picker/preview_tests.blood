@@ -90,7 +90,7 @@ test "preview media box reserves padded pane space and caps at 640x480 across si
 }
 
 test "picker preview box tracks side stacked collapsed sheet and large viewports" {
-    let s = PickerState.new(Palette.fallback())
+    let s = PickerState.new(Palette.builtin())
     let initial = s.preview_box()
     assert initial.width == 316u32
     assert initial.height == 244u32

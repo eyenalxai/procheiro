@@ -25,7 +25,6 @@ priv struct PreviewOptions {
 /// Parsed structured picker startup trace line.
 @derive(std.Eq, Show)
 priv struct PickerTrace {
-    priv theme: str
     priv font_set: str
     priv motion: str
     priv logical_w: u32
@@ -349,75 +348,90 @@ priv fn trace_value(token: str, prefix: str) -> Option<str> {
     .Some(token[prefix.len()..token.len()].clone())
 }
 
-/// Structurally parses one picker startup trace line with no regex dependency.
+/// Structurally parses one picker startup trace line by token key with no regex
+/// dependency, rejecting unknown, duplicate, missing, or invalid fields.
 priv fn parse_picker_trace_line(line: str) -> Option<PickerTrace> {
     let parts: Vec<str> = std.text.split_whitespace(line.trim())
-    if parts.len() < 11u64 {
+    if parts.len() != 10u64 || parts[0u64] != "picker:" {
         return .None
     }
-    if parts[0u64] != "picker:" || parts[1u64] != "layer_shell=true" {
-        return .None
-    }
-    let theme: str = match trace_value(parts[2u64], "theme=") {
-        .Some(value) => if value.is_empty() {
-            return .None
+    let saw_layer_shell: bool = false
+    let saw_contrast_ok: bool = false
+    let saw_font_set: bool = false
+    let saw_motion: bool = false
+    let saw_rendered_pairs: bool = false
+    let saw_logical_w: bool = false
+    let saw_logical_h: bool = false
+    let saw_physical_w: bool = false
+    let saw_physical_h: bool = false
+    let font_set: str = ""
+    let motion: str = ""
+    let logical_w: u32 = 0u32
+    let logical_h: u32 = 0u32
+    let physical_w: u32 = 0u32
+    let physical_h: u32 = 0u32
+    for i in 1..parts.len() {
+        let token: str = parts[i]
+        if token.starts_with("layer_shell=") {
+            if saw_layer_shell || token != "layer_shell=true" { return .None }
+            saw_layer_shell = true
+        } else if token.starts_with("contrast_ok=") {
+            if saw_contrast_ok || token != "contrast_ok=true" { return .None }
+            saw_contrast_ok = true
+        } else if token.starts_with("font_set=") {
+            if saw_font_set { return .None }
+            let .Some(value) = trace_value(token, "font_set=") else { return .None }
+            if value != "geist" && value != "builtin" { return .None }
+            font_set = value
+            saw_font_set = true
+        } else if token.starts_with("motion=") {
+            if saw_motion { return .None }
+            let .Some(value) = trace_value(token, "motion=") else { return .None }
+            if value != "full" && value != "reduced" && value != "instant" { return .None }
+            motion = value
+            saw_motion = true
+        } else if token.starts_with("rendered_pairs=") {
+            if saw_rendered_pairs || token != "rendered_pairs=ok" { return .None }
+            saw_rendered_pairs = true
+        } else if token.starts_with("logical_w=") {
+            if saw_logical_w { return .None }
+            let .Some(raw) = trace_value(token, "logical_w=") else { return .None }
+            let .Some(value) = trace_u32(raw) else { return .None }
+            if value == 0u32 { return .None }
+            logical_w = value
+            saw_logical_w = true
+        } else if token.starts_with("logical_h=") {
+            if saw_logical_h { return .None }
+            let .Some(raw) = trace_value(token, "logical_h=") else { return .None }
+            let .Some(value) = trace_u32(raw) else { return .None }
+            if value == 0u32 { return .None }
+            logical_h = value
+            saw_logical_h = true
+        } else if token.starts_with("physical_w=") {
+            if saw_physical_w { return .None }
+            let .Some(raw) = trace_value(token, "physical_w=") else { return .None }
+            let .Some(value) = trace_u32(raw) else { return .None }
+            if value == 0u32 { return .None }
+            physical_w = value
+            saw_physical_w = true
+        } else if token.starts_with("physical_h=") {
+            if saw_physical_h { return .None }
+            let .Some(raw) = trace_value(token, "physical_h=") else { return .None }
+            let .Some(value) = trace_u32(raw) else { return .None }
+            if value == 0u32 { return .None }
+            physical_h = value
+            saw_physical_h = true
         } else {
-            value
-        },
-        .None => return .None,
-    }
-    if parts[3u64] != "contrast_ok=true" {
-        return .None
-    }
-    let font_set: str = match trace_value(parts[4u64], "font_set=") {
-        .Some(value) => if value == "geist" || value == "builtin" {
-            value
-        } else {
             return .None
-        },
-        .None => return .None,
+        }
     }
-    let motion: str = match trace_value(parts[5u64], "motion=") {
-        .Some(value) => if value == "full" || value == "reduced" || value == "instant" {
-            value
-        } else {
-            return .None
-        },
-        .None => return .None,
-    }
-    if parts[6u64] != "rendered_pairs=ok" {
+    if !saw_layer_shell || !saw_contrast_ok || !saw_font_set || !saw_motion
+        || !saw_rendered_pairs || !saw_logical_w || !saw_logical_h
+        || !saw_physical_w || !saw_physical_h
+    {
         return .None
-    }
-    let logical_w: u32 = match trace_value(parts[7u64], "logical_w=") {
-        .Some(raw) => match trace_u32(raw) {
-            .Some(value) => if value > 0u32 { value } else { return .None },
-            .None => return .None,
-        },
-        .None => return .None,
-    }
-    let logical_h: u32 = match trace_value(parts[8u64], "logical_h=") {
-        .Some(raw) => match trace_u32(raw) {
-            .Some(value) => if value > 0u32 { value } else { return .None },
-            .None => return .None,
-        },
-        .None => return .None,
-    }
-    let physical_w: u32 = match trace_value(parts[9u64], "physical_w=") {
-        .Some(raw) => match trace_u32(raw) {
-            .Some(value) => if value > 0u32 { value } else { return .None },
-            .None => return .None,
-        },
-        .None => return .None,
-    }
-    let physical_h: u32 = match trace_value(parts[10u64], "physical_h=") {
-        .Some(raw) => match trace_u32(raw) {
-            .Some(value) => if value > 0u32 { value } else { return .None },
-            .None => return .None,
-        },
-        .None => return .None,
     }
     .Some(PickerTrace {
-        theme
         font_set
         motion
         logical_w

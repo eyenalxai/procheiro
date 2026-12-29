@@ -1,42 +1,5 @@
 namespace procheiro
 
-priv fn sample_colors() -> str {
-    "mode = \"dark\"\n\naccent = \"#7aa2f7\"\nselection = \"#292e42\"\nmuted = \"#414868\"\nbackground = \"#1a1b26\"\nforeground = \"#a9b1d6\"\nred = \"#f7768e\"\n"
-}
-
-priv fn sample_shell() -> str {
-    "[hyprland]\nactive-border = \"#7aa2f7\"\nactive-border-foreground = \"#b4bee6\"\n\n[menu]\nbackground = \"#1a1b26\"\nbackground-alpha = 0.95\ntext = \"#a9b1d6\"\ntext-alpha = 1.0\nborder = \"hyprland.active-border-foreground\"\nborder-alpha = 1.0\nselected-background = \"#a9b1d6\"\nselected-background-alpha = 0.08\nselected-text = \"#7aa2f7\"\nselected-text-alpha = 1.0\nselected-border = \"hyprland.active-border-foreground\"\nselected-border-alpha = 0.25\n"
-}
-
-priv fn light_colors() -> str {
-    "mode = \"light\"\naccent = \"#2b5db3\"\nbackground = \"#f4f5fa\"\nforeground = \"#1b1f2a\"\nred = \"#b3261e\"\n"
-}
-
-// Independent OKLCH helpers used only to verify hue and lightness contracts.
-priv fn lin(value: u8) -> f32 {
-    let scaled = value.to_f32() / 255.0
-    if scaled <= 0.04045 { scaled / 12.92 } else { ((scaled + 0.055) / 1.055).pow(2.4) }
-}
-
-priv fn oklch_of(color: Rgba) -> (f32, f32) {
-    let r = lin(color.red)
-    let g = lin(color.green)
-    let b = lin(color.blue)
-    let l = std.f32.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
-    let m = std.f32.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
-    let s = std.f32.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
-    let lightness = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s
-    let a = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
-    let bb = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
-    let hue = std.f32.atan2(bb, a) * 57.29577951
-    (lightness, if hue < 0.0 { hue + 360.0 } else { hue })
-}
-
-priv fn hue_distance(a: f32, b: f32) -> f32 {
-    let raw = std.f32.abs(a - b)
-    if raw > 180.0 { 360.0 - raw } else { raw }
-}
-
 priv fn ratio(a: Rgba, b: Rgba) -> f32 {
     ui.tokens.contrast_ratio(a.packed(), b.packed())
 }
@@ -71,91 +34,39 @@ priv fn assert_rendered_pairs(p: Palette) {
     assert p.pressed.alpha == 1.0
 }
 
-priv fn assert_palettes_equal(a: Palette, b: Palette) {
-    assert a.base.packed() == b.base.packed()
-    assert a.base.alpha == b.base.alpha
-    assert a.surface.packed() == b.surface.packed()
-    assert a.surface.alpha == b.surface.alpha
-    assert a.raised.packed() == b.raised.packed()
-    assert a.raised.alpha == b.raised.alpha
-    assert a.selected.packed() == b.selected.packed()
-    assert a.selected.alpha == b.selected.alpha
-    assert a.hover.packed() == b.hover.packed()
-    assert a.hover.alpha == b.hover.alpha
-    assert a.pressed.packed() == b.pressed.packed()
-    assert a.pressed.alpha == b.pressed.alpha
-    assert a.accent.packed() == b.accent.packed()
-    assert a.accent.alpha == b.accent.alpha
-    assert a.focus.packed() == b.focus.packed()
-    assert a.focus.alpha == b.focus.alpha
-    assert a.text.packed() == b.text.packed()
-    assert a.text.alpha == b.text.alpha
-    assert a.muted.packed() == b.muted.packed()
-    assert a.muted.alpha == b.muted.alpha
-    assert a.danger.packed() == b.danger.packed()
-    assert a.danger.alpha == b.danger.alpha
-    assert a.success.packed() == b.success.packed()
-    assert a.success.alpha == b.success.alpha
-    assert a.polarity == b.polarity
-    assert a.origin == b.origin
-}
+test "built-in palette matches the fixed color set and rendered-pair floors" {
+    let p = procheiro.Palette.builtin()
+    assert p.base.packed() == 0x12151bu32
+    assert p.surface.packed() == 0x1f232bu32
+    assert p.raised.packed() == 0x2d323cu32
+    assert p.selected.packed() == 0x2f3748u32
+    assert p.selected.packed() != p.raised.packed()
+    assert p.selected.packed() != p.pressed.packed()
+    assert p.hover.packed() == 0x262a33u32
+    assert p.pressed.packed() == 0x343943u32
+    assert p.text.packed() == 0xe4e8efu32
+    assert p.muted.packed() == 0xa4abb9u32
+    assert p.focus.packed() == 0xf0f2f4u32
+    assert p.accent.packed() == 0x73aef8u32
+    assert p.danger.packed() == 0xfb817au32
+    assert p.success.packed() == 0x7cd591u32
+    assert p.base.alpha == 1.0
+    assert p.text.alpha == 1.0
+    assert p.focus.alpha == 1.0
+    assert_rendered_pairs(p)
+    assert procheiro.Palette.contrast_ok(p)
 
-test "built-in dark and light palettes match the exact ladder and rendered-pair floors" {
-    let dark = procheiro.Palette.fallback()
-    assert dark.origin is .Fallback
-    assert dark.polarity is .Dark
-    assert dark.base.packed() == 0x12151bu32
-    assert dark.surface.packed() == 0x1f232bu32
-    assert dark.raised.packed() == 0x2d323cu32
-    assert dark.selected.packed() == 0x2f3748u32
-    assert dark.selected.packed() != dark.raised.packed()
-    assert dark.hover.packed() == 0x262a33u32
-    assert dark.pressed.packed() == 0x343943u32
-    assert dark.text.packed() == 0xe4e8efu32
-    assert dark.muted.packed() == 0xa4abb9u32
-    assert dark.focus.packed() == 0xf0f2f4u32
-    assert dark.accent.packed() == 0x73aef8u32
-    assert dark.danger.packed() == 0xfb817au32
-    assert dark.success.packed() == 0x7cd591u32
-
-    let light = procheiro.Palette.fallback_for(.Light)
-    assert light.origin is .Fallback
-    assert light.polarity is .Light
-    assert light.base.packed() == 0xf9fafdu32
-    assert light.surface.packed() == 0xe8ebf1u32
-    assert light.raised.packed() == 0xd5d9e1u32
-    assert light.selected.packed() == 0xd0d9eau32
-    assert light.selected.packed() != light.raised.packed()
-    assert light.hover.packed() == 0xdee1e8u32
-    assert light.pressed.packed() == 0xccd1dau32
-    assert light.text.packed() == 0x1c1f27u32
-    assert light.muted.packed() == 0x4f5562u32
-    assert light.focus.packed() == 0x0e0f13u32
-    assert light.accent.packed() == 0x1b589eu32
-    assert light.danger.packed() == 0xa51e24u32
-    assert light.success.packed() == 0x006129u32
-
-    let (dark_base_l, _) = oklch_of(dark.base)
-    let (dark_surface_l, _) = oklch_of(dark.surface)
-    let (dark_raised_l, _) = oklch_of(dark.raised)
-    assert dark_surface_l - dark_base_l >= 0.045
-    assert dark_raised_l - dark_surface_l >= 0.045
-    let (light_base_l, _) = oklch_of(light.base)
-    let (light_surface_l, _) = oklch_of(light.surface)
-    let (light_raised_l, _) = oklch_of(light.raised)
-    assert light_base_l - light_surface_l >= 0.045
-    assert light_surface_l - light_raised_l >= 0.045
-
-    assert_rendered_pairs(dark)
-    assert_rendered_pairs(light)
-    assert procheiro.Palette.contrast_ok(dark)
-    assert procheiro.Palette.contrast_ok(light)
+    // Calling the built-in palette repeatedly yields the same fixed colors.
+    let again = procheiro.Palette.builtin()
+    assert again.base.packed() == p.base.packed()
+    assert again.selected.packed() == p.selected.packed()
+    assert again.success.packed() == p.success.packed()
 }
 
 test "rendered-pair validation rejects failing success contrast" {
     let p = procheiro.Palette {
         success: Rgba { red: 0x80u8, green: 0x80u8, blue: 0x80u8, alpha: 1.0 }
-        ..procheiro.Palette.fallback()
+        ..procheiro.Palette.builtin()
     }
     assert ratio(p.success, p.base) >= 4.5
     assert ratio(p.success, p.surface) < 4.5
@@ -163,7 +74,7 @@ test "rendered-pair validation rejects failing success contrast" {
 }
 
 test "rendered-pair validation rejects selected equal to another surface role" {
-    let base = procheiro.Palette.fallback()
+    let base = procheiro.Palette.builtin()
     let same_base = procheiro.Palette { selected: base.base, ..base }
     let same_surface = procheiro.Palette { selected: base.surface, ..base }
     let same_raised = procheiro.Palette { selected: base.raised, ..base }
@@ -178,190 +89,10 @@ test "rendered-pair validation rejects selected equal to another surface role" {
     assert !procheiro.Palette.contrast_ok(same_focus)
 }
 
-test "Omarchy dark tokens anchor roles and derive a validated OKLCH ladder" {
-    let p = procheiro.Palette.from_omarchy(sample_colors(), sample_shell())
-    assert p.origin is .Omarchy
-    assert p.polarity is .Dark
-    assert p.base.packed() == 0x1a1b25u32
-    assert p.base.alpha == 1.0
-    assert p.text.packed() == 0xa9b1d6u32
-    let (_, accent_h) = oklch_of(p.accent)
-    let (_, anchor_accent_h) = oklch_of(Rgba { red: 0x7au8, green: 0xa2u8, blue: 0xf7u8, alpha: 1.0 })
-    assert hue_distance(accent_h, anchor_accent_h) < 10.0
-    let (_, danger_h) = oklch_of(p.danger)
-    let (_, anchor_danger_h) = oklch_of(Rgba { red: 0xf7u8, green: 0x76u8, blue: 0x8eu8, alpha: 1.0 })
-    assert hue_distance(danger_h, anchor_danger_h) < 10.0
-    assert p.muted.packed() != 0x414868u32
-    assert p.selected.packed() != p.raised.packed()
-    assert p.selected.packed() != p.pressed.packed()
-    let (base_l, _) = oklch_of(p.base)
-    let (surface_l, _) = oklch_of(p.surface)
-    let (raised_l, _) = oklch_of(p.raised)
-    assert surface_l - base_l >= 0.045
-    assert raised_l - surface_l >= 0.045
-    assert_rendered_pairs(p)
-    assert procheiro.Palette.contrast_ok(p)
-}
-
-test "Omarchy light polarity darkens upward and passes rendered floors" {
-    let p = procheiro.Palette.from_omarchy(light_colors(), "")
-    assert p.origin is .Omarchy
-    assert p.polarity is .Light
-    assert p.base.packed() == 0xf4f5fau32
-    assert p.text.packed() == 0x1b1f2au32
-    let (_, accent_h) = oklch_of(p.accent)
-    let (_, anchor_accent_h) = oklch_of(Rgba { red: 0x2bu8, green: 0x5du8, blue: 0xb3u8, alpha: 1.0 })
-    assert hue_distance(accent_h, anchor_accent_h) < 10.0
-    let (_, danger_h) = oklch_of(p.danger)
-    let (_, anchor_danger_h) = oklch_of(Rgba { red: 0xb3u8, green: 0x26u8, blue: 0x1eu8, alpha: 1.0 })
-    assert hue_distance(danger_h, anchor_danger_h) < 10.0
-    assert p.selected.packed() != p.raised.packed()
-    assert p.selected.packed() != p.pressed.packed()
-    let (base_l, _) = oklch_of(p.base)
-    let (surface_l, _) = oklch_of(p.surface)
-    let (raised_l, _) = oklch_of(p.raised)
-    assert base_l - surface_l >= 0.045
-    assert surface_l - raised_l >= 0.045
-    assert_rendered_pairs(p)
-    assert procheiro.Palette.contrast_ok(p)
-}
-
-test "alpha tokens composite over base and surfaces stay opaque" {
-    let shell = "[menu]\nbackground = \"#1a1b26\"\nbackground-alpha = 0.95\ntext = \"#a9b1d6\"\ntext-alpha = 0.75\naccent = \"#7aa2f7\"\naccent-alpha = 0.5\nred = \"#f7768e\"\n"
-    let p = procheiro.Palette.from_omarchy(sample_colors(), shell)
-    assert p.origin is .Omarchy
-    assert p.base.packed() == 0x1a1b25u32
-    assert p.base.alpha == 1.0
-    assert p.text.alpha == 1.0
-    assert p.accent.alpha == 1.0
-    assert p.surface.alpha == 1.0
-    assert p.raised.alpha == 1.0
-    assert p.hover.alpha == 1.0
-    assert p.pressed.alpha == 1.0
-    assert p.text.packed() != 0xa9b1d6u32
-    assert p.accent.packed() != 0x7aa2f7u32
-    assert_rendered_pairs(p)
-}
-
-test "alpha tokens composite exactly over base like their opaque composite colours" {
-    // Background #1a1b26 at 0.5 over dark base #12151b -> #161821.
-    let bg_alpha_shell = "[menu]\nbackground = \"#1a1b26\"\nbackground-alpha = 0.5\ntext = \"#e4e8ef\"\n"
-    let bg_opaque_colors = "mode = \"dark\"\nbackground = \"#161821\"\nforeground = \"#e4e8ef\"\naccent = \"#7aa2f7\"\nred = \"#f7768e\"\n"
-    let a = procheiro.Palette.from_omarchy(sample_colors(), bg_alpha_shell)
-    let b = procheiro.Palette.from_omarchy(bg_opaque_colors, "")
-    assert_palettes_equal(a, b)
-    assert a.base.packed() == 0x161821u32
-
-    // Text #a9b1d6 at 0.75 over dark base #12151b -> #838aa7.
-    let text_alpha_shell = "[menu]\nbackground = \"#12151b\"\nbackground-alpha = 1.0\ntext = \"#a9b1d6\"\ntext-alpha = 0.75\n"
-    let text_opaque_colors = "mode = \"dark\"\nbackground = \"#12151b\"\nforeground = \"#838aa7\"\naccent = \"#7aa2f7\"\nred = \"#f7768e\"\n"
-    let c = procheiro.Palette.from_omarchy(sample_colors(), text_alpha_shell)
-    let d = procheiro.Palette.from_omarchy(text_opaque_colors, "")
-    assert_palettes_equal(c, d)
-
-    // Accent #7aa2f7 at 0.5 over dark base #12151b -> #465c89.
-    let accent_alpha_shell = "[menu]\nbackground = \"#12151b\"\nbackground-alpha = 1.0\ntext = \"#a9b1d6\"\naccent = \"#7aa2f7\"\naccent-alpha = 0.5\n"
-    let accent_opaque = "mode = \"dark\"\nbackground = \"#12151b\"\ntext = \"#a9b1d6\"\nforeground = \"#a9b1d6\"\naccent = \"#465c89\"\nred = \"#f7768e\"\n"
-    let e = procheiro.Palette.from_omarchy(sample_colors(), accent_alpha_shell)
-    let f = procheiro.Palette.from_omarchy(accent_opaque, "")
-    assert_palettes_equal(e, f)
-}
-
-test "border and selected menu tokens are ignored" {
-    let plain_shell = "[menu]\nbackground = \"#1a1b26\"\nbackground-alpha = 0.95\ntext = \"#a9b1d6\"\n"
-    let decorated_shell = "[menu]\nbackground = \"#1a1b26\"\nbackground-alpha = 0.95\ntext = \"#a9b1d6\"\nborder = \"#ff00ff\"\nborder-alpha = 0.2\nselected-background = \"#00ff00\"\nselected-background-alpha = 0.9\nselected-text = \"#00ffff\"\nselected-border = \"#ffff00\"\nselected-border-alpha = 0.5\n"
-    let a = procheiro.Palette.from_omarchy(sample_colors(), plain_shell)
-    let b = procheiro.Palette.from_omarchy(sample_colors(), decorated_shell)
-    assert_palettes_equal(a, b)
-    let other_selection = sample_colors().replace("selection = \"#292e42\"", "selection = \"#ff00ff\"")
-    let c = procheiro.Palette.from_omarchy(other_selection, plain_shell)
-    assert_palettes_equal(a, c)
-}
-
-test "low-contrast anchors are repaired by moving lightness without changing hue" {
-    let colors = "mode = \"dark\"\nbackground = \"#12151b\"\nforeground = \"#a9b1d6\"\naccent = \"#123018\"\nred = \"#401010\"\nmuted = \"#ff00ff\"\n"
-    let p = procheiro.Palette.from_omarchy(colors, "")
-    assert p.origin is .Omarchy
-    assert p.polarity is .Dark
-    assert p.accent.packed() != 0x123018u32
-    assert p.danger.packed() != 0x401010u32
-    assert p.muted.packed() != 0xff00ffu32
-    assert_rendered_pairs(p)
-
-    let (anchor_l, anchor_h) = oklch_of(Rgba { red: 0x12u8, green: 0x30u8, blue: 0x18u8, alpha: 1.0 })
-    let (fixed_l, fixed_h) = oklch_of(p.accent)
-    assert fixed_l > anchor_l
-    assert hue_distance(anchor_h, fixed_h) < 12.0
-    let (danger_anchor_l, danger_anchor_h) = oklch_of(Rgba { red: 0x40u8, green: 0x10u8, blue: 0x10u8, alpha: 1.0 })
-    let (danger_l, danger_h) = oklch_of(p.danger)
-    assert danger_l > danger_anchor_l
-    assert hue_distance(danger_anchor_h, danger_h) < 12.0
-}
-
-test "hyprland placeholders resolve through shell colors for anchors" {
-    let colors = "mode = \"dark\"\nbackground = \"#1a1b26\"\nforeground = \"#a9b1d6\"\naccent = \"#7aa2f7\"\nred = \"#f7768e\"\n"
-    let shell = "[hyprland]\nactive-border-foreground = \"#b4bee6\"\n\n[menu]\ntext = \"hyprland.active-border-foreground\"\n"
-    let p = procheiro.Palette.from_omarchy(colors, shell)
-    assert p.origin is .Omarchy
-    assert p.text.packed() == 0xb4bee6u32
-    assert_rendered_pairs(p)
-}
-
-test "missing empty and unreadable themes fall back to the validated built-in palette for the polarity" {
-    let empty = procheiro.Palette.from_omarchy("", "")
-    assert empty.origin is .Fallback
-    assert empty.polarity is .Dark
-    assert empty.base.packed() == 0x12151bu32
-
-    let unreadable_light = procheiro.Palette.from_omarchy("mode = \"light\"\nbackground = \"#nothex\"\nforeground = \"#000000\"\n", "")
-    assert unreadable_light.origin is .Fallback
-    assert unreadable_light.polarity is .Light
-    assert unreadable_light.base.packed() == 0xf9fafdu32
-    assert_rendered_pairs(unreadable_light)
-
-    let missing_text = procheiro.Palette.from_omarchy("mode = \"light\"\nbackground = \"#f0f0f0\"\n", "")
-    assert missing_text.origin is .Fallback
-    assert missing_text.polarity is .Light
-    assert missing_text.base.packed() == 0xf9fafdu32
-
-    provide { std.sys.Host } {
-        let missing = procheiro.Palette.load_from_dir("/nonexistent/procheiro/theme")
-        assert missing.origin is .Fallback
-        let td = std.r#test.TempDir.with_prefix("picker_theme")?
-        defer std.r#test.TempDir.close_quiet(move td)
-        let dir = std.r#test.TempDir.path(td)
-        std.sys.write_text(std.path.join(dir, "colors.toml"), sample_colors())?
-        std.sys.write_text(std.path.join(dir, "shell.toml"), sample_shell())?
-        let loaded = procheiro.Palette.load_from_dir(dir)
-        assert loaded.origin is .Omarchy
-        assert loaded.base.packed() == 0x1a1b25u32
-        assert procheiro.Palette.contrast_ok(loaded)
-
-        let light_dir = std.r#test.TempDir.with_prefix("picker_theme_light")?
-        defer std.r#test.TempDir.close_quiet(move light_dir)
-        let light_path = std.r#test.TempDir.path(light_dir)
-        std.sys.write_text(std.path.join(light_path, "colors.toml"), light_colors())?
-        let loaded_light = procheiro.Palette.load_from_dir(light_path)
-        assert loaded_light.origin is .Omarchy
-        assert loaded_light.polarity is .Light
-        assert procheiro.Palette.contrast_ok(loaded_light)
-    }
-}
-
-test "quoted values comments and invalid alpha use token defaults" {
-    let shell = "[menu]\nbackground = \"#1a1b26\" # trailing comment\nbackground-alpha = 3.0\ntext = '#a9b1d6'\n"
-    let p = procheiro.Palette.from_omarchy(sample_colors(), shell)
-    assert p.base.packed() == 0x1a1b26u32
-    assert p.base.alpha == 1.0
-    assert p.text.packed() == 0xa9b1d6u32
-    assert procheiro.Palette.contrast_ok(p)
-}
-
-test "missing accent and red tokens use shared built-in fallbacks for the polarity" {
-    let colors = "mode = \"dark\"\nbackground = \"#101010\"\nforeground = \"#f0f0f0\"\n"
-    let p = procheiro.Palette.from_omarchy(colors, "")
-    assert p.origin is .Omarchy
-    assert p.accent.packed() == 0x73aef8u32
-    assert p.danger.packed() == 0xfb817au32
-    assert_rendered_pairs(p)
+test "rendered-pair validation rejects translucent palette surfaces" {
+    let base = procheiro.Palette.builtin()
+    let translucent = Rgba { alpha: 0.9, ..base.base }
+    assert !procheiro.Palette.contrast_ok(procheiro.Palette { base: translucent, ..base })
+    let translucent_raised = Rgba { alpha: 0.5, ..base.raised }
+    assert !procheiro.Palette.contrast_ok(procheiro.Palette { raised: translucent_raised, ..base })
 }

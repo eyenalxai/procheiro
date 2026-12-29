@@ -325,8 +325,7 @@ priv fn gallery_assert_zero_borders(w: ui.Scene<Msg>, capture: procheiro_core.Ga
     let root_style = gallery_style_of(w, picker_root_id())
     gallery_require(root_style.shadow_blur == CARD_SHADOW_BLUR, name, "card shadow blur changed")
     gallery_require(root_style.shadow_dy == CARD_SHADOW_DY, name, "card shadow offset changed")
-    let want_alpha = if capture.fixture == "light-theme" { CARD_SHADOW_ALPHA_LIGHT } else { CARD_SHADOW_ALPHA_DARK }
-    gallery_require(root_style.shadow_alpha == want_alpha, name, "card shadow alpha mismatch")
+    gallery_require(root_style.shadow_alpha == CARD_SHADOW_ALPHA, name, "card shadow alpha mismatch")
     let shadow_styles = 0u64
     for st in styles {
         gallery_require(st.border_w == 0.0, name, "style has a border width")
@@ -338,7 +337,7 @@ priv fn gallery_assert_zero_borders(w: ui.Scene<Msg>, capture: procheiro_core.Ga
             shadow_styles += 1u64
             gallery_require(st.shadow_blur == CARD_SHADOW_BLUR, name, "non-card style has a shadow blur")
             gallery_require(st.shadow_dy == CARD_SHADOW_DY, name, "non-card style has a shadow offset")
-            gallery_require(st.shadow_alpha == want_alpha, name, "non-card style has a shadow alpha")
+            gallery_require(st.shadow_alpha == CARD_SHADOW_ALPHA, name, "non-card style has a shadow alpha")
         }
         gallery_require(st.glass is ui.Glass.Flat, name, "style uses glass")
         gallery_require(st.glass_rim is .None, name, "style uses a glass rim")
@@ -443,14 +442,12 @@ test "gallery: renders manifest picker states headlessly to PNGs" {
 
         for capture in manifest {
             let name = capture.name.clone()
-            let light = capture.fixture == "light-theme"
-            let window_pal = if light { Palette.fallback_for(.Light) } else { Palette.fallback() }
             let scale: ui.BackingScale = if capture.scale == 2u32 { .Retina2x } else { .Scale1x }
             let sh = ui.Window.open(
                 capture.width.to_f32(),
                 capture.height.to_f32(),
                 "procheiro-gallery",
-                window_pal.ui_theme(),
+                ui.tokens.Theme.Dark,
                 .Headless { scale },
             )
             if !sh.is_open() {

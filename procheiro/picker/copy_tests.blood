@@ -180,7 +180,7 @@ test "measured truncation uses an ellipsis and preserves the distinguishing end 
 }
 
 test "mode, count, list, preview, and status predicates expose settled copy" {
-    let s = PickerState.new(Palette.fallback())
+    let s = PickerState.new(Palette.builtin())
     assert s.mode_text() == ""
     s.search_mode = .Regex
     assert s.mode_text() == "Regex"
@@ -200,7 +200,7 @@ test "mode, count, list, preview, and status predicates expose settled copy" {
     s.regex_error = .Some(long_error.clone())
     assert s.mode_text() == "! ${long_error}"
 
-    let c = PickerState.new(Palette.fallback())
+    let c = PickerState.new(Palette.builtin())
     assert c.count_text() == ""
     c.query = "git"
     assert c.count_text() == ""
@@ -219,7 +219,7 @@ test "mode, count, list, preview, and status predicates expose settled copy" {
     c.daemon = .Unavailable { message: "lost" }
     assert c.count_text() == ""
 
-    let empty = PickerState.new(Palette.fallback())
+    let empty = PickerState.new(Palette.builtin())
     assert empty.list_state() is .NothingCopied
     let content_title = ListState.title(.Content)
     let content_detail = ListState.detail(.Content)
@@ -299,7 +299,7 @@ test "settled statuses stay within two words and status text never leaks diagnos
         let words = text.split(" ")
         assert words.len() <= 2u64
     }
-    let s = PickerState.new(Palette.fallback())
+    let s = PickerState.new(Palette.builtin())
     s.mark_daemon_unavailable("Daemon connection lost")
     assert s.status_text() == ""
     s.status = .Some(STATUS_DELETED)

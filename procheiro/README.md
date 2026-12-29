@@ -25,7 +25,7 @@ reuses a running server or auto-starts `procheiro serve` detached in the backgro
   (`visual.blood`), settled copy and per-gallery-state copy inventory (`copy.blood`),
   initial/env sizing (`window_size.blood`), Geist font registration (`fonts.blood`),
   measured filter metrics (`filter_metrics.blood`), text fitting (`text_fit.blood`),
-  Omarchy theme tokens and OKLCH rendered-pair validation (`theme.blood`), base64 PNG
+  fixed built-in palette and rendered-pair contrast validation (`theme.blood`), base64 PNG
   preview decode/resampling (`preview.blood`, `preview_worker.blood`), gallery manifest
   and test fixtures (`gallery_manifest.tsv`, `gallery_fixtures_tests.blood`), and the
   persistent Unix-socket client (`client.blood`).
@@ -65,11 +65,10 @@ with its unavailable status and the bounded startup failure reason.
 | --- | --- |
 | `PROCHEIRO_PICKER_SIZE=WxH` | Optional logical initial size in positive integers; invalid input falls back to the 720×480 seed; unset default clamps to output frame minus 32 pt. |
 | `PROCHEIRO_PICKER_MOTION=full\|reduced\|instant` | Default `full`; invalid falls back to `full`. Full runs panel entrance, chip fill transitions, image reveal/ghost, row reflow, status, press, hover, and regex motion; selection checks, focus dots, text/URL previews snap. Reduced keeps 120–180 ms fades and the 150/300 ms loading timers only; instant snaps all state changes. |
-| `PROCHEIRO_PICKER_TRACE=1` | Prints the startup line with layer shell, theme origin, contrast, font set, motion mode, rendered-pair validation, and logical/physical size, plus the close counters line. No clipboard payloads are logged. |
+| `PROCHEIRO_PICKER_TRACE=1` | Prints the startup line with layer shell, contrast, font set, motion mode, rendered-pair validation, and logical/physical size, plus the close counters line. No clipboard payloads are logged. |
 
-There is no config file. Theme loading reads Omarchy `colors.toml` and `shell.toml`
-tokens, derives OKLCH roles, validates rendered pairs, repairs lightness, and falls
-back to the built-in dark/light palette; border and selected menu tokens are ignored.
+There is no config file. The picker uses one fixed built-in contrast-validated color
+palette (`theme.blood`), validates rendered pairs, and reads no host color files.
 Geist Sans uses Blood user font slots 16/17/18 for weights 0/1/2 and Geist Mono uses
 slot 19 weight 0; if any bind fails, all UI and mono roles fall back together to the
 built-in faces. No font files are bundled.
@@ -160,7 +159,7 @@ nix flake check
 repo's `procheiro-core`/`procheiro-wayland`/`procheiro-compositor`/
 `procheiro`/`procheiro-dev` plus the pinned Blood source packages at
 `BLOOD_SRC` (`pkg/abi`, `pkg/color`, `pkg/gpu`, `pkg/motion`, `pkg/ui`,
-`pkg/toml`, optional `pkg/verify`), compiles with `BLOOD_CC`, and links the
+optional `pkg/verify`), compiles with `BLOOD_CC`, and links the
 UI/wgpu-native stack and Blood FFI Wayland client. `--check` runs package
 checks only, `--verify` adds a build, `--gallery` renders the gallery, and
 `--compositor` builds just the scripted compositor package.
@@ -177,8 +176,8 @@ picker layer on live Hyprland and take keyboard focus; `acceptance` and
 `live-hyprland-smoke` only reads the host selection for comparison.
 `procheiro-dev live` uses a fake server over a temporary Unix socket and a
 temporary `XDG_RUNTIME_DIR`, checks a valid picker startup trace (layer-shell,
-contrast, font, motion, and logical/physical size) without asserting a theme
-value, never touches the clipboard, launches `procheiro` with no arguments,
+contrast, font, motion, and logical/physical size), never touches the
+clipboard, launches `procheiro` with no arguments,
 verifies the Overlay layer, types `git` with `wtype`, verifies search and
 `Changed`-event refresh, presses Enter to copy id 1, checks the image preview
 decode/upload trace, and verifies layer cleanup. The fake server speaks the
@@ -191,7 +190,7 @@ session or modifying the live clipboard, daemon, configuration, or user state.
 Visual inspection stays windowless.
 
 ```sh
-# 25-capture manifest gallery rendered offscreen -> bin/ui-gallery/*.png
+# 24-capture manifest gallery rendered offscreen -> bin/ui-gallery/*.png
 procheiro-dev gallery -o bin/ui-gallery
 
 # Real picker with fake fixtures in isolated headless Sway -> bin/picker-preview.png
@@ -202,8 +201,8 @@ procheiro-dev preview --size 320x280 -o bin/picker-preview-320.png
 procheiro-dev preview --width 1024 --height 768 --key F1 -o bin/picker-preview-1024.png
 ```
 
-`procheiro/picker/gallery_manifest.tsv` is the single source for 25 capture names,
-logical sizes, scales, and fixtures: 17 baseline 720×480 Scale1× states (including
+`procheiro/picker/gallery_manifest.tsv` is the single source for 24 capture names,
+logical sizes, scales, and fixtures: 16 baseline 720×480 Scale1× states (including
 the Shortcuts overlay) plus 8 responsive captures (320×280 grid text and preview
 sheet, 360×600 stacked text, 480×320 collapsed short, 1024×768 side text/image,
 300×260 trigger fallback, and 720×480 Scale2× text). `procheiro-dev gallery` clears
@@ -220,7 +219,7 @@ pixel goldens are used. `procheiro-dev preview` uses an isolated headless Sway
 compositor (`WLR_BACKENDS=headless`, `WLR_RENDERER=pixman` by default, pinned scale
 1, `WLR_HEADLESS_OUTPUTS=1`), the fake daemon over a private runtime socket, and
 `grim`; it waits for the picker's initial search request and checks the startup trace
-for theme, contrast, font set, motion mode, and requested logical/physical size.
+for contrast, font set, motion mode, and requested logical/physical size.
 `--size WxH` or `--width W --height H` sets the headless output and capture crop;
 invalid or mismatched sizes fail usage. Both need the dev shell toolchain
 (`nix develop`) or `PROCHEIRO_BIN` for previews; neither opens a window on the live

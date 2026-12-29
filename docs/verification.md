@@ -29,26 +29,26 @@ Observed in this windowless verification pass on NixOS 26.11 (Blood 0.0.24,
 nixpkgs rev `a70507a5bf7d2cf17e49402ec3da4471a4d2867d`):
 
 - `procheiro-dev check` -> core workspace `ok: check`, 162/162 tests,
-  `ok: 0 lint findings`; package `ok: check`, 256/256 tests, compositor 6/6
+  `ok: 0 lint findings`; package `ok: check`, 248/248 tests, compositor 6/6
   tests, `ok: 0 lint findings`; `procheiro checks ok`;
   `verify ok: core and procheiro checks`. No lint warning or advice diagnostics
   were emitted.
-- `nix flake check /tmp/opencode/worktrees/proch-58` -> `all checks passed!`
-  (both `checks.x86_64-linux.core` and `checks.x86_64-linux.procheiro` built and
-  passed in the sandbox; warning that incompatible aarch64-linux checks were
-  omitted).
-- `nix build /tmp/opencode/worktrees/proch-58 -o /tmp/opencode/proch58-nix-result`
+- `nix flake check /home/gec/.local/share/opencode/worktree/97dfb9/proch-60`
+  -> `all checks passed!` (both `checks.x86_64-linux.core` and
+  `checks.x86_64-linux.procheiro` built and passed in the sandbox; warning that
+  incompatible aarch64-linux checks were omitted).
+- `nix build /home/gec/.local/share/opencode/worktree/97dfb9/proch-60 -o /tmp/opencode/proch60-nix-result`
   -> built the `procheiro-0.3.0` derivation;
-  `/tmp/opencode/proch58-nix-result/bin/procheiro --version` printed
+  `/tmp/opencode/proch60-nix-result/bin/procheiro --version` printed
   `procheiro 0.3.0`.
-- `procheiro-dev gallery -o /tmp/opencode/proch58-gallery` -> rendered all 25
-  manifest captures at their requested logical sizes and scales: 17 baseline
-  `720x480` Scale1x PNGs (`01-empty` through `17-shortcuts`) plus 8 responsive
-  PNGs (`320x280`, `360x600`, `480x320`, `1024x768`, `300x260`) and
-  `25-720x480-scale2x-text.png` at physical `1440x960`, exit 0 (RADV warning
-  only).
-- `procheiro-dev preview -o /tmp/opencode/proch58-preview.png --size 320x280 --type git`
-  -> printed `headless picker preview: /tmp/opencode/proch58-preview.png` and
+- `procheiro-dev gallery -o /tmp/opencode/proch60-gallery` -> rendered all 24
+  manifest captures at their requested logical sizes and scales: 16 baseline
+  `720x480` Scale1x PNGs (`01-empty` through `14-long-list`, `16-status-copied`,
+  and `17-shortcuts`) plus 8 responsive PNGs (`320x280`, `360x600`, `480x320`,
+  `1024x768`, `300x260`) and `25-720x480-scale2x-text.png` at physical
+  `1440x960`, exit 0 (RADV warning only).
+- `procheiro-dev preview -o /tmp/opencode/proch60-preview.png --size 320x280 --type git`
+  -> printed `headless picker preview: /tmp/opencode/proch60-preview.png` and
   wrote a `320x280` PNG, exit 0.
 - `procheiro-dev headless` -> `scripted compositor harness passed
   (dynamic seats, cancellation, device removal, MIME bounds on ext and wlr)`
@@ -65,9 +65,9 @@ nixpkgs rev `a70507a5bf7d2cf17e49402ec3da4471a4d2867d`):
   longer temp roots.
 
 Contract tests in the package cover responsive layout modes and resize state,
-all 25 manifest copy-inventory states, zero borders with the one registered card
+all 24 manifest copy-inventory states, zero borders with the one registered card
 shadow, state cue/no-bar grammar, focus retention and keyboard ownership,
-rendered-pair contrast and theme fallback, Geist/built-in fonts,
+rendered-pair contrast and the fixed built-in palette, Geist/built-in fonts,
 full/reduced/instant motion ticks and interruption, idle zero active ticks,
 warm-frame zero allocations, and image decode resize/coalescing/stale outcomes.
 
@@ -94,8 +94,7 @@ modes, and silent JSON reuse. It also checks `/proc/<pid>/fd` against
 picker are running to assert neither process holds an INET socket. Its picker
 startup trace check requires layer-shell, `contrast_ok=true`,
 `font_set=geist|builtin`, the resolved `motion=full|reduced|instant`,
-`rendered_pairs=ok`, and nonzero logical and physical width/height fields
-without asserting a theme value.
+`rendered_pairs=ok`, and nonzero logical and physical width/height fields.
 Live acceptance and layer-showing smoke subcommands remain opt-in visible/focus
 checks; `live-daemon-smoke` opens no layer, and `live-daemon-smoke`,
 `live-picker-daemon-smoke`, and `acceptance` use and clear the real clipboard
@@ -116,7 +115,7 @@ smoke subcommands; `procheiro-dev live` still requires `procheiro-dev` (or
 
 ## Auto-start lifecycle verification
 
-Automated Blood tests (256 total in the single package, plus 162 in the core and
+Automated Blood tests (248 total in the single package, plus 162 in the core and
 developer-tool workspace, including live harness helper coverage) cover reuse
 without spawn, detached spawn with bounded Status polling, concurrent fresh
 starts converging on one server, early lock-loss race tolerance, bounded failure
@@ -146,9 +145,8 @@ test coverage:
   and startup failure opened unavailable status with a bounded reason.
 - `procheiro-dev live` opens the picker layer/takes focus and never touches the
   real clipboard; it checks a valid picker startup trace (layer-shell, contrast,
-  font, motion, and logical/physical size) without asserting a theme value, then
-  checks typed query, Changed-event refresh, copy id 1, image preview upload,
-  and layer cleanup.
+  font, motion, and logical/physical size), then checks typed query,
+  Changed-event refresh, copy id 1, image preview upload, and layer cleanup.
 - `procheiro-dev live-hyprland-smoke` opens no layer and is a read-only capture:
   it skips with exit 0 when the host clipboard has no readable selection and
   otherwise compares captured bytes and offer types without writing the host
@@ -167,7 +165,7 @@ Clipboard-backed live checks (`procheiro-dev acceptance`,
 `procheiro-dev live-picker-daemon-smoke`)
 use temporary `HOME`/XDG state, runtime, config, and cache directories; the real
 clipboard is used for the test payload and cleared on exit; host config
-(`~/.config/hypr`, `~/.config/omarchy`, `~/.config/systemd/user`, and
+(`~/.config/hypr`, `~/.config/systemd/user`, and
 `~/.local/state/procheiro`) is snapshotted before and after and must be
 unchanged. `procheiro-dev live` uses a fake server over a temporary Unix socket,
 temporary runtime/log files, and private state, never reads or writes the real
@@ -291,15 +289,16 @@ procheiro-dev preview --width 1024 --height 768 --key F1 -o /tmp/proch-picker-pr
 Observed with NixOS 26.11 (Blood 0.0.24) in the dev shell during this windowless
 pass:
 
-- `procheiro-dev gallery -o /tmp/opencode/proch58-gallery` rendered all 25
-  captures from `procheiro/picker/gallery_manifest.tsv`: 17 baseline `720x480`
-  Scale1x PNGs (`01-empty` through `17-shortcuts`, including list, query,
-  filters, regex error, preview failure/hidden, unavailable daemon, image
-  loading/decoding/failed/ready, long-list, light-theme, copied-status, and the
-  Shortcuts sheet) plus 8 responsive captures at `320x280` (grid text and
-  preview sheet), `360x600` (stacked text), `480x320` (collapsed short),
-  `1024x768` (side text and image), `300x260` (trigger fallback), and
-  `720x480` Scale2x text (physical `1440x960`), exit 0 (RADV warning only). The
+- `procheiro-dev gallery -o /tmp/opencode/proch60-gallery` rendered all 24
+  captures from `procheiro/picker/gallery_manifest.tsv`: 16 baseline `720x480`
+  Scale1x PNGs (`01-empty` through `14-long-list`, `16-status-copied`, and
+  `17-shortcuts`, including list, query, filters, regex error, preview
+  failure/hidden, unavailable daemon, image loading/decoding/failed/ready,
+  long-list, copied-status, and the Shortcuts sheet) plus 8 responsive captures
+  at `320x280` (grid text and preview sheet), `360x600` (stacked text),
+  `480x320` (collapsed short), `1024x768` (side text and image), `300x260`
+  (trigger fallback), and `720x480` Scale2x text (physical `1440x960`), exit 0
+  (RADV warning only). The
   gallery test asserts layout facts, node bounds, focus, selection, scroll
   preservation, zero borders, copy inventory rows, and each PNG's requested
   logical-size-times-scale dimensions; no pixel goldens are used. Old PNGs in
@@ -307,9 +306,9 @@ pass:
   manifest to require its count and each capture's physical pixel dimensions.
   The gallery test runs with `WAYLAND_DISPLAY`, `DISPLAY`, and
   `HYPRLAND_INSTANCE_SIGNATURE` unset and creates no layer on Hyprland.
-- `procheiro-dev preview -o /tmp/opencode/proch58-preview.png --size 320x280 --type git`
+- `procheiro-dev preview -o /tmp/opencode/proch60-preview.png --size 320x280 --type git`
   exited 0, printed `headless picker preview:
-  /tmp/opencode/proch58-preview.png`, and wrote a `320x280` PNG showing the
+  /tmp/opencode/proch60-preview.png`, and wrote a `320x280` PNG showing the
   filtered picker with the fake daemon preview on a contrasting slate backdrop
   (so the transparent card margin and exterior shadow are visible). It runs
   Sway with `WLR_BACKENDS=headless`, `WLR_RENDERER=pixman`,

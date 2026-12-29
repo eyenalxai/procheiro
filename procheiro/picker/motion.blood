@@ -158,15 +158,7 @@ pub fn palette_signature(pal: Palette) -> u64 {
     for c in colors {
         h = std.hash.mix64(h ^ c.packed().to_u64() ^ c.alpha.to_bits().to_u64())
     }
-    let polarity: u64 = match pal.polarity {
-        .Dark => 1u64,
-        .Light => 2u64,
-    }
-    let origin: u64 = match pal.origin {
-        .Omarchy => 1u64,
-        .Fallback => 2u64,
-    }
-    std.hash.mix64(h ^ polarity ^ (origin << 8u64))
+    h
 }
 
 /// A removed row snapshot kept for the SWIFT exit ghost and reflow targeting.
@@ -1000,7 +992,7 @@ pub fn PickerMotion.image_reveal_pose(
 }
 
 /// Returns true once on the frame where the palette changed, so styles can snap
-/// instead of morphing across a theme switch.
+/// instead of morphing across a palette change.
 pub fn PickerMotion.note_palette(m: PickerMotion, pal: Palette) -> bool {
     let sig = palette_signature(pal)
     let misc = m.misc.get()

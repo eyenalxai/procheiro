@@ -312,12 +312,6 @@ priv fn inventory_rows() -> Vec<CopyInventoryRow> {
     record_filter_chips(mut rows, "14-long-list")
     record_preview_meta(mut rows, "14-long-list", "foot · 23 B")
 
-    // 15-light-theme
-    record_search_placeholder(mut rows, "15-light-theme")
-    record_filter_chips(mut rows, "15-light-theme")
-    record_pins(mut rows, "15-light-theme", [3u64, 5u64])
-    record_preview_meta(mut rows, "15-light-theme", "foot · 18 B")
-
     // 16-status-copied
     record_search_placeholder(mut rows, "16-status-copied")
     record_filter_chips(mut rows, "16-status-copied")

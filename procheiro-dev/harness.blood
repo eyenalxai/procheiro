@@ -209,13 +209,13 @@ priv fn snapshot_all_entries(mut lines: Vec<str>, path: str, include_self: bool)
     }
 }
 
-/// Snapshots host Hyprland/Omarchy/systemd user config files and the host
+/// Snapshots host Hyprland/systemd user config files and the host
 /// Procheiro state directory as sorted `path size mtime_ns` lines.
 priv fn host_config_snapshot() -> str needs { std.sys.Env, std.sys.Fs } {
     let home: str = std.sys.Env.var_non_empty("HOME") ?? ""
     let lines: Vec<str> = Vec.new<str>()
     if !home.is_empty() {
-        for rel in [".config/hypr", ".config/omarchy", ".config/systemd/user"] {
+        for rel in [".config/hypr", ".config/systemd/user"] {
             snapshot_files_only(mut lines, std.path.join(home, rel))
         }
         snapshot_all_entries(mut lines, std.path.join(home, ".local/state/procheiro"), true)
@@ -865,7 +865,7 @@ priv fn live_require_build_prerequisites(
         say_err("${label} prerequisite missing: BLOOD_SRC is not set (run inside 'nix develop')")
         return .None
     }
-    for name in ["ui", "abi", "color", "gpu", "motion", "toml"] {
+    for name in ["ui", "abi", "color", "gpu", "motion"] {
         if !dir_exists(std.path.join(std.path.join(src, "pkg"), name)) {
             say_err("${label} prerequisite missing: BLOOD_SRC=${src} has no pkg/${name}")
             return .None
