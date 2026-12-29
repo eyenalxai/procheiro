@@ -25,7 +25,7 @@ procheiro-dev preview --size 320x280 -o /tmp/proch-picker-preview-320.png
 procheiro-dev headless
 ```
 
-Observed in this windowless verification pass on NixOS 26.11 (Blood 0.0.24,
+Observed in the final windowless verification pass on NixOS 26.11 (Blood 0.0.24,
 nixpkgs rev `a70507a5bf7d2cf17e49402ec3da4471a4d2867d`):
 
 - `procheiro-dev check` -> core workspace `ok: check`, 162/162 tests,
@@ -33,26 +33,26 @@ nixpkgs rev `a70507a5bf7d2cf17e49402ec3da4471a4d2867d`):
   tests, `ok: 0 lint findings`; `procheiro checks ok`;
   `verify ok: core and procheiro checks`. No lint warning or advice diagnostics
   were emitted.
-- `nix flake check /home/gec/.local/share/opencode/worktree/97dfb9/proch-60`
-  -> `all checks passed!` (both `checks.x86_64-linux.core` and
-  `checks.x86_64-linux.procheiro` built and passed in the sandbox; warning that
-  incompatible aarch64-linux checks were omitted).
-- `nix build /home/gec/.local/share/opencode/worktree/97dfb9/proch-60 -o /tmp/opencode/proch60-nix-result`
-  -> built the `procheiro-0.3.0` derivation;
-  `/tmp/opencode/proch60-nix-result/bin/procheiro --version` printed
-  `procheiro 0.3.0`.
-- `procheiro-dev gallery -o /tmp/opencode/proch60-gallery` -> rendered all 24
+- `nix flake check` -> `all checks passed!` (both
+  `checks.x86_64-linux.core` and `checks.x86_64-linux.procheiro` built and
+  passed in the sandbox; warning that incompatible aarch64-linux checks were
+  omitted).
+- `nix build` -> built the `procheiro-0.3.0` derivation;
+  `bin/procheiro --version` printed `procheiro 0.3.0`.
+- `procheiro-dev gallery -o /tmp/opencode/proch59-gallery` -> rendered all 24
   manifest captures at their requested logical sizes and scales: 16 baseline
   `720x480` Scale1x PNGs (`01-empty` through `14-long-list`, `16-status-copied`,
   and `17-shortcuts`) plus 8 responsive PNGs (`320x280`, `360x600`, `480x320`,
   `1024x768`, `300x260`) and `25-720x480-scale2x-text.png` at physical
   `1440x960`, exit 0 (RADV warning only).
-- `procheiro-dev preview -o /tmp/opencode/proch60-preview.png --size 320x280 --type git`
-  -> printed `headless picker preview: /tmp/opencode/proch60-preview.png` and
+- `procheiro-dev preview -o /tmp/opencode/proch59-preview.png --size 320x280 --type git`
+  -> printed `headless picker preview: /tmp/opencode/proch59-preview.png` and
   wrote a `320x280` PNG, exit 0.
 - `procheiro-dev headless` -> `scripted compositor harness passed
   (dynamic seats, cancellation, device removal, MIME bounds on ext and wlr)`
   and `headless Wayland harness passed (ext and wlr protocol paths)`, exit 0.
+- `procheiro-dev build -o /tmp/opencode/proch59-procheiro` -> built the binary;
+  `--version` printed `procheiro 0.3.0`.
 - `git ls-files '*.sh' '*.py' '*.c' '*.h'` -> empty (no tracked shell, Python,
   or C source files).
 - `procheiro-dev gallery` and `procheiro-dev build --gallery` read
@@ -78,13 +78,12 @@ procheiro-dev acceptance
 ```
 
 Not executed in this environment: the visible-layer and keyboard-focus
-constraint intentionally skipped `procheiro-dev acceptance`. The removed
-`scripts/acceptance.sh` shell workflow (superseded by this Blood command) had
-previously produced an `acceptance ok:` line; that historical observation
-belongs to the removed shell script, not to the current Blood command. The new
-command is statically reviewed as parity with that workflow and its shared
-harness helpers are covered by unit tests, but its live Hyprland path was not
-run here.
+constraint intentionally skipped `procheiro-dev acceptance`. The superseded
+shell acceptance workflow had previously produced an `acceptance ok:` line;
+that historical observation belongs to the superseded workflow, not to the
+current Blood command. The new command is statically reviewed as parity with
+that workflow and its shared harness helpers are covered by unit tests, but its
+live Hyprland path was not run here.
 
 The subcommand starts with no pre-started server and exercises first-use auto-start
 through `procheiro doctor`: exactly one `Starting background server...` line on
@@ -124,12 +123,11 @@ silence, doctor auto-start with all checks, protocol/daemon-rejected errors
 never triggering auto-start, picker auto-start/failure without stderr notice,
 and `serve` never spawning.
 
-The removed shell live harnesses (`procheiro/harness/live_*_smoke.sh`) had
-previously been run with `PROCHEIRO_BIN=bin/procheiro`; those observations
-belong to the removed shell workflows, not to the new Blood
-`procheiro-dev` commands. In this windowless pass the new live smoke commands
-and acceptance were not executed; they are static parity ports with helper unit
-test coverage:
+The superseded shell live harnesses had previously been run with
+`PROCHEIRO_BIN=bin/procheiro`; those observations belong to the superseded
+workflows, not to the new Blood `procheiro-dev` commands. In this windowless
+pass the new live smoke commands and acceptance were not executed; they are
+static parity ports with helper unit test coverage:
 
 - `procheiro-dev live-daemon-smoke` opens no layer but uses and clears the real
   clipboard; it starts with no pre-started server, checks the one-line human
@@ -155,10 +153,11 @@ test coverage:
   `scripted compositor harness passed (dynamic seats, cancellation, device
   removal, MIME bounds on ext and wlr)`; Sway phase -> `headless Wayland
   harness passed (ext and wlr protocol paths)`.
-- These Wayland shim harnesses build the same single `bin/procheiro` binary and
-  invoke its test-only shim harness mode (`PROCHEIRO_HARNESS_MODE=1`); the
-  scripted compositor harness also builds the Blood `procheiro-compositor`
-  package and neither harness compiles C protocol bindings.
+- These Wayland shim harnesses build the single `procheiro` binary from the
+  isolated staging workspace and invoke its test-only shim harness mode
+  (`PROCHEIRO_HARNESS_MODE=1`); the scripted compositor harness also builds the
+  Blood `procheiro-compositor` package and neither harness compiles C protocol
+  bindings.
 
 Clipboard-backed live checks (`procheiro-dev acceptance`,
 `procheiro-dev live-daemon-smoke`, and
