@@ -2,7 +2,7 @@
 # End-to-end acceptance for Procheiro on a live Hyprland session.
 #
 # Builds the single procheiro binary in the isolated temporary workspace via
-# procheiro/build.sh (unless PROCHEIRO_BIN is supplied), then exercises first-use
+# procheiro-dev build (unless PROCHEIRO_BIN is supplied), then exercises first-use
 # auto-start with no pre-started server: `procheiro doctor` starts the background
 # server with one `Starting background server...` stderr notice against temporary
 # owner-only state/runtime/config directories and reports all checks, while JSON
@@ -28,8 +28,9 @@ TOOLS="wl-copy wl-paste python3 hyprctl wtype"
 # shellcheck disable=SC2086
 live_require_prerequisites $TOOLS
 
-# Fail fast on single-binary build prerequisites before creating temporary work;
-# the isolated builder validates the same paths again.
+# Fail fast on the single binary/build prerequisites (including a supplied
+# PROCHEIRO_BIN) before creating temporary work; the isolated builder validates
+# the same build paths again.
 live_require_build_prerequisites acceptance
 
 live_init_work proch22-acceptance
@@ -44,6 +45,7 @@ cleanup() {
     live_cleanup
 }
 trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
 live_build_binaries
 

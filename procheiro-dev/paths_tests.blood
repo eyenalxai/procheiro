@@ -1,0 +1,52 @@
+namespace procheiro_dev
+
+test "make_temp_dir creates private directories and propagates I/O errors" {
+    provide { std.sys.Host, std.os.Libc, PosixFs } {
+        let td = std.r#test.TempDir.with_prefix("prochpath")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base: str = std.r#test.TempDir.path(td)
+        let created: Option<str> = match make_temp_dir(base, "proch-tmp.") {
+            .Ok(value) => .Some(value),
+            .Err(_) => .None,
+        }
+        let .Some(path) = created else {
+            assert false
+            return
+        }
+        let stat = std.sys.Fs.stat(path)?
+        assert stat.kind is std.sys.FileKind.Dir
+        assert (stat.mode.to_u64() & 0o777u64) == 0o700u64
+        remove_tree_force(std.path.OsPath.from_str(path))
+        assert !dir_exists(path)
+        let blocked: str = std.path.join(base, "blocked-file")
+        write_text_file(blocked, "not a directory")?
+        let failed = make_temp_dir(blocked, "proch-tmp.")
+        assert match failed {
+            .Err(error) => error.kind is std.sys.IoKind.Exists,
+            .Ok(_) => false,
+        }
+    }
+}
+
+test "temp base helpers honor PROCHEIRO overrides and TMPDIR fallback" {
+    let host_pairs: [(str, str); 3] = [
+        ("TMPDIR", "/var/tmp"),
+        ("PROCHEIRO_LIVE_TMP", "/var/live"),
+        ("PROCHEIRO_BUILD_TMP", "/var/build"),
+    ]
+    let map: std.sys.EnvMap = std.sys.EnvMap.from(host_pairs)?
+    provide { std.sys.Env.Fixed(move map) } {
+        assert live_temp_base() == "/var/live"
+        assert build_temp_base() == "/var/build"
+    }
+    let fallback_pairs: [(str, str); 1] = [("TMPDIR", "/var/tmp")]
+    let fallback: std.sys.EnvMap = std.sys.EnvMap.from(fallback_pairs)?
+    provide { std.sys.Env.Fixed(move fallback) } {
+        assert live_temp_base() == "/var/tmp"
+        assert build_temp_base() == "/var/tmp"
+    }
+    provide { std.sys.Env.Empty } {
+        assert live_temp_base() == "/tmp"
+        assert build_temp_base() == "/tmp"
+    }
+}

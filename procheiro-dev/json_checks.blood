@@ -1,0 +1,254 @@
+/// Shared Blood JSON parsing, field assertion, and JSON-log polling helpers for
+/// developer-tool harness verification.
+namespace procheiro_dev
+
+/// Typed failure from parsing, navigating, asserting, or polling JSON documents.
+@derive(std.Eq, Show)
+priv enum JsonCheckError {
+    Io { priv kind: std.sys.IoKind, priv path: str }
+    Parse { priv message: str }
+    Missing { priv field: str }
+    Type { priv field: str, priv expected: str, priv found: str }
+    Mismatch { priv field: str, priv expected: str, priv actual: str }
+    Timeout { priv field: str, priv expected: str, priv actual: str }
+}
+
+priv fn json_value_kind(value: std.json.Value) -> str {
+    match value {
+        .Null => "null",
+        .Bool { .. } => "boolean",
+        .Number { .. } => "number",
+        .Str { .. } => "string",
+        .List { .. } => "array",
+        .Object { .. } => "object",
+    }
+}
+
+priv fn json_find_byte(raw: str, from: u64, needle: u8) -> Option<u64> {
+    for i in from..raw.len() {
+        if raw.byte(i) == needle {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Parses one JSON document into an owned value, reporting syntax failures as `Parse`.
+priv fn parse_json(text: str) -> Result<std.json.Value, JsonCheckError> {
+    let parsed: Result<std.json.Doc, std.json.Bad> = try std.json.Doc.parse(text)
+    match parsed {
+        .Ok(doc) => .Ok(doc.to_value()),
+        .Err(bad) => .Err(JsonCheckError.Parse { message: bad.format_in(text) }),
+    }
+}
+
+/// Navigates an owned JSON value by dot-separated object keys and `[N]` array indices.
+priv fn json_get(root: std.json.Value, field: str) -> Result<std.json.Value, JsonCheckError> {
+    let current: std.json.Value = root.clone()
+    let i: u64 = 0u64
+    while i < field.len() {
+        let b: u8 = field.byte(i)
+        if b == 46u8 {
+            i += 1u64
+            continue
+        }
+        if b == 91u8 {
+            if !current.is_array() {
+                return .Err(JsonCheckError.Type {
+                    field: field.clone()
+                    expected: "array"
+                    found: json_value_kind(current)
+                })
+            }
+            let close_opt: Option<u64> = json_find_byte(field, i + 1u64, 93u8)
+            let .Some(close) = close_opt else {
+                return .Err(JsonCheckError.Missing { field: field.clone() })
+            }
+            let digits: str = field[i + 1u64..close].clone()
+            let index_opt: Option<u64> = try {
+                .Some(std.num.parse_u64(digits)?)
+            } catch {
+                std.Malformed { .. } => .None,
+                std.Overflow { .. } => .None,
+            }
+            let .Some(index) = index_opt else {
+                return .Err(JsonCheckError.Missing { field: field.clone() })
+            }
+            let next_opt: Option<view std.json.Value> = current.at_view(index)
+            let .Some(next) = next_opt else {
+                return .Err(JsonCheckError.Missing { field: field.clone() })
+            }
+            current = next.to_owned()
+            i = close + 1u64
+            continue
+        }
+        let start: u64 = i
+        while i < field.len() && field.byte(i) != 46u8 && field.byte(i) != 91u8 {
+            i += 1u64
+        }
+        let key: str = field[start..i].clone()
+        if !current.is_object() {
+            return .Err(JsonCheckError.Type {
+                field: field.clone()
+                expected: "object"
+                found: json_value_kind(current)
+            })
+        }
+        let next_opt: Option<view std.json.Value> = current.get_view(key)
+        let .Some(next) = next_opt else {
+            return .Err(JsonCheckError.Missing { field: field.clone() })
+        }
+        current = next.to_owned()
+    }
+    .Ok(current)
+}
+
+/// Parses JSON text and returns the value at `field`.
+priv fn json_field(text: str, field: str) -> Result<std.json.Value, JsonCheckError> {
+    let root: std.json.Value = match parse_json(text) {
+        .Ok(value) => value,
+        .Err(error) => return .Err(error),
+    }
+    json_get(root, field)
+}
+
+priv fn json_assert_value(root: std.json.Value, field: str, expected: std.json.Value) -> Result<(), JsonCheckError> {
+    let actual: std.json.Value = match json_get(root, field) {
+        .Ok(value) => value,
+        .Err(error) => return .Err(error),
+    }
+    if actual == expected {
+        .Ok(())
+    } else {
+        .Err(JsonCheckError.Mismatch {
+            field: field.clone()
+            expected: std.text.show(expected)
+            actual: std.text.show(actual)
+        })
+    }
+}
+
+/// Parses JSON text and asserts the value at `field` equals `expected`.
+priv fn json_assert_field(text: str, field: str, expected: std.json.Value) -> Result<(), JsonCheckError> {
+    let root: std.json.Value = match parse_json(text) {
+        .Ok(value) => value,
+        .Err(error) => return .Err(error),
+    }
+    json_assert_value(root, field, expected)
+}
+
+priv fn json_assert_str_field(text: str, field: str, expected: str) -> Result<(), JsonCheckError> {
+    json_assert_field(text, field, std.json.Value.Str { value: expected.clone() })
+}
+
+priv fn json_assert_u64_field(text: str, field: str, expected: u64) -> Result<(), JsonCheckError> {
+    json_assert_field(text, field, std.json.Value.from_u64(expected))
+}
+
+priv fn json_check_error_cause(error: JsonCheckError) -> str {
+    match error {
+        JsonCheckError.Io { kind, .. } => std.sys.IoKind.message(kind),
+        JsonCheckError.Parse { message } => message.clone(),
+        JsonCheckError.Missing { field } => "missing field ${field}",
+        JsonCheckError.Type { field, expected, found } => "${field}: expected ${expected}, found ${found}",
+        JsonCheckError.Mismatch { field, expected, actual } => "${field}: expected ${expected}, actual ${actual}",
+        JsonCheckError.Timeout { field, expected, actual } => "${field}: expected ${expected}, actual ${actual}",
+    }
+}
+
+priv fn json_read_file(path: str) -> Result<str, JsonCheckError> needs { std.sys.Fs } {
+    try {
+        .Ok(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { kind, path: failed } => .Err(JsonCheckError.Io { kind, path: failed }),
+        std.Malformed { .. } => .Err(JsonCheckError.Parse { message: "invalid UTF-8 JSON log" }),
+    }
+}
+
+/// Counts newline-delimited JSON log lines whose string field `field` equals `expected`.
+/// Lines without that field are skipped.
+priv fn json_log_count_field_str(
+    path: str,
+    field: str,
+    expected: str,
+) -> Result<u64, JsonCheckError> needs { std.sys.Fs } {
+    let text: str = match json_read_file(path) {
+        .Ok(value) => value,
+        .Err(error) => return .Err(error),
+    }
+    let count: u64 = 0u64
+    for raw_line in text.lines() {
+        let line: str = raw_line.trim()
+        if line.is_empty() {
+            continue
+        }
+        let root: std.json.Value = match parse_json(line) {
+            .Ok(value) => value,
+            .Err(error) => return .Err(error.clone()),
+        }
+        match json_get(root, field) {
+            .Ok(actual) => match actual.as_str() {
+                .Some(value) => if value == expected {
+                    count += 1u64
+                },
+                .None => return .Err(JsonCheckError.Type {
+                    field: field.clone()
+                    expected: "string"
+                    found: json_value_kind(actual)
+                }),
+            },
+            .Err(JsonCheckError.Missing { .. }) => (),
+            .Err(JsonCheckError.Type { .. }) => (),
+            .Err(error) => return .Err(error.clone()),
+        }
+    }
+    .Ok(count)
+}
+
+/// Polls a newline-delimited JSON log until a line has string field `field` equal to
+/// `expected`, returning the matching line count.
+priv fn json_log_poll_field_str(
+    path: str,
+    field: str,
+    expected: str,
+    attempts: u64,
+    sleep_ms: i64,
+) -> Result<u64, JsonCheckError> needs { std.sys.Fs, std.sys.Clock } {
+    let last_error: Option<JsonCheckError> = .None
+    let attempt: u64 = 0u64
+    while attempt < attempts {
+        match json_log_count_field_str(path, field, expected) {
+            .Ok(count) => if count > 0u64 {
+                return .Ok(count)
+            } else {
+                last_error = .None
+            },
+            .Err(error) => match error {
+                JsonCheckError.Io { kind, path: failed } => last_error = .Some(JsonCheckError.Io { kind, path: failed }),
+                JsonCheckError.Parse { message } => last_error = .Some(JsonCheckError.Parse { message }),
+                JsonCheckError.Missing { field: missing } => return .Err(JsonCheckError.Missing { field: missing }),
+                JsonCheckError.Type { field: bad_field, expected: want, found } => return .Err(
+                    JsonCheckError.Type { field: bad_field, expected: want, found },
+                ),
+                JsonCheckError.Mismatch { field: bad_field, expected: want, actual } => return .Err(
+                    JsonCheckError.Mismatch { field: bad_field, expected: want, actual },
+                ),
+                JsonCheckError.Timeout { field: timeout_field, expected: timeout_expected, actual: timeout_actual } => return .Err(
+                    JsonCheckError.Timeout { field: timeout_field, expected: timeout_expected, actual: timeout_actual },
+                ),
+            },
+        }
+        attempt += 1u64
+        if attempt < attempts {
+            std.time.sleep(std.time.millis(sleep_ms))
+        }
+    }
+    match last_error {
+        .Some(error) => .Err(error),
+        .None => .Err(JsonCheckError.Timeout {
+            field: field.clone()
+            expected: expected.clone()
+            actual: ""
+        }),
+    }
+}

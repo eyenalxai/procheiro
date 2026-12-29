@@ -1,0 +1,37 @@
+/// Developer-tool standard output and error reporting.
+namespace procheiro_dev
+
+priv fn say(text: str) needs { std.sys.Stdio } {
+    let failed: Option<std.sys.IoKind> = try {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(text)?
+        .None
+    } catch {
+        std.sys.IoError { kind, .. } => .Some(kind),
+    }
+    match failed {
+        .Some(kind) => std.sys.Stdio.eprintln("procheiro-dev: output write failed: ${std.sys.IoKind.message(kind)}"),
+        .None => (),
+    }
+}
+
+priv fn say_err(text: str) needs { std.sys.Stdio } {
+    if text.ends_with("\n") {
+        std.sys.Stdio.eprintln(text[0u64..text.len() - 1u64].clone())
+    } else {
+        std.sys.Stdio.eprintln(text)
+    }
+}
+
+priv fn print_log_file_labeled(path: str, label: str) needs { std.sys.Fs, std.sys.Stdio } {
+    match read_text_optional_checked(path) {
+        .Ok(.Some(text)) => if !text.is_empty() {
+            say_err(text.trim_end().clone())
+        },
+        .Ok(.None) => (),
+        .Err(error) => say_err("procheiro-dev: cannot read ${label}: ${text_read_error_cause(error)}"),
+    }
+}
+
+priv fn print_log_file(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    print_log_file_labeled(path, path)
+}

@@ -1,0 +1,831 @@
+/// Isolated workspace staging, prerequisite checks, package checks, builds, and
+/// headless gallery rendering.
+namespace procheiro_dev
+
+/// Temporary isolated workspace root and workspace directory.
+priv struct Stage {
+    priv work: str
+    priv ws: str
+}
+
+/// Which parts of the isolated workspace a build or check stages.
+@derive(Copy)
+priv enum BuildScope {
+    Full
+    Compositor
+}
+
+/// Whether builds stream compiler output and report the installed binary.
+@derive(Copy)
+priv enum BuildReport {
+    Quiet
+    Announced
+}
+
+priv fn build_usage() -> str {
+    "usage: procheiro-dev build [-o OUT] [--check] [--verify] [--gallery] [--compositor]\n"
+}
+
+priv fn gallery_usage() -> str {
+    "usage: procheiro-dev gallery [-o DIR]\n"
+}
+
+priv fn require_blood() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if !binary_available("blood") {
+        say_err("missing blood on PATH (run inside 'nix develop')")
+        return false
+    }
+    true
+}
+
+priv const STAGING_LABEL: str = "<staging>"
+
+priv fn staging_path_label(work: str, failed_path: str) -> str {
+    if failed_path == work {
+        return STAGING_LABEL.clone()
+    }
+    if failed_path.starts_with(work) && failed_path.len() > work.len() {
+        let sep: u8 = failed_path.byte(work.len())
+        if sep == 47u8 || sep == 92u8 {
+            let suffix: str = failed_path[work.len() + 1u64..failed_path.len()].clone()
+            return "${STAGING_LABEL}/${suffix}"
+        }
+    }
+    failed_path.clone()
+}
+
+priv fn require_toolchain(scope: BuildScope) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if !require_blood() {
+        return false
+    }
+    let cc: str = std.sys.Env.var_non_empty("BLOOD_CC") ?? ""
+    if cc.is_empty() {
+        say_err("missing BLOOD_CC; run inside 'nix develop' or set BLOOD_CC to an executable compiler wrapper")
+        return false
+    }
+    if !is_executable_file(cc) {
+        say_err("BLOOD_CC is not executable: ${cc}")
+        return false
+    }
+    if scope is .Full {
+        let src: str = std.sys.Env.var_non_empty("BLOOD_SRC") ?? ""
+        if src.is_empty() {
+            say_err("missing BLOOD_SRC; run inside 'nix develop' or set BLOOD_SRC to a Blood v0.0.24 source checkout")
+            return false
+        }
+        let pkg_root: str = std.path.join(src, "pkg")
+        for name in ["ui", "abi", "color", "gpu", "motion", "toml"] {
+            if !dir_exists(std.path.join(pkg_root, name)) {
+                say_err("BLOOD_SRC=${src} has no pkg/${name}")
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// Stages the isolated workspace from `repo` and, for full builds, the pinned
+/// Blood source packages at BLOOD_SRC. Returns `None` after printing a diagnostic.
+priv fn stage_workspace(
+    repo: str,
+    scope: BuildScope,
+) -> Option<Stage> needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Random,
+    std.sys.Clock,
+    std.sys.Process,
+    std.os.Libc,
+    PosixFs,
+} {
+    let base: str = build_temp_base()
+    let work: str = match make_temp_dir(base, "procheiro-build.") {
+        .Ok(value) => value,
+        .Err(error) => {
+            say_err("cannot create temporary workspace: ${std.sys.IoKind.message(error.kind)} (${STAGING_LABEL})")
+            return .None
+        },
+    }
+    let ws: str = std.path.join(work, "ws")
+    let src: str = std.sys.Env.var_non_empty("BLOOD_SRC") ?? ""
+    let staged: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.create_dir_mode(ws, 0o700u32)?
+        if scope is .Compositor {
+            copy_tree(
+                std.path.OsPath.from_str(std.path.join(repo, "procheiro-wayland")),
+                std.path.OsPath.from_str(std.path.join(ws, "procheiro-wayland")),
+                .Skip,
+            )?
+            copy_tree(
+                std.path.OsPath.from_str(std.path.join(repo, "procheiro-compositor")),
+                std.path.OsPath.from_str(std.path.join(ws, "procheiro-compositor")),
+                .Skip,
+            )?
+            chmod_tree_writable(std.path.OsPath.from_str(ws))?
+            std.sys.write_text(
+                std.path.join(ws, "workspace.blood"),
+                "Workspace {\n    members: [\"procheiro-wayland\", \"procheiro-compositor\"]\n}\n",
+            )?
+        } else {
+            let pkg_dst: str = std.path.join(ws, "pkg")
+            std.sys.Fs.create_dir_mode(pkg_dst, 0o700u32)?
+            let pkg_root: str = std.path.join(src, "pkg")
+            for name in ["abi", "color", "gpu", "motion", "ui", "toml"] {
+                copy_tree(
+                    std.path.OsPath.from_str(std.path.join(pkg_root, name)),
+                    std.path.OsPath.from_str(std.path.join(pkg_dst, name)),
+                    .Include,
+                )?
+            }
+            let members: str = "\"procheiro-core\", \"procheiro-wayland\", \"procheiro-compositor\", \"procheiro\", \"procheiro-dev\", \"pkg/abi\", \"pkg/color\", \"pkg/gpu\", \"pkg/motion\", \"pkg/ui\", \"pkg/ui/authority\", \"pkg/ui/doc\", \"pkg/ui/handoff\", \"pkg/ui/render_plan\", \"pkg/ui/tokens\", \"pkg/toml\""
+            if dir_exists(std.path.join(pkg_root, "verify")) {
+                copy_tree(
+                    std.path.OsPath.from_str(std.path.join(pkg_root, "verify")),
+                    std.path.OsPath.from_str(std.path.join(pkg_dst, "verify")),
+                    .Include,
+                )?
+                members.push(", \"pkg/verify\"")
+            }
+            for name in ["procheiro-core", "procheiro-wayland", "procheiro-compositor", "procheiro", "procheiro-dev"] {
+                copy_tree(
+                    std.path.OsPath.from_str(std.path.join(repo, name)),
+                    std.path.OsPath.from_str(std.path.join(ws, name)),
+                    .Skip,
+                )?
+            }
+            let _ = std.sys.Fs.copy_file(
+                std.path.join(repo, "package.lock"),
+                std.path.join(ws, "package.lock"),
+            )?
+            chmod_tree_writable(std.path.OsPath.from_str(ws))?
+            std.sys.write_text(
+                std.path.join(ws, "workspace.blood"),
+                "Workspace {\n    members: [${members}]\n    grants: [\n        Grant { via: [\"sql.sqlite\", \"bsqlite\"], caps: [.Clock, .Fs, .Stdio] }\n    ]\n}\n",
+            )?
+        }
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
+    }
+    match staged {
+        .Ok(_) => .Some(Stage { work, ws }),
+        .Err(error) => {
+            say_err("workspace staging failed: ${std.sys.IoKind.message(error.kind)} ${staging_path_label(work, error.path)}")
+            remove_tree_force_labeled(std.path.OsPath.from_str(work), STAGING_LABEL)
+            .None
+        },
+    }
+}
+
+priv fn blood_command(
+    args: [str],
+    cwd: str,
+    unset: [str],
+    set_env: [(str, str)],
+) -> std.sys.Command needs { std.sys.Env } {
+    let cmd: std.sys.Command = make_command("blood", args)
+    std.sys.in_dir(mut cmd, cwd)
+    set_command_environment(mut cmd, unset, set_env)
+    cmd
+}
+
+priv fn run_blood(
+    args: [str],
+    cwd: str,
+    unset: [str],
+    set_env: [(str, str)],
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<u8, std.sys.IoError> needs { std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Clock } {
+    let cmd: std.sys.Command = blood_command(args, cwd, unset, set_env)
+    run_inherited_watched(mut cmd, watcher, mut stop)
+}
+
+priv fn resolve_out(explicit: Option<std.path.OsPath>, repo: str, default_rel: str) -> Option<std.path.OsPath> needs { std.sys.Fs } {
+    match explicit {
+        .Some(value) => abs_from_cwd_os(value),
+        .None => .Some(std.path.OsPath.from_str(std.path.join(repo, default_rel))),
+    }
+}
+
+priv fn gallery_env_out_path() -> Option<std.path.OsPath> needs { std.sys.Env } {
+    match std.sys.Env.var_bytes("PROCHEIRO_GALLERY_OUT") {
+        .Some(raw) => if raw.is_empty() {
+            .None
+        } else {
+            .Some(std.path.OsPath.from_owned_bytes(move raw))
+        },
+        .None => .None,
+    }
+}
+
+priv fn gallery_out_path(repo: str, explicit: Option<std.path.OsPath>) -> Option<std.path.OsPath> needs { std.sys.Env, std.sys.Fs } {
+    match explicit {
+        .Some(value) => abs_from_cwd_os(value),
+        .None => match gallery_env_out_path() {
+            .Some(value) => abs_from_cwd_os(value),
+            .None => .Some(std.path.OsPath.from_str(std.path.join(repo, "bin/ui-gallery"))),
+        },
+    }
+}
+
+priv fn list_dir_os(dir: std.path.OsPath) -> Result<Vec<std.sys.DirEntry>, std.sys.IoError> needs { std.os.Libc } {
+    let label: str = std.path.OsPath.display_safe(dir)
+    let failed_code: i32 = 0i32
+    let entries: Vec<std.sys.DirEntry> = Vec.new<std.sys.DirEntry>()
+    let ok: bool = try {
+        let opened: std.os.DirFd = std.os.DirFd.open_path_bytes(dir.view_of(), true)?
+        defer std.os.DirFd.close_quiet(move opened)
+        entries = opened.list_dir()?
+        true
+    } catch {
+        std.os.Errno { code } => {
+            failed_code = code
+            false
+        },
+    }
+    if ok {
+        .Ok(entries)
+    } else {
+        .Err(std.sys.io_of(failed_code, label))
+    }
+}
+
+priv fn copy_staged_gallery_pngs(
+    staged_dir: std.path.OsPath,
+    out_dir: std.path.OsPath,
+) needs { std.sys.Fs, std.os.Libc, PosixFs } fails { std.sys.IoError } {
+    let entries: Vec<std.sys.DirEntry> = try {
+        list_dir_os(staged_dir)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail std.sys.io(kind, "staged gallery output"),
+    }
+    for entry in entries {
+        if entry.name.ends_with(".png") {
+            let src: std.path.OsPath = staged_dir.join_str(entry.name)
+            let dst: std.path.OsPath = out_dir.join_str(entry.name)
+            try {
+                copy_file_preserving_mode_os(src, dst)?
+            } catch {
+                std.sys.IoError { kind, .. } => fail std.sys.io(kind, "gallery capture ${entry.name}"),
+            }
+        }
+    }
+}
+
+priv fn replace_display_path(text: str, internal: str, display: str) -> str {
+    if internal.is_empty() || !text.contains(internal) {
+        return text.clone()
+    }
+    text.replace(internal, display)
+}
+
+priv fn render_gallery(
+    repo: str,
+    out_dir: std.path.OsPath,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> u8 needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Signals,
+    std.os.Libc,
+    PosixFs,
+} {
+    let manifest_path: str = std.path.join(repo, procheiro_core.GALLERY_MANIFEST_REL_PATH)
+    let captures: Vec<procheiro_core.GalleryCapture> = match procheiro_core.load_gallery_manifest_at(manifest_path) {
+        .Ok(value) => value,
+        .Err(error) => {
+            say_err(error.message)
+            return 1u8
+        },
+    }
+    if !require_toolchain(.Full) {
+        return 2u8
+    }
+    let stage_opt: Option<Stage> = stage_workspace(repo, .Full)
+    let .Some(stage) = stage_opt else {
+        return 1u8
+    }
+    defer remove_tree_force_labeled(std.path.OsPath.from_str(stage.work), STAGING_LABEL)
+    match stop_code(watcher, mut stop) {
+        .Ok(.Some(code)) => return code,
+        .Ok(.None) => (),
+        .Err(error) => {
+            report_process_error("cannot read stop signal", error)
+            return 1u8
+        },
+    }
+    let created: Result<(), std.sys.IoError> = try {
+        make_dir_all_os(out_dir, 0o777u32)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, .. } => .Err(std.sys.io(kind, std.path.OsPath.display_safe(out_dir))),
+    }
+    match created {
+        .Ok(_) => (),
+        .Err(error) => {
+            say_err("cannot create gallery output directory ${std.path.OsPath.display_safe(out_dir)}: ${std.sys.IoKind.message(error.kind)}")
+            return 1u8
+        },
+    }
+    let listed: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = list_dir_os(out_dir)
+    match listed {
+        .Ok(entries) => {
+            for entry in entries {
+                if entry.name.ends_with(".png") {
+                    let stale: std.path.OsPath = out_dir.join_str(entry.name)
+                    let removed: Result<(), std.sys.IoError> = try {
+                        remove_existing_os(stale)?
+                        .Ok(())
+                    } catch {
+                        std.sys.IoError { kind, path: failed } => .Err(std.sys.io(kind, failed)),
+                    }
+                    match removed {
+                        .Ok(_) => (),
+                        .Err(error) => {
+                            say_err("cannot remove stale gallery capture ${entry.name}: ${std.sys.IoKind.message(error.kind)}")
+                            return 1u8
+                        },
+                    }
+                }
+            }
+        },
+        .Err(error) => {
+            say_err("cannot list gallery output directory ${std.path.OsPath.display_safe(out_dir)}: ${std.sys.IoKind.message(error.kind)}")
+            return 1u8
+        },
+    }
+    let out_label: str = std.path.OsPath.display_safe(out_dir)
+    let direct_text: Option<str> = try {
+        .Some(out_dir.to_str()?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    let run_text: str = match direct_text {
+        .Some(text) => text.clone(),
+        .None => {
+            let staging: str = std.path.join(stage.work, "gallery-out")
+            let made: Result<(), std.sys.IoError> = try {
+                std.sys.Fs.create_dir_mode(staging, 0o700u32)?
+                .Ok(())
+            } catch {
+                std.sys.IoError { kind, .. } => .Err(std.sys.io(kind, "")),
+            }
+            match made {
+                .Ok(_) => (),
+                .Err(error) => {
+                    say_err("cannot create gallery staging directory: ${std.sys.IoKind.message(error.kind)}")
+                    return 1u8
+                },
+            }
+            staging
+        },
+    }
+    let cc: str = std.sys.Env.var_non_empty("BLOOD_CC") ?? ""
+    let blood_args: [str; 5] = ["test", "procheiro", "-k", "gallery", "--show-output"]
+    let env_set: [(str, str); 4] = [
+        ("PROCHEIRO_GALLERY_OUT", run_text.clone()),
+        ("BLOOD_NO_VERDICT_CACHE", "1"),
+        ("BLOOD_JOBS", "1"),
+        ("BLOOD_CC", cc),
+    ]
+    let command: std.sys.Command = blood_command(blood_args, stage.ws, ISOLATED_ENV_UNSET, env_set)
+    let rc: u8 = if direct_text is .Some(_) {
+        match run_inherited_watched(mut command, watcher, mut stop) {
+            .Ok(value) => value,
+            .Err(error) => {
+                report_process_error("cannot run blood test procheiro", error)
+                return 127u8
+            },
+        }
+    } else {
+        match run_captured_watched(command, watcher, mut stop) {
+            .Ok(result) => {
+                let filtered_stdout: str = replace_display_path(result.stdout, run_text, out_label)
+                let filtered_stderr: str = replace_display_path(result.stderr, run_text, out_label)
+                if !filtered_stdout.is_empty() {
+                    say(filtered_stdout)
+                }
+                if !filtered_stderr.is_empty() {
+                    say_err(filtered_stderr)
+                }
+                result.code
+            },
+            .Err(error) => {
+                report_process_error("cannot run blood test procheiro", error)
+                return 127u8
+            },
+        }
+    }
+    if rc != 0u8 {
+        return rc
+    }
+    if direct_text is .None {
+        let staged_dir: std.path.OsPath = std.path.OsPath.from_str(run_text)
+        let copied: Result<(), std.sys.IoError> = try {
+            copy_staged_gallery_pngs(staged_dir, out_dir)?
+            .Ok(())
+        } catch {
+            std.sys.IoError { kind, .. } => .Err(std.sys.io(kind, out_label)),
+        }
+        match copied {
+            .Ok(_) => (),
+            .Err(error) => {
+                say_err("cannot copy staged gallery captures into ${out_label}: ${std.sys.IoKind.message(error.kind)}")
+                return 1u8
+            },
+        }
+    }
+    let verified: Vec<str> = match procheiro_core.verify_gallery_output_os(out_dir, captures.view_of()) {
+        .Ok(paths) => paths,
+        .Err(error) => {
+            say_err(error.message)
+            return 1u8
+        },
+    }
+    for path in verified {
+        say("${path}\n")
+    }
+    0u8
+}
+
+priv fn build_compositor(
+    repo: str,
+    out: std.path.OsPath,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> u8 needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Signals,
+    std.os.Libc,
+    PosixFs,
+} {
+    if !require_toolchain(.Compositor) {
+        return 2u8
+    }
+    let stage_opt: Option<Stage> = stage_workspace(repo, .Compositor)
+    let .Some(stage) = stage_opt else {
+        return 1u8
+    }
+    defer remove_tree_force_labeled(std.path.OsPath.from_str(stage.work), STAGING_LABEL)
+    match stop_code(watcher, mut stop) {
+        .Ok(.Some(code)) => return code,
+        .Ok(.None) => (),
+        .Err(error) => {
+            report_process_error("cannot read stop signal", error)
+            return 1u8
+        },
+    }
+    let built_path: str = std.path.join(stage.work, "procheiro-compositor")
+    let cc: str = std.sys.Env.var_non_empty("BLOOD_CC") ?? ""
+    let blood_args: [str; 4] = ["build", "procheiro-compositor", "-o", built_path.clone()]
+    let env_set: [(str, str); 1] = [("BLOOD_CC", cc)]
+    let rc: u8 = match run_blood(blood_args, stage.ws, [], env_set, watcher, mut stop) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run blood build procheiro-compositor", error)
+            return 1u8
+        },
+    }
+    if rc != 0u8 {
+        if rc == 130u8 || rc == 143u8 {
+            return rc
+        }
+        say_err("procheiro-compositor build failed")
+        return 1u8
+    }
+    if !is_executable_file(built_path) {
+        say_err("compositor build did not produce an executable")
+        return 1u8
+    }
+    let installed: Result<(), std.sys.IoError> = try {
+        copy_executable_os(std.path.OsPath.from_str(built_path), out)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, .. } => .Err(std.sys.io(kind, std.path.OsPath.display_safe(out))),
+    }
+    match installed {
+        .Ok(_) => (),
+        .Err(error) => {
+            say_err("cannot install procheiro-compositor: ${std.sys.IoKind.message(error.kind)}")
+            return 1u8
+        },
+    }
+    say("procheiro-compositor built: ${std.path.OsPath.display_safe(out)}\n")
+    0u8
+}
+
+priv fn build_normal(
+    repo: str,
+    options: BuildOptions,
+    out: std.path.OsPath,
+    report: BuildReport,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> u8 needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Signals,
+    std.os.Libc,
+    PosixFs,
+} {
+    if !require_toolchain(.Full) {
+        return 2u8
+    }
+    let stage_opt: Option<Stage> = stage_workspace(repo, .Full)
+    let .Some(stage) = stage_opt else {
+        return 1u8
+    }
+    defer remove_tree_force_labeled(std.path.OsPath.from_str(stage.work), STAGING_LABEL)
+    match stop_code(watcher, mut stop) {
+        .Ok(.Some(code)) => return code,
+        .Ok(.None) => (),
+        .Err(error) => {
+            report_process_error("cannot read stop signal", error)
+            return 1u8
+        },
+    }
+    let cc: str = std.sys.Env.var_non_empty("BLOOD_CC") ?? ""
+    let blood_src: str = std.sys.Env.var_non_empty("BLOOD_SRC") ?? ""
+    if options.check || options.verify {
+        say("== health: procheiro workspace=<staging> blood_src=${blood_src}\n")
+        let env_set: [(str, str); 1] = [("BLOOD_CC", cc.clone())]
+        for target in ["procheiro", "procheiro-compositor"] {
+            let check_args: [str; 2] = ["check", target.clone()]
+            let rc: u8 = match run_blood(check_args, stage.ws, [], env_set, watcher, mut stop) {
+                .Ok(value) => value,
+                .Err(error) => {
+                    report_process_error("cannot run blood check ${target}", error)
+                    return 127u8
+                },
+            }
+            if rc != 0u8 {
+                return rc
+            }
+        }
+        for target in ["procheiro", "procheiro-compositor"] {
+            let test_args: [str; 2] = ["test", target.clone()]
+            let rc: u8 = match run_blood(test_args, stage.ws, [], env_set, watcher, mut stop) {
+                .Ok(value) => value,
+                .Err(error) => {
+                    report_process_error("cannot run blood test ${target}", error)
+                    return 127u8
+                },
+            }
+            if rc != 0u8 {
+                return rc
+            }
+        }
+        for target in ["procheiro", "procheiro-compositor"] {
+            let lint_args: [str; 2] = ["lint", target.clone()]
+            let rc: u8 = match run_blood(lint_args, stage.ws, [], env_set, watcher, mut stop) {
+                .Ok(value) => value,
+                .Err(error) => {
+                    report_process_error("cannot run blood lint ${target}", error)
+                    return 127u8
+                },
+            }
+            if rc != 0u8 {
+                return rc
+            }
+        }
+        if options.check {
+            say("procheiro checks ok\n")
+            return 0u8
+        }
+    }
+    let built_path: str = std.path.join(stage.work, "procheiro")
+    let blood_args: [str; 4] = ["build", "procheiro", "-o", built_path.clone()]
+    let env_set: [(str, str); 1] = [("BLOOD_CC", cc)]
+    let build_run: Result<u8, std.sys.IoError> = if report is .Announced {
+        run_blood(blood_args, stage.ws, [], env_set, watcher, mut stop)
+    } else {
+        let cmd: std.sys.Command = blood_command(blood_args, stage.ws, [], env_set)
+        match run_captured_watched(cmd, watcher, mut stop) {
+            .Ok(result) => {
+                if !result.stderr.is_empty() {
+                    say_err(replace_display_path(result.stderr, stage.work, STAGING_LABEL))
+                }
+                .Ok(result.code)
+            },
+            .Err(error) => .Err(error),
+        }
+    }
+    let rc: u8 = match build_run {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run blood build procheiro", error)
+            return 1u8
+        },
+    }
+    if rc != 0u8 {
+        if rc == 130u8 || rc == 143u8 {
+            return rc
+        }
+        say_err("procheiro build failed")
+        return 1u8
+    }
+    if !is_executable_file(built_path) {
+        say_err("procheiro build did not produce an executable")
+        return 1u8
+    }
+    let installed: Result<(), std.sys.IoError> = try {
+        copy_executable_os(std.path.OsPath.from_str(built_path), out)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, .. } => .Err(std.sys.io(kind, std.path.OsPath.display_safe(out))),
+    }
+    match installed {
+        .Ok(_) => (),
+        .Err(error) => {
+            say_err("cannot install procheiro: ${std.sys.IoKind.message(error.kind)}")
+            return 1u8
+        },
+    }
+    if report is .Announced {
+        say("procheiro built: ${std.path.OsPath.display_safe(out)}\n")
+    }
+    0u8
+}
+
+priv fn report_build_arg_error(error: ArgError) needs { std.sys.Stdio } {
+    match error {
+        .Usage => say_err(build_usage()),
+        .Message { message } => {
+            say_err(message)
+            say_err(build_usage())
+        },
+        .Conflict { message } => say_err(message),
+    }
+}
+
+priv fn cmd_build(args: [std.bytes.Bytes]) -> u8 needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Signals,
+    std.os.Libc,
+    PosixFs,
+} {
+    let options: BuildOptions = match parse_build_options(args) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_build_arg_error(error)
+            return 2u8
+        },
+    }
+    if options.help {
+        say(build_usage())
+        return 0u8
+    }
+    let repo_opt: Option<str> = require_repo()
+    let .Some(repo) = repo_opt else {
+        return 2u8
+    }
+    let watcher: std.sys.SignalWatcher = match open_stop_watcher() {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot open signal watcher", error)
+            return 1u8
+        },
+    }
+    defer close_stop_watcher_quiet(move watcher)
+    let stop: StopState = StopState { code: .None }
+    if options.gallery {
+        let out_opt: Option<std.path.OsPath> = gallery_out_path(repo, .None)
+        let .Some(out_dir) = out_opt else {
+            say_err("cannot resolve gallery output directory")
+            return 2u8
+        }
+        return render_gallery(repo, out_dir, watcher, mut stop)
+    }
+    if options.compositor {
+        let out_opt: Option<std.path.OsPath> = resolve_out(options.out, repo, "bin/procheiro-compositor")
+        let .Some(out) = out_opt else {
+            say_err("cannot resolve output path")
+            return 2u8
+        }
+        return build_compositor(repo, out, watcher, mut stop)
+    }
+    let out_opt: Option<std.path.OsPath> = resolve_out(options.out, repo, "bin/procheiro")
+    let .Some(out) = out_opt else {
+        say_err("cannot resolve output path")
+        return 2u8
+    }
+    build_normal(repo, options, out, .Announced, watcher, mut stop)
+}
+
+priv fn cmd_gallery(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Signals,
+    std.os.Libc,
+    PosixFs,
+} {
+    let explicit: Option<std.path.OsPath> = match parse_gallery_out(args) {
+        .Ok(value) => value,
+        .Err(.Usage) => {
+            say_err(gallery_usage().clone())
+            return 2u8
+        },
+        .Err(.Message { message }) => {
+            say_err(message)
+            say_err(gallery_usage().clone())
+            return 2u8
+        },
+        .Err(.Conflict { message }) => {
+            say_err(message)
+            return 2u8
+        },
+    }
+    let out_opt: Option<std.path.OsPath> = gallery_out_path(repo, explicit)
+    let .Some(out_dir) = out_opt else {
+        say_err("cannot resolve gallery output directory")
+        return 2u8
+    }
+    let watcher: std.sys.SignalWatcher = match open_stop_watcher() {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot open signal watcher", error)
+            return 1u8
+        },
+    }
+    defer close_stop_watcher_quiet(move watcher)
+    let stop: StopState = StopState { code: .None }
+    render_gallery(repo, out_dir, watcher, mut stop)
+}
+
+priv fn cmd_check(repo: str, args: [std.bytes.Bytes]) -> u8 needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Signals,
+    std.os.Libc,
+    PosixFs,
+} {
+    if !args.is_empty() {
+        say_err("check accepts no arguments")
+        return 2u8
+    }
+    if !require_blood() {
+        return 2u8
+    }
+    let watcher: std.sys.SignalWatcher = match open_stop_watcher() {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot open signal watcher", error)
+            return 1u8
+        },
+    }
+    defer close_stop_watcher_quiet(move watcher)
+    let stop: StopState = StopState { code: .None }
+    say("== core checks: procheiro-core\n")
+    for verb in ["check", "test", "lint"] {
+        let cmd: std.sys.Command = make_command("blood", [verb.clone()])
+        std.sys.in_dir(mut cmd, repo)
+        let rc: u8 = match run_inherited_watched(mut cmd, watcher, mut stop) {
+            .Ok(value) => value,
+            .Err(error) => {
+                report_process_error("cannot run blood ${verb}", error)
+                return 127u8
+            },
+        }
+        if rc != 0u8 {
+            return rc
+        }
+    }
+    say("== package checks: procheiro\n")
+    let options: BuildOptions = BuildOptions { out: .None, check: true, verify: false, gallery: false, compositor: false, help: false }
+    let out: std.path.OsPath = std.path.OsPath.from_str(std.path.join(repo, "bin/procheiro"))
+    let rc4: u8 = build_normal(repo, options, out, .Announced, watcher, mut stop)
+    if rc4 != 0u8 {
+        return rc4
+    }
+    say("verify ok: core and procheiro checks\n")
+    0u8
+}

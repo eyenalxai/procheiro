@@ -1,8 +1,8 @@
 #!/bin/sh
 # Live Hyprland layer-shell smoke for the Procheiro picker mode.
 #
-# Builds the single procheiro binary in a temporary isolated workspace (BLOOD_SRC
-# and BLOOD_CC from `nix develop`) when PROCHEIRO_BIN is not supplied, opens a fake server socket in a
+# Builds the single procheiro binary in a temporary isolated workspace via
+# `procheiro-dev build` (BLOOD_SRC and BLOOD_CC from `nix develop`) when PROCHEIRO_BIN is not supplied, opens a fake server socket in a
 # temporary runtime directory, launches `procheiro` with no arguments, verifies the layer
 # appears, types into the focused search field with wtype, verifies the search
 # query and Changed event, presses Enter to copy, then runs a second picker to
@@ -12,14 +12,18 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-BUILD_SH="$ROOT/../build.sh"
+PROCHEIRO_REPO_ROOT="${PROCHEIRO_REPO_ROOT:-$(CDPATH= cd -- "$ROOT/../.." && pwd)}"
+export PROCHEIRO_REPO_ROOT
+. "$ROOT/live_smoke_common.sh"
 BLOOD_SRC="${BLOOD_SRC:-}"
 BLOOD_CC="${BLOOD_CC:-}"
 
 command -v hyprctl >/dev/null 2>&1 || { echo "skip: hyprctl unavailable" >&2; exit 2; }
 command -v wtype >/dev/null 2>&1 || { echo "skip: wtype unavailable" >&2; exit 2; }
-command -v python3 >/dev/null 2>&1 || { echo "skip: python3 unavailable" >&2; exit 2; }
 [ -n "${WAYLAND_DISPLAY:-}" ] || { echo "skip: WAYLAND_DISPLAY unset" >&2; exit 2; }
+
+# live_smoke uses procheiro-dev for fake-daemon even when PROCHEIRO_BIN is supplied.
+live_require_build_prerequisites "live smoke" fake-daemon
 
 WORK_BASE="${PROCHEIRO_LIVE_TMP:-${TMPDIR:-/tmp}}"
 mkdir -p "$WORK_BASE"
@@ -28,23 +32,31 @@ RUN="$WORK/run"
 PICKER_PID=0
 FAKE_PID=0
 cleanup() {
-    [ "$PICKER_PID" != 0 ] && kill "$PICKER_PID" 2>/dev/null || true
-    [ "$FAKE_PID" != 0 ] && kill "$FAKE_PID" 2>/dev/null || true
-    [ "$PICKER_PID" != 0 ] && wait "$PICKER_PID" 2>/dev/null || true
-    [ "$FAKE_PID" != 0 ] && wait "$FAKE_PID" 2>/dev/null || true
-    [ -n "$WORK" ] && rm -rf "$WORK"
+    if [ "$PICKER_PID" != 0 ]; then
+        kill "$PICKER_PID" 2>/dev/null || true
+        wait "$PICKER_PID" 2>/dev/null || true
+        PICKER_PID=0
+    fi
+    if [ "$FAKE_PID" != 0 ]; then
+        kill "$FAKE_PID" 2>/dev/null || true
+        wait "$FAKE_PID" 2>/dev/null || true
+        FAKE_PID=0
+    fi
+    if [ -n "$WORK" ]; then
+        rm -rf "$WORK"
+        WORK=""
+    fi
 }
 trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
 mkdir -p "$RUN/procheiro"
 chmod 700 "$RUN" "$RUN/procheiro"
 
-if [ -n "${PROCHEIRO_BIN:-}" ]; then
-    [ -x "$PROCHEIRO_BIN" ] || { echo "PROCHEIRO_BIN is not executable: $PROCHEIRO_BIN" >&2; exit 2; }
-else
+if [ -z "${PROCHEIRO_BIN:-}" ]; then
     PROCHEIRO_BIN="$WORK/procheiro"
     BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="$BLOOD_CC" PROCHEIRO_BUILD_TMP="${PROCHEIRO_BUILD_TMP:-$WORK}" \
-        "$BUILD_SH" -o "$PROCHEIRO_BIN" >/dev/null
+        "$PROCHEIRO_DEV_BIN" build -o "$PROCHEIRO_BIN" >/dev/null
 fi
 
 case "$WAYLAND_DISPLAY" in
@@ -53,7 +65,7 @@ case "$WAYLAND_DISPLAY" in
 esac
 
 LOG="$WORK/fake.log"
-python3 "$ROOT/live_fake_daemon.py" "$RUN/procheiro/procheiro.sock" "$LOG" >"$WORK/fake.out" 2>&1 &
+"$PROCHEIRO_DEV_BIN" fake-daemon "$RUN/procheiro/procheiro.sock" "$LOG" >"$WORK/fake.out" 2>&1 &
 FAKE_PID=$!
 i=0
 while [ "$i" -lt 50 ]; do

@@ -1,0 +1,313 @@
+/// Single owner for picker gallery manifest parsing, PNG header validation, and
+/// rendered output verification. Shared by the Blood developer tool, gallery
+/// rendering tests, and copy-inventory tests.
+namespace procheiro_core
+
+/// Repository-relative manifest path used by gallery runs from a workspace root.
+pub const GALLERY_MANIFEST_REL_PATH: str = "procheiro/picker/gallery_manifest.tsv"
+
+/// Categories of gallery manifest and rendered-output validation failures.
+@derive(Copy, std.Eq, std.Show)
+pub enum GalleryError.Kind {
+    ManifestMissing
+    ManifestMalformed
+    ManifestEmpty
+    InvalidWidth
+    ZeroWidth
+    InvalidHeight
+    ZeroHeight
+    InvalidScale
+    OutputDirMissing
+    OutputCountMismatch
+    MissingCapture
+    UnreadablePng
+    DimensionMismatch
+    UnexpectedCapture
+}
+
+/// Gallery validation failure with a typed kind and shell-compatible diagnostic.
+@derive(std.Eq, Show)
+pub struct GalleryError {
+    pub kind: GalleryError.Kind
+    pub message: str
+}
+
+/// One gallery capture entry from the manifest.
+@derive(std.Eq, Show)
+pub struct GalleryCapture {
+    pub name: str
+    pub width: u32
+    pub height: u32
+    pub scale: u32
+    pub fixture: str
+}
+
+@derive(Copy)
+priv enum PositiveParse {
+    Ok { priv value: u32 }
+    NonDigit
+    Zero
+    TooLarge
+}
+
+priv fn parse_positive_u32(raw: str) -> PositiveParse {
+    if raw.is_empty() {
+        return PositiveParse.NonDigit
+    }
+    let value: u64 = 0u64
+    for i in 0..raw.len() {
+        let c: u8 = raw.byte(i)
+        if c < 48u8 || c > 57u8 {
+            return PositiveParse.NonDigit
+        }
+        let digit: u64 = (c - 48u8).to_u64()
+        if value > (4294967295u64 - digit) / 10u64 {
+            return PositiveParse.TooLarge
+        }
+        value = value * 10u64 + digit
+    }
+    if value == 0u64 {
+        return PositiveParse.Zero
+    }
+    PositiveParse.Ok { value: value.to_u32() }
+}
+
+/// Parses and validates one manifest line set, returning shell-compatible diagnostics
+/// on malformed entries, bad widths/heights, or unsupported scales.
+pub fn validate_gallery_manifest_text(text: str) -> Result<Vec<GalleryCapture>, GalleryError> {
+    let captures: Vec<GalleryCapture> = Vec.with_capacity<GalleryCapture>(32u64)
+    for raw in text.lines() {
+        let line: str = raw.trim()
+        if line.is_empty() || line.starts_with("#") {
+            continue
+        }
+        let parts: Vec<str> = std.text.split_whitespace(line)
+        if parts.len() != 5u64 {
+            return .Err(GalleryError { kind: .ManifestMalformed, message: "gallery manifest malformed entry: ${line}" })
+        }
+        let name: str = parts[0u64]
+        let width_raw: str = parts[1u64]
+        let height_raw: str = parts[2u64]
+        let scale_raw: str = parts[3u64]
+        let fixture: str = parts[4u64]
+        let width: u32 = match parse_positive_u32(width_raw) {
+            .Ok { value } => value,
+            .NonDigit => return .Err(GalleryError { kind: .InvalidWidth, message: "gallery manifest invalid width for ${name}: ${width_raw}" }),
+            .Zero => return .Err(GalleryError { kind: .ZeroWidth, message: "gallery manifest width must be positive for ${name}" }),
+            .TooLarge => return .Err(GalleryError { kind: .InvalidWidth, message: "gallery manifest invalid width for ${name}: ${width_raw}" }),
+        }
+        let height: u32 = match parse_positive_u32(height_raw) {
+            .Ok { value } => value,
+            .NonDigit => return .Err(GalleryError { kind: .InvalidHeight, message: "gallery manifest invalid height for ${name}: ${height_raw}" }),
+            .Zero => return .Err(GalleryError { kind: .ZeroHeight, message: "gallery manifest height must be positive for ${name}" }),
+            .TooLarge => return .Err(GalleryError { kind: .InvalidHeight, message: "gallery manifest invalid height for ${name}: ${height_raw}" }),
+        }
+        let scale: u32 = if scale_raw == "1" {
+            1u32
+        } else if scale_raw == "2" {
+            2u32
+        } else {
+            return .Err(GalleryError { kind: .InvalidScale, message: "gallery manifest invalid scale for ${name}: ${scale_raw}" })
+        }
+        if name.is_empty() || fixture.is_empty() {
+            return .Err(GalleryError { kind: .ManifestMalformed, message: "gallery manifest malformed entry: ${line}" })
+        }
+        captures.push(GalleryCapture {
+            name: name.clone()
+            width
+            height
+            scale
+            fixture: fixture.clone()
+        })
+    }
+    .Ok(move captures)
+}
+
+/// Parses the manifest, returning `None` for malformed entries. Comments and blank
+/// lines are skipped; an empty document yields an empty capture list.
+pub fn parse_gallery_manifest(text: str) -> Option<Vec<GalleryCapture>> {
+    match validate_gallery_manifest_text(text) {
+        .Ok(captures) => .Some(move captures),
+        .Err(error) => {
+            let _ = error
+            .None
+        },
+    }
+}
+
+/// Reads and validates a gallery manifest path. Missing, malformed, or empty manifests
+/// produce a diagnostic matching the former shell validator.
+pub fn load_gallery_manifest_at(path: str) -> Result<Vec<GalleryCapture>, GalleryError> needs { std.sys.Fs } {
+    let text: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => return .Err(GalleryError { kind: .ManifestMissing, message: "gallery manifest missing: ${path}" }),
+        std.Malformed { .. } => return .Err(GalleryError { kind: .ManifestMalformed, message: "gallery manifest malformed entry: ${path}" }),
+    }
+    let captures: Vec<GalleryCapture> = match validate_gallery_manifest_text(text) {
+        .Ok(value) => value,
+        .Err(error) => return .Err(error),
+    }
+    if captures.is_empty() {
+        return .Err(GalleryError { kind: .ManifestEmpty, message: "gallery manifest has no captures: ${path}" })
+    }
+    .Ok(move captures)
+}
+
+/// Option-returning manifest load for gallery/copy tests, derived from the typed loader.
+pub fn load_gallery_manifest_option(path: str) -> Option<Vec<GalleryCapture>> needs { std.sys.Fs } {
+    match load_gallery_manifest_at(path) {
+        .Ok(captures) => .Some(move captures),
+        .Err(error) => {
+            let _ = error
+            .None
+        },
+    }
+}
+
+/// Reads PNG signature and IHDR dimensions, rejecting truncated or non-IHDR headers.
+pub fn png_dimensions(bytes: [u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 24u64 {
+        return .None
+    }
+    let signature: [u8; 8] = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8]
+    for i in 0..8u64 {
+        if bytes[i] != signature[i] {
+            return .None
+        }
+    }
+    if bytes[8u64] != 0u8 || bytes[9u64] != 0u8 || bytes[10u64] != 0u8 || bytes[11u64] != 13u8 {
+        return .None
+    }
+    if bytes[12u64] != 73u8 || bytes[13u64] != 72u8 || bytes[14u64] != 68u8 || bytes[15u64] != 82u8 {
+        return .None
+    }
+    let width: u32 = std.bytes.load_u32_be(bytes, 16u64)
+    let height: u32 = std.bytes.load_u32_be(bytes, 20u64)
+    if width == 0u32 || height == 0u32 {
+        return .None
+    }
+    .Some((width, height))
+}
+
+/// Reads PNG dimensions from a file path. Missing or malformed files yield `None`.
+pub fn read_png_dimensions(path: str) -> Option<(u32, u32)> needs { std.sys.Fs } {
+    let bytes: Vec<u8> = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    png_dimensions(bytes.view_of())
+}
+
+priv fn capture_file_named(captures: [GalleryCapture], file_name: str) -> bool {
+    for capture in captures {
+        if "${capture.name}.png" == file_name {
+            return true
+        }
+    }
+    false
+}
+
+priv fn list_dir_os(dir: std.path.OsPath) -> Result<Vec<std.sys.DirEntry>, std.sys.IoError> needs { std.os.Libc } {
+    let label: str = std.path.OsPath.display_safe(dir)
+    let failed_code: i32 = 0i32
+    let entries: Vec<std.sys.DirEntry> = Vec.new<std.sys.DirEntry>()
+    let ok: bool = try {
+        let opened: std.os.DirFd = std.os.DirFd.open_path_bytes(dir.view_of(), true)?
+        defer std.os.DirFd.close_quiet(move opened)
+        entries = opened.list_dir()?
+        true
+    } catch {
+        std.os.Errno { code } => {
+            failed_code = code
+            false
+        },
+    }
+    if ok {
+        entries.sort_by(|a: std.sys.DirEntry, b: std.sys.DirEntry| -> std.Ordering {
+            a.name.cmp(b.name)
+        })
+        .Ok(move entries)
+    } else {
+        .Err(std.sys.io_of(failed_code, label))
+    }
+}
+
+/// Verifies every manifest capture exists as a readable PNG with exactly
+/// `width * scale` by `height * scale` pixels, rejects missing/extra/malformed files,
+/// and returns the sorted display-safe path list in stable order. Lossless
+/// `OsPath` output directories support non-UTF-8 paths.
+pub fn verify_gallery_output_os(
+    out_dir: std.path.OsPath,
+    captures: [GalleryCapture],
+) -> Result<Vec<str>, GalleryError> needs { std.sys.Fs, std.os.Libc } {
+    let dir_label: str = std.path.OsPath.display_safe(out_dir)
+    let dir_exists: bool = try {
+        let stat: std.sys.Stat = std.sys.Fs.stat_follow_os(out_dir)?
+        stat.kind is std.sys.FileKind.Dir
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !dir_exists {
+        return .Err(GalleryError { kind: .OutputDirMissing, message: "gallery output directory missing: ${dir_label}" })
+    }
+    let entries: Vec<std.sys.DirEntry> = match list_dir_os(out_dir) {
+        .Ok(value) => value,
+        .Err(_) => return .Err(GalleryError { kind: .OutputDirMissing, message: "gallery output directory missing: ${dir_label}" }),
+    }
+    let png_names: Vec<str> = Vec.new<str>()
+    for entry in entries {
+        if entry.name.ends_with(".png") {
+            png_names.push(entry.name.clone())
+        }
+    }
+    if png_names.len() != captures.len() {
+        return .Err(GalleryError { kind: .OutputCountMismatch, message: "gallery produced ${png_names.len()} PNGs, expected ${captures.len()} from manifest" })
+    }
+    let sorted_paths: Vec<str> = Vec.with_capacity<str>(captures.len())
+    for capture in captures {
+        let name: str = capture.name.clone()
+        let path: std.path.OsPath = out_dir.join_str("${name}.png")
+        let path_label: str = std.path.OsPath.display_safe(path)
+        let regular: bool = try {
+            let stat: std.sys.Stat = std.sys.Fs.stat_follow_os(path)?
+            stat.kind is std.sys.FileKind.File
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !regular {
+            return .Err(GalleryError { kind: .MissingCapture, message: "gallery missing manifest capture: ${name} (${path_label})" })
+        }
+        let bytes: Vec<u8> = try {
+            std.sys.Fs.read_os(path)?
+        } catch {
+            std.sys.IoError { .. } => return .Err(GalleryError { kind: .UnreadablePng, message: "gallery capture ${name} is not a readable PNG: ${path_label}" }),
+        }
+        let dimensions: (u32, u32) = match png_dimensions(bytes.view_of()) {
+            .Some(value) => value,
+            .None => return .Err(GalleryError { kind: .UnreadablePng, message: "gallery capture ${name} is not a readable PNG: ${path_label}" }),
+        }
+        let expected_width: u64 = capture.width.to_u64() * capture.scale.to_u64()
+        let expected_height: u64 = capture.height.to_u64() * capture.scale.to_u64()
+        if dimensions.0.to_u64() != expected_width || dimensions.1.to_u64() != expected_height {
+            return .Err(GalleryError {
+                kind: .DimensionMismatch
+                message: "gallery capture ${name} is ${dimensions.0}x${dimensions.1}, expected ${expected_width}x${expected_height} for ${capture.width}x${capture.height} Scale${capture.scale}x"
+            })
+        }
+        sorted_paths.push(path_label)
+    }
+    for png_name in png_names {
+        if !capture_file_named(captures, png_name) {
+            return .Err(GalleryError { kind: .UnexpectedCapture, message: "gallery produced unexpected capture: ${png_name}" })
+        }
+    }
+    sorted_paths.sort()
+    .Ok(move sorted_paths)
+}
+
+/// UTF-8 path wrapper around [[verify_gallery_output_os]].
+pub fn verify_gallery_output(out_dir: str, captures: [GalleryCapture]) -> Result<Vec<str>, GalleryError> needs { std.sys.Fs, std.os.Libc } {
+    verify_gallery_output_os(std.path.OsPath.from_str(out_dir), captures)
+}

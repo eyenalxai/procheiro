@@ -1,0 +1,617 @@
+/// Filesystem probes, text helpers, recursive copy/cleanup, permissions, and executable install.
+namespace procheiro_dev
+
+priv extern service PosixFs {
+    fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod"
+    fn readlink(path: std.ffi.CStr, mut buf: [u8]) -> i64 fails { std.os.Errno } = "readlink"
+    fn symlink(target: std.ffi.CStr, link: std.ffi.CStr) -> i32 fails { std.os.Errno } = "symlink"
+}
+
+/// Whether a recursive copy keeps or skips `.blood` staging directories.
+@derive(Copy)
+priv enum BloodDirs {
+    Include
+    Skip
+}
+
+priv fn chmod_os(path: std.path.OsPath, mode: u32) -> Result<(), std.sys.IoError> needs { PosixFs } {
+    let label: str = std.path.OsPath.display_safe(path)
+    provide { std.mem.Arena } {
+        let c_path: std.ffi.CStr = try {
+            std.ffi.CStr.from_bytes(path.view_of())?
+        } catch {
+            std.Malformed { .. } => return .Err(std.sys.io_of(std.os.EINVAL, label)),
+        }
+        let failed_code: i32 = 0i32
+        let ok: bool = try {
+            let _ = PosixFs.chmod(c_path, mode)?
+            true
+        } catch {
+            std.os.Errno { code } => {
+                failed_code = code
+                false
+            },
+        }
+        if ok { .Ok(()) } else { .Err(std.sys.io_of(failed_code, label)) }
+    }
+}
+
+priv fn chmod_path(path: str, mode: u32) needs { PosixFs } fails { std.sys.IoError } {
+    match chmod_os(std.path.OsPath.from_str(path), mode) {
+        .Ok(_) => (),
+        .Err(error) => fail error,
+    }
+}
+
+priv fn chmod_path_os(path: std.path.OsPath, mode: u32) needs { PosixFs } fails { std.sys.IoError } {
+    match chmod_os(path, mode) {
+        .Ok(_) => (),
+        .Err(error) => fail error,
+    }
+}
+
+priv fn stat_follow_os_optional(path: std.path.OsPath) -> Result<Option<std.sys.Stat>, std.sys.IoError> needs { std.sys.Fs } {
+    try {
+        .Ok(.Some(std.sys.Fs.stat_follow_os(path)?))
+    } catch {
+        std.sys.IoError { kind, path: failed } => if kind is std.sys.IoKind.NotFound {
+            .Ok(.None)
+        } else {
+            .Err(std.sys.io(kind, failed))
+        },
+    }
+}
+
+priv fn stat_os_optional(path: std.path.OsPath) -> Result<Option<std.sys.Stat>, std.sys.IoError> needs { std.sys.Fs } {
+    try {
+        .Ok(.Some(std.sys.Fs.stat_os(path)?))
+    } catch {
+        std.sys.IoError { kind, path: failed } => if kind is std.sys.IoKind.NotFound {
+            .Ok(.None)
+        } else {
+            .Err(std.sys.io(kind, failed))
+        },
+    }
+}
+
+priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    let st_opt: Option<std.sys.Stat> = try {
+        stat_follow_os_optional(std.path.OsPath.from_str(path))?
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    match st_opt {
+        .Some(st) => st.kind is std.sys.FileKind.File,
+        .None => false,
+    }
+}
+
+priv fn dir_exists(path: str) -> bool needs { std.sys.Fs } {
+    let st_opt: Option<std.sys.Stat> = try {
+        stat_follow_os_optional(std.path.OsPath.from_str(path))?
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    match st_opt {
+        .Some(st) => st.kind is std.sys.FileKind.Dir,
+        .None => false,
+    }
+}
+
+priv fn is_executable_file(path: str) -> bool needs { std.sys.Fs } {
+    let st_opt: Option<std.sys.Stat> = try {
+        stat_follow_os_optional(std.path.OsPath.from_str(path))?
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    match st_opt {
+        .Some(stat) => stat.kind is std.sys.FileKind.File && (stat.mode.to_u64() & 0o111u64) != 0u64,
+        .None => false,
+    }
+}
+
+priv fn is_socket_path(path: str) -> bool needs { std.sys.Fs } {
+    let st_opt: Option<std.sys.Stat> = try {
+        stat_os_optional(std.path.OsPath.from_str(path))?
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    match st_opt {
+        .Some(stat) => (stat.mode.to_u64() & 0o170000u64) == 0o140000u64,
+        .None => false,
+    }
+}
+
+priv fn binary_available(name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    match std.sys.which(name, std.sys.WhichMode.BinaryOnly) {
+        .Some(_) => true,
+        .None => false,
+    }
+}
+
+/// Typed failure from reading a text file with diagnostics preserved.
+@derive(std.Eq, Show)
+priv enum TextReadError {
+    Io { priv kind: std.sys.IoKind, priv path: str }
+    Malformed { priv path: str }
+}
+
+priv fn text_read_error_cause(error: TextReadError) -> str {
+    match error {
+        TextReadError.Io { kind, .. } => std.sys.IoKind.message(kind),
+        TextReadError.Malformed { .. } => "invalid UTF-8 text",
+    }
+}
+
+priv fn text_read_error_message(error: TextReadError) -> str {
+    match error {
+        TextReadError.Io { kind, path } => "${std.sys.IoKind.message(kind)} (${path})",
+        TextReadError.Malformed { path } => "invalid UTF-8 text (${path})",
+    }
+}
+
+priv fn read_text_checked(path: str) -> Result<str, TextReadError> needs { std.sys.Fs } {
+    try {
+        .Ok(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { kind, path: failed } => .Err(TextReadError.Io { kind, path: failed }),
+        std.Malformed { .. } => .Err(TextReadError.Malformed { path: path.clone() }),
+    }
+}
+
+priv fn read_text_optional_checked(path: str) -> Result<Option<str>, TextReadError> needs { std.sys.Fs } {
+    try {
+        .Ok(.Some(std.sys.Fs.read_text(path)?))
+    } catch {
+        std.sys.IoError { kind, path: failed } => if kind is std.sys.IoKind.NotFound {
+            .Ok(.None)
+        } else {
+            .Err(TextReadError.Io { kind, path: failed })
+        },
+        std.Malformed { .. } => .Err(TextReadError.Malformed { path: path.clone() }),
+    }
+}
+
+priv fn file_contains_checked(path: str, needle: str) -> Result<bool, TextReadError> needs { std.sys.Fs } {
+    match read_text_checked(path) {
+        .Ok(text) => .Ok(text.contains(needle)),
+        .Err(error) => .Err(error),
+    }
+}
+
+priv fn write_text_file(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        std.sys.write_text(path, text)?
+    } catch {
+        std.sys.IoError { kind, path: failed } => fail std.sys.io(kind, failed),
+    }
+}
+
+priv fn write_bytes_file(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        std.sys.Fs.write(path, bytes)?
+    } catch {
+        std.sys.IoError { kind, path: failed } => fail std.sys.io(kind, failed),
+    }
+}
+
+/// Creates `path` and missing parents with permission bits `mode` masked by umask.
+priv fn make_dir_all_os(path: std.path.OsPath, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path.is_empty() {
+        return
+    }
+    let existing: Option<std.sys.Stat> = try {
+        stat_follow_os_optional(path)?
+    } catch {
+        std.sys.IoError { kind, path: failed } => fail std.sys.io(kind, failed),
+    }
+    if existing is .Some(stat) {
+        if stat.kind is std.sys.FileKind.Dir {
+            return
+        }
+        fail std.sys.io(std.sys.IoKind.Exists, std.path.OsPath.display_safe(path))
+    }
+    if path.parent() is .Some(parent_bytes) && parent_bytes.len > 0u64 {
+        let parent: std.path.OsPath = std.path.OsPath.from_bytes(parent_bytes)
+        try {
+            make_dir_all_os(parent, mode)?
+        } catch {
+            std.sys.IoError { kind, path: failed } => fail std.sys.io(kind, failed),
+        }
+    }
+    let created: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.create_dir_mode_os(path, mode)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, path: failed } => if kind is std.sys.IoKind.Exists {
+            .Ok(())
+        } else {
+            .Err(std.sys.io(kind, failed))
+        },
+    }
+    match move created {
+        .Ok(_) => (),
+        .Err(error) => fail error,
+    }
+}
+
+/// Lists every child of `dir` as lossless `OsPath` values, preserving non-UTF-8 names.
+priv fn list_dir_children_os(
+    dir: std.path.OsPath,
+) -> Result<Vec<std.path.OsPath>, std.sys.IoError> needs { std.os.Libc } {
+    let label: str = std.path.OsPath.display_safe(dir)
+    let opened: Result<std.os.DirFd, std.sys.IoError> = try {
+        .Ok(std.os.DirFd.open_path_bytes(dir.view_of(), true)?)
+    } catch {
+        std.os.Errno { code } => .Err(std.sys.io_of(code, label)),
+    }
+    let fd: std.os.DirFd = match move opened {
+        .Ok(value) => value,
+        .Err(error) => return .Err(error),
+    }
+    defer std.os.DirFd.close_quiet(move fd)
+    let children: Vec<std.path.OsPath> = Vec.new<std.path.OsPath>()
+    let buf: std.bytes.Bytes = std.bytes.Bytes.zeroed(8192u64)
+    let cursor: std.os.DirCursor = std.os.DirCursor.new()
+    let reading: bool = true
+    while reading {
+        let next: Result<Option<std.os.RawDirent>, std.sys.IoError> = try {
+            .Ok(cursor.next(fd, mut buf, 8192u64)?)
+        } catch {
+            std.os.Errno { code } => .Err(std.sys.io_of(code, label)),
+        }
+        match move next {
+            .Ok(.Some(entry)) => {
+                let name: [u8] = buf.view_range(entry.name_off, entry.name_off + entry.name_len)
+                children.push(dir.join(name))
+            },
+            .Ok(.None) => reading = false,
+            .Err(error) => return .Err(error.clone()),
+        }
+    }
+    .Ok(move children)
+}
+
+/// Copies `from` to `to` with permission bits `mode` masked by umask.
+priv fn copy_file_os(from: std.path.OsPath, to: std.path.OsPath) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes: Vec<u8> = try {
+        std.sys.Fs.read_os(from)?
+    } catch {
+        std.sys.IoError { kind, path: failed } => fail std.sys.io(kind, failed),
+    }
+    let fd: std.os.Fd = try {
+        std.sys.Fs.open_mode_os(to, std.sys.OpenHow.ReadWriteCreateTrunc, 0o666u32)?
+    } catch {
+        std.sys.IoError { kind, path: failed } => fail std.sys.io(kind, failed),
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    try {
+        std.sys.Fs.write_all(fd, bytes.view_of())?
+    } catch {
+        std.sys.IoError { kind, path: failed } => fail std.sys.io(kind, failed),
+    }
+}
+
+priv fn read_link_bytes_os(path: std.path.OsPath) -> Vec<u8> needs { PosixFs } fails { std.sys.IoError } {
+    let label: str = std.path.OsPath.display_safe(path)
+    provide { std.mem.Arena } {
+        let c_path: std.ffi.CStr = try {
+            std.ffi.CStr.from_bytes(path.view_of())?
+        } catch {
+            std.Malformed { .. } => fail std.sys.io_of(std.os.EINVAL, label),
+        }
+        loop (cap: u64 = 256u64) {
+            let buf: [u8] = std.slice.new<u8>(cap, 0u8)
+            let got: Result<u64, std.os.Errno> = try {
+                .Ok(PosixFs.readlink(c_path, mut buf)?.to_u64())
+            } catch {
+                std.os.Errno { code } => .Err(std.os.Errno { code }),
+            }
+            match got {
+                .Ok(n) => if n >= cap {
+                    if cap >= 1048576u64 {
+                        fail std.sys.io_of(std.os.ENAMETOOLONG, label)
+                    }
+                    continue(cap * 2u64)
+                } else {
+                    let out: Vec<u8> = Vec.with_capacity<u8>(n)
+                    for i in 0..n {
+                        out.push(buf[i])
+                    }
+                    break out
+                },
+                .Err(error) => if error.code == std.os.EINTR {
+                    continue(cap)
+                } else {
+                    fail std.sys.io_of(error.code, label)
+                },
+            }
+        }
+    }
+}
+
+priv fn symlink_os(target: [u8], link: std.path.OsPath) needs { PosixFs } fails { std.sys.IoError } {
+    let label: str = std.path.OsPath.display_safe(link)
+    provide { std.mem.Arena } {
+        let c_target: std.ffi.CStr = try {
+            std.ffi.CStr.from_bytes(target)?
+        } catch {
+            std.Malformed { .. } => fail std.sys.io_of(std.os.EINVAL, label),
+        }
+        let c_link: std.ffi.CStr = try {
+            std.ffi.CStr.from_bytes(link.view_of())?
+        } catch {
+            std.Malformed { .. } => fail std.sys.io_of(std.os.EINVAL, label),
+        }
+        try {
+            let _ = PosixFs.symlink(c_target, c_link)?
+        } catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, label),
+        }
+    }
+}
+
+priv fn copy_tree(
+    src: std.path.OsPath,
+    dst: std.path.OsPath,
+    blood_dirs: BloodDirs,
+) needs { std.sys.Fs, std.os.Libc, PosixFs } fails { std.sys.IoError } {
+    let stat: std.sys.Stat = std.sys.Fs.stat_os(src)?
+    match stat.kind {
+        .Dir => {
+            std.sys.Fs.create_dir_mode_os(dst, 0o700u32)?
+            for child in list_dir_children_os(src)? {
+                let name_opt: Option<[u8]> = child.file_name()
+                let .Some(name_bytes) = name_opt else {
+                    fail std.sys.io(std.sys.IoKind.Invalid, child.display_safe())
+                }
+                if blood_dirs is .Skip && std.bytes.eq(name_bytes, ".blood") {
+                    continue
+                }
+                copy_tree(child, dst.join(name_bytes), blood_dirs)?
+            }
+        },
+        .File => {
+            let bytes: Vec<u8> = std.sys.Fs.read_os(src)?
+            let fd: std.os.Fd = std.sys.Fs.open_mode_os(dst, std.sys.OpenHow.ReadWriteCreateTrunc, 0o600u32)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, bytes.view_of())?
+            let mode_bits: u32 = (stat.mode.to_u64() & 0o777u64).to_u32()
+            chmod_path_os(dst, mode_bits)?
+        },
+        .Symlink => {
+            let target: Vec<u8> = read_link_bytes_os(src)?
+            symlink_os(target.view_of(), dst)?
+        },
+        .Other => (),
+    }
+}
+
+/// Adds owner access bits to a tree so unreadable entries can be inspected and removed.
+priv fn chmod_tree_writable(
+    path: std.path.OsPath,
+) needs { std.sys.Fs, std.os.Libc, PosixFs } fails { std.sys.IoError } {
+    let stat_opt: Option<std.sys.Stat> = stat_os_optional(path)?
+    let .Some(stat) = stat_opt else {
+        return
+    }
+    if stat.kind is std.sys.FileKind.Symlink || stat.kind is std.sys.FileKind.Other {
+        return
+    }
+    let mode: u64 = stat.mode.to_u64() & 0o777u64
+    if stat.kind is std.sys.FileKind.Dir {
+        if (mode & 0o700u64) != 0o700u64 {
+            chmod_path_os(path, (mode | 0o700u64).to_u32())?
+        }
+        for child in list_dir_children_os(path)? {
+            chmod_tree_writable(child)?
+        }
+    } else if (mode & 0o200u64) == 0u64 {
+        chmod_path_os(path, (mode | 0o200u64).to_u32())?
+    }
+}
+
+priv fn remove_tree_os(
+    path: std.path.OsPath,
+) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let stat_opt: Option<std.sys.Stat> = stat_os_optional(path)?
+    let .Some(stat) = stat_opt else {
+        return
+    }
+    if stat.kind is std.sys.FileKind.Dir {
+        for child in list_dir_children_os(path)? {
+            remove_tree_os(child)?
+        }
+    }
+    std.sys.Fs.remove_os(path)?
+}
+
+priv fn cleanup_failure_path(root: std.path.OsPath, label: str, failed: str) -> str {
+    let root_text: str = root.display_safe()
+    if failed == root_text {
+        return label.clone()
+    }
+    if failed.starts_with(root_text) && failed.len() > root_text.len() {
+        let sep: u8 = failed.byte(root_text.len())
+        if sep == 47u8 || sep == 92u8 {
+            let suffix: str = failed[root_text.len() + 1u64..failed.len()].clone()
+            return "${label}/${suffix}"
+        }
+    }
+    failed.clone()
+}
+
+/// Best-effort recursive cleanup that reports permission or removal failures under
+/// logical `label`, keeping temporary workspace paths out of diagnostics.
+priv fn remove_tree_force_labeled(
+    path: std.path.OsPath,
+    label: str,
+) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, PosixFs } {
+    let adjusted: Result<(), std.sys.IoError> = try {
+        chmod_tree_writable(path)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, path: failed } => .Err(std.sys.io(kind, failed)),
+    }
+    match adjusted {
+        .Ok(_) => (),
+        .Err(error) => say_err("procheiro-dev: cleanup warning: cannot make ${label} writable: ${std.sys.IoKind.message(error.kind)} (${cleanup_failure_path(path, label, error.path)})"),
+    }
+    let removed: Result<(), std.sys.IoError> = try {
+        remove_tree_os(path)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, path: failed } => .Err(std.sys.io(kind, failed)),
+    }
+    match removed {
+        .Ok(_) => (),
+        .Err(error) => say_err("procheiro-dev: cleanup warning: cannot remove ${label}: ${std.sys.IoKind.message(error.kind)} (${cleanup_failure_path(path, label, error.path)})"),
+    }
+}
+
+/// Best-effort recursive cleanup that reports permission or removal failures.
+priv fn remove_tree_force(
+    path: std.path.OsPath,
+) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, PosixFs } {
+    remove_tree_force_labeled(path, path.display_safe())
+}
+
+priv fn remove_existing_os(path: std.path.OsPath) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let removed: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.remove_os(path)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, path: failed } => if kind is std.sys.IoKind.NotFound {
+            .Ok(())
+        } else {
+            .Err(std.sys.io(kind, failed))
+        },
+    }
+    match removed {
+        .Ok(_) => (),
+        .Err(error) => fail error,
+    }
+}
+
+priv fn remove_path_os_best_effort(
+    path: std.path.OsPath,
+) needs { std.sys.Fs, std.sys.Stdio } {
+    let removed: Result<(), std.sys.IoError> = try {
+        remove_existing_os(path)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, path: failed } => .Err(std.sys.io(kind, failed)),
+    }
+    match removed {
+        .Ok(_) => (),
+        .Err(error) => say_err("procheiro-dev: cleanup warning: cannot remove ${path.display_safe()}: ${std.sys.IoKind.message(error.kind)} (${error.path})"),
+    }
+}
+
+priv fn remove_path_best_effort(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    remove_path_os_best_effort(std.path.OsPath.from_str(path))
+}
+
+/// Copies `src` to `dst`, preserving `src`'s permission bits.
+priv fn copy_file_preserving_mode_os(
+    src: std.path.OsPath,
+    dst: std.path.OsPath,
+) needs { std.sys.Fs, PosixFs } fails { std.sys.IoError } {
+    let stat: std.sys.Stat = try {
+        std.sys.Fs.stat_follow_os(src)?
+    } catch {
+        std.sys.IoError { kind, path: failed } => fail std.sys.io(kind, failed),
+    }
+    let mode: u32 = (stat.mode.to_u64() & 0o777u64).to_u32()
+    let bytes: Vec<u8> = try {
+        std.sys.Fs.read_os(src)?
+    } catch {
+        std.sys.IoError { kind, path: failed } => fail std.sys.io(kind, failed),
+    }
+    try {
+        remove_existing_os(dst)?
+    } catch {
+        std.sys.IoError { kind, path: failed } => fail std.sys.io(kind, failed),
+    }
+    let fd: std.os.Fd = try {
+        std.sys.Fs.open_mode_os(dst, std.sys.OpenHow.ReadWriteCreateTrunc, mode)?
+    } catch {
+        std.sys.IoError { kind, path: failed } => fail std.sys.io(kind, failed),
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    try {
+        std.sys.Fs.write_all(fd, bytes.view_of())?
+    } catch {
+        std.sys.IoError { kind, path: failed } => fail std.sys.io(kind, failed),
+    }
+    try {
+        chmod_path_os(dst, mode)?
+    } catch {
+        std.sys.IoError { kind, path: failed } => fail std.sys.io(kind, failed),
+    }
+}
+
+/// Installs `src` at `dst`, falling back from rename to copy+unlink across filesystems.
+priv fn install_file_os(
+    src: std.path.OsPath,
+    dst: std.path.OsPath,
+) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let renamed: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.rename_os(src, dst)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, path: failed } => .Err(std.sys.io(kind, failed)),
+    }
+    match renamed {
+        .Ok(_) => (),
+        .Err(error) => {
+            let cross_device: bool = if error.kind is std.sys.IoKind.Other { code } {
+                code == std.os.EXDEV
+            } else {
+                false
+            }
+            if cross_device {
+                remove_existing_os(dst)?
+                copy_file_os(src, dst)?
+                remove_existing_os(src)?
+            } else {
+                fail error
+            }
+        },
+    }
+}
+
+priv fn copy_executable_os(src: std.path.OsPath, dst: std.path.OsPath) needs { std.sys.Fs, PosixFs } fails { std.sys.IoError } {
+    if dst.parent() is .Some(parent_bytes) && parent_bytes.len > 0u64 {
+        let parent: std.path.OsPath = std.path.OsPath.from_bytes(parent_bytes)
+        try {
+            make_dir_all_os(parent, 0o777u32)?
+        } catch {
+            std.sys.IoError { kind, path: failed } => fail std.sys.io(kind, failed),
+        }
+    }
+    try {
+        remove_existing_os(dst)?
+    } catch {
+        std.sys.IoError { kind, path: failed } => fail std.sys.io(kind, failed),
+    }
+    try {
+        copy_file_os(src, dst)?
+    } catch {
+        std.sys.IoError { kind, path: failed } => fail std.sys.io(kind, failed),
+    }
+    try {
+        chmod_path_os(dst, 0o755u32)?
+    } catch {
+        std.sys.IoError { kind, path: failed } => fail std.sys.io(kind, failed),
+    }
+}
+
+priv fn file_nonempty_checked(path: str) -> Result<bool, std.sys.IoError> needs { std.sys.Fs } {
+    try {
+        let stat: std.sys.Stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        .Ok(stat.kind is std.sys.FileKind.File && stat.len > 0u64)
+    } catch {
+        std.sys.IoError { kind, path: failed } => .Err(std.sys.io(kind, failed)),
+    }
+}

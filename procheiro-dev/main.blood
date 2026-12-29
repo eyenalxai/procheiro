@@ -1,0 +1,87 @@
+/// Procheiro developer tool entry and subcommand dispatch.
+namespace procheiro_dev
+
+priv fn usage() -> str {
+    "usage: procheiro-dev [check|build|gallery|headless|preview|fake-daemon] [args]\n  check (default)       run core and isolated package check/test/lint\n  build [ARGS...]       build procheiro, run checks, gallery, or compositor\n  gallery [-o DIR]      render every manifest gallery capture headlessly\n  headless              run scripted compositor and headless Sway harnesses\n  preview [ARGS...]     capture the picker in isolated headless Sway\n  fake-daemon SOCK LOG  serve deterministic fixtures for picker smoke tests\n"
+}
+
+priv fn main_dispatch() -> u8 needs {
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Net,
+    std.sys.Unix,
+    std.sys.Poll,
+    std.sys.Signals,
+    std.os.Libc,
+    PosixFs,
+} {
+    let args: Vec<std.bytes.Bytes> = std.os.args_bytes()
+    let command: str = if args.is_empty() {
+        "check"
+    } else {
+        let command_opt: Option<str> = arg_text(args[0u64])
+        let .Some(value) = command_opt else {
+            say_err("unknown command: ${arg_display(args[0u64])}")
+            say_err(usage().clone())
+            return 2u8
+        }
+        value
+    }
+    if command == "-h" || command == "--help" || command == "help" {
+        say_err(usage().clone())
+        return 0u8
+    }
+    let rest: Vec<std.bytes.Bytes> = Vec.with_capacity<std.bytes.Bytes>(args.len())
+    if !args.is_empty() {
+        for i in 1u64..args.len() {
+            rest.push(args[i].clone())
+        }
+    }
+    if command == "fake-daemon" {
+        return run_fake_daemon(rest.view_of())
+    }
+    match command {
+        "build" => cmd_build(rest.view_of()),
+        "preview" => cmd_preview(rest.view_of()),
+        "check" => match require_repo() {
+            .Some(repo) => cmd_check(repo, rest.view_of()),
+            .None => 2u8,
+        },
+        "gallery" => match require_repo() {
+            .Some(repo) => cmd_gallery(repo, rest.view_of()),
+            .None => 2u8,
+        },
+        "headless" => match require_repo() {
+            .Some(repo) => cmd_headless(repo, rest.view_of()),
+            .None => 2u8,
+        },
+        _ => {
+            say_err("unknown command: ${command}")
+            say_err(usage().clone())
+            2u8
+        },
+    }
+}
+
+pub fn main() -> u8 needs {
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Net,
+    std.sys.Unix,
+    std.sys.Poll,
+    std.sys.Signals,
+    std.os.Libc,
+} {
+    std.sys.Process.ignore_sigpipe()
+    provide { PosixFs } {
+        main_dispatch()
+    }
+}

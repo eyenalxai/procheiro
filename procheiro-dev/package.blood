@@ -1,0 +1,17 @@
+/// Standalone Blood developer tool for Procheiro build, check, gallery,
+/// headless harness, preview capture, and fake daemon workflows.
+Package {
+    name: "procheiro-dev"
+    version: "0.3.0"
+    src: "."
+    entry: "procheiro_dev.main"
+    deps: [
+        Dep {
+            name: "procheiro-core"
+            source: .Path { path: "../procheiro-core" }
+            caps: [.Clock, .Fs, .Stdio]
+            allow_ffi: true
+        }
+    ]
+    ffi: Ffi { symbols: ["chmod", "readlink", "symlink"] }
+}

@@ -5,7 +5,8 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 . "$ROOT/procheiro/harness/live_smoke_common.sh"
-TMP="${TMPDIR:-/tmp}/proch16-live.$$"
+WORK_BASE="${PROCHEIRO_LIVE_TMP:-${TMPDIR:-/tmp}}"
+TMP="$WORK_BASE/proch16-live.$$"
 
 if [ -z "${WAYLAND_DISPLAY:-}" ] || [ -z "${XDG_RUNTIME_DIR:-}" ]; then
     echo "live smoke skipped: WAYLAND_DISPLAY/XDG_RUNTIME_DIR is not set" >&2
@@ -15,7 +16,21 @@ if ! command -v hyprctl >/dev/null 2>&1 || ! hyprctl version >/dev/null 2>&1; th
     echo "live smoke skipped: no reachable Hyprland session" >&2
     exit 0
 fi
-command -v wl-paste >/dev/null 2>&1 || { echo "wl-paste is required for the live smoke" >&2; exit 1; }
+command -v wl-paste >/dev/null 2>&1 || { echo "live smoke prerequisite missing: wl-paste unavailable" >&2; exit 2; }
+
+if [ -n "${HARNESS_BIN:-}" ]; then
+    if [ ! -f "$HARNESS_BIN" ] || [ ! -x "$HARNESS_BIN" ]; then
+        echo "live smoke prerequisite missing: HARNESS_BIN is not executable: $HARNESS_BIN" >&2
+        exit 2
+    fi
+elif [ -n "${PROCHEIRO_BIN:-}" ]; then
+    if [ ! -f "$PROCHEIRO_BIN" ] || [ ! -x "$PROCHEIRO_BIN" ]; then
+        echo "live smoke prerequisite missing: PROCHEIRO_BIN is not executable: $PROCHEIRO_BIN" >&2
+        exit 2
+    fi
+else
+    live_require_build_prerequisites "live smoke"
+fi
 
 rm -rf "$TMP"
 mkdir -p "$TMP"
@@ -23,6 +38,7 @@ cleanup() {
     rm -rf "$TMP"
 }
 trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
 live_build_harness_binary "live smoke" "$TMP/procheiro"
 

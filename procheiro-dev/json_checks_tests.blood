@@ -1,0 +1,156 @@
+namespace procheiro_dev
+
+priv fn json_error_name(error: JsonCheckError) -> str {
+    match error {
+        JsonCheckError.Io { .. } => "io",
+        JsonCheckError.Parse { .. } => "parse",
+        JsonCheckError.Missing { .. } => "missing",
+        JsonCheckError.Type { .. } => "type",
+        JsonCheckError.Mismatch { .. } => "mismatch",
+        JsonCheckError.Timeout { .. } => "timeout",
+    }
+}
+
+test "json read and nested field lookup handle objects and arrays" {
+    let text = "{\"entries\":[{\"id\":7,\"pinned\":true,\"preview\":\"git\"}],\"daemon_version\":\"0.3.0\"}"
+    let root = match parse_json(text) {
+        .Ok(value) => value,
+        .Err(error) => {
+            let _ = error
+            assert false
+            std.json.Value.Null
+        },
+    }
+    assert root.is_object()
+    let id = match json_field(text, "entries[0].id") {
+        .Ok(value) => value,
+        .Err(error) => {
+            let _ = error
+            assert false
+            std.json.Value.Null
+        },
+    }
+    assert id.as_u64() == .Some(7u64)
+    assert json_assert_str_field(text, "daemon_version", "0.3.0") is .Ok(_)
+    assert json_assert_u64_field(text, "entries[0].id", 7u64) is .Ok(_)
+}
+
+test "json assertions report parse, missing, type, and mismatch errors" {
+    assert match json_assert_u64_field("{bad", "a", 1u64) {
+        .Ok(_) => false,
+        .Err(error) => json_error_name(error) == "parse",
+    }
+    assert match json_assert_u64_field("{\"a\":1}", "b", 1u64) {
+        .Ok(_) => false,
+        .Err(error) => json_error_name(error) == "missing",
+    }
+    assert match json_field("[1,2]", "a") {
+        .Ok(_) => false,
+        .Err(error) => json_error_name(error) == "type",
+    }
+    assert match json_field("{\"a\":[1]}", "a.x") {
+        .Ok(_) => false,
+        .Err(error) => json_error_name(error) == "type",
+    }
+    assert match json_field("{\"a\":1}", "[0]") {
+        .Ok(_) => false,
+        .Err(error) => json_error_name(error) == "type",
+    }
+    assert match json_assert_u64_field("{\"a\":1}", "a", 2u64) {
+        .Ok(_) => false,
+        .Err(error) => json_error_name(error) == "mismatch",
+    }
+}
+
+test "json log polling counts matching search lines and reports timeout" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("prochjson")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path: str = std.path.join(std.r#test.TempDir.path(td), "fake.log")
+        let log = "{\"event\":\"listening\"}\n{\"received\":{\"version\":1,\"command\":{\"search\":{\"query\":\"git\"}}}}\n{\"received\":{\"version\":1,\"command\":{\"search\":{\"query\":\"status\"}}}}\n{\"received\":{\"version\":1,\"command\":{\"search\":{\"query\":\"git\"}}}}\n"
+        write_text_file(path, log)?
+        assert match json_log_count_field_str(path, "received.command.search.query", "git") {
+            .Ok(count) => count == 2u64,
+            .Err(error) => {
+                let _ = json_error_name(error)
+                false
+            },
+        }
+        assert match json_log_poll_field_str(path, "received.command.search.query", "status", 3u64, 1i64) {
+            .Ok(count) => count == 1u64,
+            .Err(error) => {
+                let _ = json_error_name(error)
+                false
+            },
+        }
+        let quiet: str = std.path.join(std.r#test.TempDir.path(td), "quiet.log")
+        write_text_file(quiet, "{\"event\":\"listening\"}\n")?
+        assert match json_log_poll_field_str(quiet, "received.command.search.query", "git", 2u64, 1i64) {
+            .Ok(_) => false,
+            .Err(error) => json_error_name(error) == "timeout",
+        }
+        let missing: str = std.path.join(std.r#test.TempDir.path(td), "missing.log")
+        assert match json_log_poll_field_str(missing, "received.command.search.query", "git", 2u64, 1i64) {
+            .Ok(_) => false,
+            .Err(error) => json_error_name(error) == "io",
+        }
+        let typed: str = std.path.join(std.r#test.TempDir.path(td), "typed.log")
+        write_text_file(typed, "{\"received\":{\"count\":1}}\n")?
+        assert match json_log_poll_field_str(typed, "received.count", "1", 1u64, 1i64) {
+            .Ok(_) => false,
+            .Err(error) => json_error_name(error) == "type",
+        }
+        let bad: str = std.path.join(std.r#test.TempDir.path(td), "bad.log")
+        write_text_file(bad, "{bad\n")?
+        assert match json_log_poll_field_str(bad, "received.x", "y", 2u64, 1i64) {
+            .Ok(_) => false,
+            .Err(error) => json_error_name(error) == "parse",
+        }
+        let malformed: str = std.path.join(std.r#test.TempDir.path(td), "malformed.log")
+        let raw: Vec<u8> = std.bytes.of_str("{\"x\":\"")
+        raw.push(255u8)
+        raw.push(34u8)
+        raw.push(125u8)
+        raw.push(10u8)
+        std.sys.Fs.write(malformed, raw)?
+        assert match json_log_poll_field_str(malformed, "received.x", "y", 2u64, 1i64) {
+            .Ok(_) => false,
+            .Err(error) => json_error_name(error) == "parse",
+        }
+        let partial: str = std.path.join(std.r#test.TempDir.path(td), "partial.log")
+        write_text_file(partial, "{\"received\":{\"version\":1,\"command\":{\"search\":{\"query\":\"gi")?
+        provide { std.sys.Signals.Test } {
+            let watcher = match open_stop_watcher() {
+                .Ok(value) => value,
+                .Err(_) => {
+                    assert false
+                    return
+                },
+            }
+            defer close_stop_watcher_quiet(move watcher)
+            let stop = StopState {}
+            let cmd = make_command("/bin/sh", ["-c", "sleep 0.15; echo 't\"}}}}' >> '${partial}'"])
+            let out_path: str = std.path.join(std.r#test.TempDir.path(td), "append.out")
+            let child = spawn_redirect(cmd, out_path, .Merged, "")?
+            let polled: bool = match wait_fake_search(
+                std.sys.Process.pid(),
+                partial,
+                "git",
+                1u64,
+                30u64,
+                watcher,
+                mut stop,
+            ) {
+                .Found => true,
+                .Stopped { .. } => false,
+                .Exited => false,
+                .TimedOut => false,
+                .Failed { .. } => false,
+                .StopError { .. } => false,
+            }
+            let code: u8 = wait_child(move child, watcher, mut stop, 10_000_000_000u64)?
+            assert code == 0u8
+            assert polled
+        }
+    }
+}

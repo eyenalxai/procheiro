@@ -29,13 +29,11 @@ reuses a running server or auto-starts `procheiro serve` detached in the backgro
   preview decode/resampling (`preview.blood`, `preview_worker.blood`), gallery manifest
   and fixtures (`gallery_manifest.tsv`, `gallery_fixtures.blood`), and the persistent
   Unix-socket client (`client.blood`).
-- `harness/` – live Hyprland smokes, the picker fake-server smoke and fake server,
-  headless preview/gallery runners, and Wayland compositor harnesses. The
-  headless compositor harnesses build the same single binary and invoke its
-  test-only shim harness mode (`PROCHEIRO_HARNESS_MODE=1`).
-  `run_fake_compositor.sh` also builds the Blood scripted compositor package
-  (`procheiro-compositor`); `run_headless.sh` runs against headless Sway.
-- `build.sh` / `verify.sh` – isolated workspace builder and safe check/preview front door, driven by the repository Nix flake (`nix develop`, `nix build`, `nix flake check`, `nix run .#<app>`).
+- `harness/` – live Hyprland smokes (including the picker fake-server smoke).
+  The fake server, headless scripted-compositor/harness paths, and picker
+  preview capture live in the sibling `procheiro-dev` Blood package, driven by
+  the repository Nix flake (`nix develop`, `nix build`, `nix flake check`,
+  `nix run .#<app>`).
 
 The picker draws a responsive, borderless `FloatingPanel` with exclusive keyboard
 on the Overlay layer and Geist type: a transparent 14 pt outer margin frames an
@@ -139,17 +137,17 @@ Then use the safe default checks (core and single-package check/test/lint, no
 window or clipboard access):
 
 ```sh
-./procheiro/verify.sh
+procheiro-dev check
 ```
 
 Build the binary, render previews, and run isolated harnesses:
 
 ```sh
-./procheiro/verify.sh build -o bin/procheiro
-./procheiro/verify.sh gallery -o bin/ui-gallery
-./procheiro/verify.sh preview -o bin/picker-preview.png --type git
-./procheiro/verify.sh preview --size 320x280 -o bin/picker-preview-320.png
-./procheiro/verify.sh headless
+procheiro-dev build -o bin/procheiro
+procheiro-dev gallery -o bin/ui-gallery
+procheiro-dev preview -o bin/picker-preview.png --type git
+procheiro-dev preview --size 320x280 -o bin/picker-preview-320.png
+procheiro-dev headless
 ```
 
 Or from outside the shell:
@@ -159,9 +157,9 @@ nix build
 nix flake check
 ```
 
-`build.sh` assembles the isolated temporary workspace from the repo's
-`procheiro-core`/`procheiro-wayland`/`procheiro-compositor`/`procheiro` plus
-the pinned Blood source packages at
+`procheiro-dev build` assembles the isolated temporary workspace from the
+repo's `procheiro-core`/`procheiro-wayland`/`procheiro-compositor`/
+`procheiro`/`procheiro-dev` plus the pinned Blood source packages at
 `BLOOD_SRC` (`pkg/abi`, `pkg/color`, `pkg/gpu`, `pkg/motion`, `pkg/ui`,
 `pkg/toml`, optional `pkg/verify`), compiles with `BLOOD_CC`, and links the
 UI/wgpu-native stack and Blood FFI Wayland client. `--check` runs package
@@ -171,12 +169,11 @@ Outside Nix, set `BLOOD_SRC` and `BLOOD_CC` explicitly; no per-user wrapper
 paths are assumed.
 
 Root workspace commands (`blood check`, `blood test`, `blood lint`) cover
-`procheiro-core`, `procheiro-wayland`, and `procheiro-compositor`;
-`verify.sh check` runs those and the package checks. The
-`live` and `acceptance` subcommands and the live smoke scripts intentionally
-open the picker layer on live Hyprland and take keyboard focus; `acceptance`
-uses and clears the real clipboard. `harness/live_smoke.sh` can be run directly
-(or via `verify.sh live`); it uses a fake server over a temporary Unix socket
+`procheiro-core`, `procheiro-wayland`, `procheiro-compositor`, and
+`procheiro-dev`; `procheiro-dev check` runs those and the package checks. The
+`scripts/acceptance.sh` and live smoke scripts intentionally open the picker
+layer on live Hyprland and take keyboard focus; acceptance uses and clears the
+real clipboard. `harness/live_smoke.sh` uses a fake server over a temporary Unix socket
 and a temporary `XDG_RUNTIME_DIR`, never touches the clipboard, launches
 `procheiro` with no arguments, verifies the Overlay layer, types `git` with
 `wtype`, verifies search and `Changed`-event refresh, presses Enter to copy id
@@ -192,29 +189,31 @@ Visual inspection stays windowless.
 
 ```sh
 # 25-capture manifest gallery rendered offscreen -> bin/ui-gallery/*.png
-./procheiro/harness/render_ui_gallery.sh
+procheiro-dev gallery -o bin/ui-gallery
 
 # Real picker with fake fixtures in isolated headless Sway -> bin/picker-preview.png
-./procheiro/harness/headless_picker_preview.sh -o bin/picker-preview.png --type git
+procheiro-dev preview -o bin/picker-preview.png --type git
 
 # Sized headless preview: output and capture crop follow the requested logical size
-./procheiro/harness/headless_picker_preview.sh --size 320x280 -o bin/picker-preview-320.png
-./procheiro/verify.sh preview --width 1024 --height 768 --key F1 -o bin/picker-preview-1024.png
+procheiro-dev preview --size 320x280 -o bin/picker-preview-320.png
+procheiro-dev preview --width 1024 --height 768 --key F1 -o bin/picker-preview-1024.png
 ```
 
 `procheiro/picker/gallery_manifest.tsv` is the single source for 25 capture names,
 logical sizes, scales, and fixtures: 17 baseline 720×480 Scale1× states (including
 the Shortcuts overlay) plus 8 responsive captures (320×280 grid text and preview
 sheet, 360×600 stacked text, 480×320 collapsed short, 1024×768 side text/image,
-300×260 trigger fallback, and 720×480 Scale2× text). `render_ui_gallery.sh` delegates
-to `build.sh --gallery` (or `verify.sh gallery`), which clears old PNGs, runs the
-opt-in `picker/gallery_tests.blood` test in the isolated workspace, opens a headless
+300×260 trigger fallback, and 720×480 Scale2× text). `procheiro-dev gallery` clears
+old PNGs, runs the opt-in `picker/gallery_tests.blood` test in the isolated
+workspace directly in the final output directory (or stages into a UTF-8
+temporary directory and copies PNGs into the raw-byte directory for non-UTF-8
+`-o` or `PROCHEIRO_GALLERY_OUT` paths), opens a headless
 window per manifest capture at its requested logical size and scale with
 `.prefer(.Instant)`, renders through `.Headless`, `present_offscreen`, and
 `Window.screenshot`, asserts layout facts, node bounds, focus, selection, scroll
 preservation, zero borders, copy inventory rows, and PNG pixel sizes, then verifies
 the manifest count and each capture's physical pixel dimensions and lists them. No
-pixel goldens are used. `headless_picker_preview.sh` uses an isolated headless Sway
+pixel goldens are used. `procheiro-dev preview` uses an isolated headless Sway
 compositor (`WLR_BACKENDS=headless`, `WLR_RENDERER=pixman` by default, pinned scale
 1, `WLR_HEADLESS_OUTPUTS=1`), the fake daemon over a private runtime socket, and
 `grim`; it waits for the picker's initial search request and checks the startup trace
