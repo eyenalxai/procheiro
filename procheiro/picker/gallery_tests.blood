@@ -60,28 +60,6 @@ priv fn gallery_style_of(w: ui.Scene<Msg>, id: ui.Id) -> ui.Style {
     w.slab.v.decl.styles[slot.to_u64()]
 }
 
-priv fn gallery_chip_id(filter: FilterKind) -> ui.Id {
-    ui.key("window").child("root").child("filters").child(FilterKind.key(filter))
-}
-
-priv fn gallery_root_id() -> ui.Id { ui.key("window").child("root") }
-priv fn gallery_window_id() -> ui.Id { ui.key("window") }
-priv fn gallery_searchbar_id() -> ui.Id { ui.key("window").child("root").child("searchbar") }
-priv fn gallery_filters_id() -> ui.Id { ui.key("window").child("root").child("filters") }
-priv fn gallery_trigger_id() -> ui.Id { ui.key("window").child("root").child("filters").child("filter_trigger") }
-priv fn gallery_body_id() -> ui.Id { ui.key("window").child("root").child("body") }
-priv fn gallery_listpane_id() -> ui.Id { ui.key("window").child("root").child("body").child("listpane") }
-priv fn gallery_preview_id() -> ui.Id { ui.key("window").child("root").child("body").child("preview") }
-priv fn gallery_footer_id() -> ui.Id { ui.key("window").child("root").child("footer") }
-priv fn gallery_preview_sheet_id() -> ui.Id { ui.key("window").child("root").child("preview_sheet") }
-priv fn gallery_help_sheet_id() -> ui.Id { ui.key("window").child("root").child("help_sheet") }
-priv fn gallery_row_slot_id(entry_id: u64) -> ui.Id {
-    ui.Id.index(ui.key("window").child("root").child("body").child("listpane").child("rows"), entry_id)
-}
-priv fn gallery_row_id(entry_id: u64) -> ui.Id {
-    gallery_row_slot_id(entry_id).child("surface")
-}
-
 priv fn gallery_expected_layout_name(capture: procheiro_core.GalleryCapture) -> str {
     match capture.fixture {
         "grid-text" | "preview-sheet" | "stacked-text" | "collapsed-short" | "side-text" | "side-image" | "trigger-fallback" => capture.fixture.clone(),
@@ -141,7 +119,7 @@ priv fn gallery_assert_filter_bounds(w: ui.Scene<Msg>, s: PickerState, capture: 
             let first_y = 0.0
             let have_y = false
             for filter in FILTER_KINDS {
-                let rect = gallery_node_rect(w, gallery_chip_id(filter), name, "filter chip ${FilterKind.key(filter)}")
+                let rect = gallery_node_rect(w, picker_chip_id(filter), name, "filter chip ${FilterKind.key(filter)}")
                 gallery_require(rect.h >= PICKER_TARGET - 0.01, name, "row chip below 40pt target height")
                 gallery_require(rect.w >= PICKER_TARGET - 0.01, name, "row chip below 40pt target width")
                 gallery_require(gallery_rect_inside(filters, rect), name, "row chip outside filter bar")
@@ -157,7 +135,7 @@ priv fn gallery_assert_filter_bounds(w: ui.Scene<Msg>, s: PickerState, capture: 
             let cols = Vec.with_capacity<f32>(6u64)
             let rows = Vec.with_capacity<f32>(6u64)
             for filter in FILTER_KINDS {
-                let rect = gallery_node_rect(w, gallery_chip_id(filter), name, "grid chip ${FilterKind.key(filter)}")
+                let rect = gallery_node_rect(w, picker_chip_id(filter), name, "grid chip ${FilterKind.key(filter)}")
                 gallery_require(rect.h >= PICKER_TARGET - 0.01, name, "grid chip below 40pt target height")
                 gallery_require(rect.w >= PICKER_TARGET - 0.01, name, "grid chip below 40pt target width")
                 gallery_require(gallery_rect_inside(filters, rect), name, "grid chip outside filter grid")
@@ -175,12 +153,12 @@ priv fn gallery_assert_filter_bounds(w: ui.Scene<Msg>, s: PickerState, capture: 
             gallery_require(rows[3u64] > rows[0u64] + PICKER_TARGET - 0.01, name, "grid is not 3x2")
         },
         .Trigger => {
-            let trigger = gallery_node_rect(w, gallery_trigger_id(), name, "filter trigger")
+            let trigger = gallery_node_rect(w, picker_trigger_id(), name, "filter trigger")
             gallery_require(trigger.h >= PICKER_TARGET - 0.01, name, "filter trigger below 40pt target height")
             gallery_require(trigger.w >= PICKER_TARGET - 0.01, name, "filter trigger below 40pt target width")
             gallery_require(gallery_rect_inside(filters, trigger), name, "filter trigger outside filter bar")
             for filter in FILTER_KINDS {
-                gallery_require(w.slab.v.decl.find(gallery_chip_id(filter)) is .None, name, "filter chip should be replaced by trigger")
+                gallery_require(w.slab.v.decl.find(picker_chip_id(filter)) is .None, name, "filter chip should be replaced by trigger")
             }
         },
     }
@@ -195,15 +173,15 @@ priv fn gallery_assert_selection(w: ui.Scene<Msg>, s: PickerState, capture: proc
             return
         }
         gallery_require(s.selected < s.visible.len(), name, "selection index out of range")
-        let row_target_rect = gallery_node_rect(w, gallery_row_slot_id(selected_id), name, "selected row target")
+        let row_target_rect = gallery_node_rect(w, picker_row_slot_id(selected_id), name, "selected row target")
         gallery_require(row_target_rect.h == PICKER_ROW_HEIGHT, name, "selected row target is not a 40pt row")
-        let row_rect = gallery_node_rect(w, gallery_row_id(selected_id), name, "selected row surface")
+        let row_rect = gallery_node_rect(w, picker_row_id(selected_id), name, "selected row surface")
         gallery_require(row_rect.h == PICKER_ROW_SURFACE_HEIGHT, name, "selected row surface height changed")
         gallery_require(gallery_rect_inside(list_rect, row_target_rect), name, "selected row target outside list pane")
         gallery_require(gallery_rect_inside(list_rect, row_rect), name, "selected row surface outside list pane")
-        gallery_require(gallery_style_of(w, gallery_row_id(selected_id)).bg == .Some(pal.selected.ui()), name, "selected row does not use selected fill")
-        gallery_require(gallery_style_of(w, gallery_listpane_id()).bg == .Some(pal.surface.ui()), name, "list pane is not a surface plate")
-        let check = gallery_row_id(selected_id).child("selected_check_layer").child("selected_check")
+        gallery_require(gallery_style_of(w, picker_row_id(selected_id)).bg == .Some(pal.selected.ui()), name, "selected row does not use selected fill")
+        gallery_require(gallery_style_of(w, picker_listpane_id()).bg == .Some(pal.surface.ui()), name, "list pane is not a surface plate")
+        let check = picker_row_id(selected_id).child("selected_check_layer").child("selected_check")
         gallery_require(w.slab.v.decl.find(check) is .Some(_), name, "selected row is missing its check indicator")
         for paint in w.slab.v.decl.paints {
             gallery_require(!(paint.mark.at.h >= 12.0 && paint.mark.at.w < paint.mark.at.h * 0.5), name, "vertical state bar still rendered")
@@ -221,8 +199,8 @@ priv fn gallery_assert_bounds_and_states(w: ui.Scene<Msg>, s: PickerState, captu
     let name = capture.name
     let layout = s.layout
     let pal = s.palette
-    let root = gallery_node_rect(w, gallery_root_id(), name, "root")
-    let window = gallery_node_rect(w, gallery_window_id(), name, "window")
+    let root = gallery_node_rect(w, picker_root_id(), name, "root")
+    let window = gallery_node_rect(w, picker_window_id(), name, "window")
     gallery_require(window.x == 0.0 && window.y == 0.0, name, "window origin is not at viewport origin")
     gallery_require(window.w == viewport.w && window.h == viewport.h, name, "window does not fill the viewport")
     gallery_require(root.x == WINDOW_MARGIN, name, "root card x margin mismatch")
@@ -230,7 +208,7 @@ priv fn gallery_assert_bounds_and_states(w: ui.Scene<Msg>, s: PickerState, captu
     gallery_require(root.w == viewport.w - WINDOW_MARGIN * 2.0, name, "root card width does not leave the outer margin")
     gallery_require(root.h == viewport.h - WINDOW_MARGIN * 2.0, name, "root card height does not leave the outer margin")
     gallery_require(gallery_rect_inside(viewport, root), name, "root card outside viewport")
-    let searchbar = gallery_node_rect(w, gallery_searchbar_id(), name, "searchbar")
+    let searchbar = gallery_node_rect(w, picker_searchbar_id(), name, "searchbar")
     gallery_require(searchbar.h == SEARCH_ROW_HEIGHT, name, "search row height changed")
     gallery_require(searchbar.x == WINDOW_MARGIN + layout.inset_x, name, "search row x inset mismatch")
     gallery_require(searchbar.w == layout.content_width, name, "search row width mismatch")
@@ -238,7 +216,7 @@ priv fn gallery_assert_bounds_and_states(w: ui.Scene<Msg>, s: PickerState, captu
     let search = gallery_node_rect(w, search_id(), name, "search field")
     gallery_require(search.h >= PICKER_TARGET - 0.01, name, "search field below 40pt target")
     gallery_require(gallery_rect_inside(searchbar, search), name, "search field outside search row")
-    gallery_require(w.slab.v.decl.find(gallery_searchbar_id().child("search_focus_mark")) is .None, name, "search focus bar is still rendered")
+    gallery_require(w.slab.v.decl.find(picker_searchbar_id().child("search_focus_mark")) is .None, name, "search focus bar is still rendered")
     gallery_require(gallery_style_of(w, search_id()).bg == .Some(pal.raised.ui()), name, "search focus fill is not raised")
     gallery_require(gallery_style_of(w, search_id()).color == .Some(pal.focus.ui()), name, "search focus ink is not focus role")
     gallery_require(w.focused() == search_id(), name, "search field is not focused")
@@ -246,10 +224,10 @@ priv fn gallery_assert_bounds_and_states(w: ui.Scene<Msg>, s: PickerState, captu
 
     if capture.fixture == "shortcuts" {
         gallery_require(s.help_open, name, "shortcuts capture must open the help sheet")
-        gallery_require(w.slab.v.decl.find(gallery_filters_id()) is .None, name, "help sheet unexpectedly renders filters")
-        gallery_require(w.slab.v.decl.find(gallery_body_id()) is .None, name, "help sheet unexpectedly renders body")
-        gallery_require(w.slab.v.decl.find(gallery_footer_id()) is .None, name, "help sheet unexpectedly renders footer")
-        let sheet = gallery_node_rect(w, gallery_help_sheet_id(), name, "help sheet")
+        gallery_require(w.slab.v.decl.find(picker_filters_id()) is .None, name, "help sheet unexpectedly renders filters")
+        gallery_require(w.slab.v.decl.find(picker_body_id()) is .None, name, "help sheet unexpectedly renders body")
+        gallery_require(w.slab.v.decl.find(picker_footer_id()) is .None, name, "help sheet unexpectedly renders footer")
+        let sheet = gallery_node_rect(w, picker_help_sheet_id(), name, "help sheet")
         gallery_require(sheet.w == layout.content_width, name, "help sheet width mismatch")
         gallery_require(sheet.h == layout.sheet_height, name, "help sheet height mismatch")
         gallery_require(gallery_rect_inside(viewport, sheet), name, "help sheet outside viewport")
@@ -262,10 +240,10 @@ priv fn gallery_assert_bounds_and_states(w: ui.Scene<Msg>, s: PickerState, captu
     }
 
     if s.preview_sheet_active() {
-        gallery_require(w.slab.v.decl.find(gallery_filters_id()) is .None, name, "preview sheet unexpectedly renders filters")
-        gallery_require(w.slab.v.decl.find(gallery_body_id()) is .None, name, "preview sheet unexpectedly renders body")
-        gallery_require(w.slab.v.decl.find(gallery_footer_id()) is .None, name, "preview sheet unexpectedly renders footer")
-        let sheet = gallery_node_rect(w, gallery_preview_sheet_id(), name, "preview sheet")
+        gallery_require(w.slab.v.decl.find(picker_filters_id()) is .None, name, "preview sheet unexpectedly renders filters")
+        gallery_require(w.slab.v.decl.find(picker_body_id()) is .None, name, "preview sheet unexpectedly renders body")
+        gallery_require(w.slab.v.decl.find(picker_footer_id()) is .None, name, "preview sheet unexpectedly renders footer")
+        let sheet = gallery_node_rect(w, picker_preview_sheet_id(), name, "preview sheet")
         gallery_require(sheet.w == layout.content_width, name, "preview sheet width mismatch")
         gallery_require(sheet.h == layout.sheet_height, name, "preview sheet height mismatch")
         gallery_require(gallery_rect_inside(viewport, sheet), name, "preview sheet outside viewport")
@@ -275,31 +253,31 @@ priv fn gallery_assert_bounds_and_states(w: ui.Scene<Msg>, s: PickerState, captu
         return
     }
 
-    let filters = gallery_node_rect(w, gallery_filters_id(), name, "filters")
+    let filters = gallery_node_rect(w, picker_filters_id(), name, "filters")
     gallery_require(filters.h == layout.filter_height, name, "filter height mismatch")
     gallery_require(gallery_rect_inside(viewport, filters), name, "filters outside viewport")
     gallery_assert_filter_bounds(w, s, capture, filters)
 
-    let body = gallery_node_rect(w, gallery_body_id(), name, "body")
+    let body = gallery_node_rect(w, picker_body_id(), name, "body")
     gallery_require(body.h == layout.body_height, name, "body height mismatch")
     gallery_require(gallery_rect_inside(viewport, body), name, "body outside viewport")
     if layout.show_footer {
-        let footer = gallery_node_rect(w, gallery_footer_id(), name, "footer")
+        let footer = gallery_node_rect(w, picker_footer_id(), name, "footer")
         gallery_require(footer.h == FOOTER_HEIGHT, name, "footer height mismatch")
         gallery_require(gallery_rect_inside(viewport, footer), name, "footer outside viewport")
     } else {
-        gallery_require(w.slab.v.decl.find(gallery_footer_id()) is .None, name, "footer should be dropped")
+        gallery_require(w.slab.v.decl.find(picker_footer_id()) is .None, name, "footer should be dropped")
     }
 
     let preview_rendered = s.preview_visibility is .Shown && !(layout.preview_mode is .Collapsed) && !s.preview_blank()
-    let listpane = gallery_rect_of(w, gallery_listpane_id())
+    let listpane = gallery_rect_of(w, picker_listpane_id())
     match layout.preview_mode {
         .Side => {
-            let list_rect = gallery_node_rect(w, gallery_listpane_id(), name, "list pane")
+            let list_rect = gallery_node_rect(w, picker_listpane_id(), name, "list pane")
             gallery_require(list_rect.h == layout.body_height, name, "side list height mismatch")
             gallery_require(gallery_rect_inside(body, list_rect), name, "side list outside body")
             if preview_rendered {
-                let preview = gallery_node_rect(w, gallery_preview_id(), name, "preview pane")
+                let preview = gallery_node_rect(w, picker_preview_id(), name, "preview pane")
                 gallery_require(list_rect.w == layout.list_width, name, "side list width mismatch")
                 gallery_require(preview.w == layout.preview_width, name, "side preview width mismatch")
                 gallery_require(preview.h == layout.preview_height, name, "side preview height mismatch")
@@ -308,15 +286,15 @@ priv fn gallery_assert_bounds_and_states(w: ui.Scene<Msg>, s: PickerState, captu
                 gallery_require(list_rect.x + list_rect.w + PANE_GAP == preview.x, name, "side pane gap mismatch")
             } else {
                 gallery_require(list_rect.w == layout.content_width, name, "hidden or blank preview should give the list full width")
-                gallery_require(w.slab.v.decl.find(gallery_preview_id()) is .None, name, "hidden or blank preview pane is still rendered")
+                gallery_require(w.slab.v.decl.find(picker_preview_id()) is .None, name, "hidden or blank preview pane is still rendered")
             }
         },
         .Stacked => {
-            let list_rect = gallery_node_rect(w, gallery_listpane_id(), name, "list pane")
+            let list_rect = gallery_node_rect(w, picker_listpane_id(), name, "list pane")
             gallery_require(list_rect.w == layout.content_width, name, "stacked list width mismatch")
             gallery_require(gallery_rect_inside(body, list_rect), name, "stacked list outside body")
             if preview_rendered {
-                let preview = gallery_node_rect(w, gallery_preview_id(), name, "preview pane")
+                let preview = gallery_node_rect(w, picker_preview_id(), name, "preview pane")
                 gallery_require(list_rect.h == layout.list_height, name, "stacked list height mismatch")
                 gallery_require(preview.w == layout.content_width, name, "stacked preview width mismatch")
                 gallery_require(preview.h == layout.preview_height, name, "stacked preview height mismatch")
@@ -325,15 +303,15 @@ priv fn gallery_assert_bounds_and_states(w: ui.Scene<Msg>, s: PickerState, captu
                 gallery_require(list_rect.y + list_rect.h + PANE_GAP == preview.y, name, "stacked pane gap mismatch")
             } else {
                 gallery_require(list_rect.h == layout.body_height, name, "hidden or blank stacked preview should give the list the body height")
-                gallery_require(w.slab.v.decl.find(gallery_preview_id()) is .None, name, "hidden or blank stacked preview is still rendered")
+                gallery_require(w.slab.v.decl.find(picker_preview_id()) is .None, name, "hidden or blank stacked preview is still rendered")
             }
         },
         .Collapsed => {
-            let list_rect = gallery_node_rect(w, gallery_listpane_id(), name, "list pane")
+            let list_rect = gallery_node_rect(w, picker_listpane_id(), name, "list pane")
             gallery_require(list_rect.w == layout.content_width, name, "collapsed list width mismatch")
             gallery_require(list_rect.h == layout.body_height, name, "collapsed list height mismatch")
             gallery_require(gallery_rect_inside(body, list_rect), name, "collapsed list outside body")
-            gallery_require(w.slab.v.decl.find(gallery_preview_id()) is .None, name, "collapsed layout unexpectedly renders preview pane")
+            gallery_require(w.slab.v.decl.find(picker_preview_id()) is .None, name, "collapsed layout unexpectedly renders preview pane")
         },
     }
     gallery_assert_selection(w, s, capture, pal, listpane)
@@ -344,7 +322,7 @@ priv fn gallery_assert_zero_borders(w: ui.Scene<Msg>, capture: procheiro_core.Ga
     let name = capture.name
     let styles = w.slab.v.decl.styles
     gallery_require(styles.len() > 0u64, name, "no styles were built")
-    let root_style = gallery_style_of(w, gallery_root_id())
+    let root_style = gallery_style_of(w, picker_root_id())
     gallery_require(root_style.shadow_blur == CARD_SHADOW_BLUR, name, "card shadow blur changed")
     gallery_require(root_style.shadow_dy == CARD_SHADOW_DY, name, "card shadow offset changed")
     let want_alpha = if capture.fixture == "light-theme" { CARD_SHADOW_ALPHA_LIGHT } else { CARD_SHADOW_ALPHA_DARK }

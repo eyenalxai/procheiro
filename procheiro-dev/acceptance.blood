@@ -1,0 +1,506 @@
+/// End-to-end live Hyprland acceptance for the single Procheiro binary.
+namespace procheiro_dev
+
+/// `procheiro-dev acceptance`: end-to-end live acceptance.
+priv fn cmd_acceptance() -> u8 needs {
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Net,
+    std.sys.Unix,
+    std.sys.Poll,
+    std.sys.Signals,
+    std.os.Libc,
+    PosixFs,
+} {
+    let wayland_present: bool = std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .Some(_)
+        && std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") is .Some(_)
+    if !wayland_present {
+        say_err("live smoke prerequisite missing: WAYLAND_DISPLAY/XDG_RUNTIME_DIR is not set")
+        return 2u8
+    }
+    let watcher: std.sys.SignalWatcher = match open_stop_watcher() {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot open signal watcher", error)
+            return 1u8
+        },
+    }
+    defer close_stop_watcher_quiet(move watcher)
+    let stop: StopState = StopState { code: .None }
+
+    if !hyprland_reachable(watcher, mut stop) {
+        say_err("live smoke prerequisite missing: no reachable Hyprland session")
+        return 2u8
+    }
+    for tool in ["wl-copy", "wl-paste", "hyprctl", "wtype"] {
+        if !binary_available(tool) {
+            say_err("live smoke prerequisite missing: ${tool} unavailable")
+            return 2u8
+        }
+    }
+    let prereqs_opt: Option<LiveBuildPrereqs> = live_require_build_prerequisites("acceptance", false)
+    let .Some(prereqs) = prereqs_opt else {
+        return 2u8
+    }
+    if live_check_stop_before(watcher, mut stop) is .Some(code) {
+        return code
+    }
+    let wayland_abs_opt: Option<str> = live_wayland_abs(true)
+    let .Some(wayland_abs) = wayland_abs_opt else {
+        say_err("live smoke prerequisite missing: WAYLAND_DISPLAY/XDG_RUNTIME_DIR is not set")
+        return 2u8
+    }
+
+    let created = match live_create_work("proch22-acceptance.") {
+        .Ok(value) => value,
+        .Err(error) => {
+            say_err("cannot create acceptance workspace: ${std.sys.IoKind.message(error.kind)} (<live workspace>)")
+            return 1u8
+        },
+    }
+    let (work, dirs, config_before) = created
+    let tracker: LiveServerTracker = LiveServerTracker {}
+    defer live_cleanup(tracker, work.clone())
+
+    let bin: str = match live_prepare_procheiro_binary(prereqs, work.clone(), watcher, mut stop) {
+        .Ok(value) => value,
+        .Err(code) => return code,
+    }
+    let cli_env: Vec<str> = live_cli_env(dirs, wayland_abs.clone())
+    let picker_env: Vec<str> = live_picker_trace_env(dirs, wayland_abs.clone())
+    let socket_path: str = std.path.join(std.path.join(dirs.run, "procheiro"), "procheiro.sock")
+
+    // First use: doctor auto-starts the server with one stderr notice.
+    tracker.touched = true
+    live_clear_selection(watcher, mut stop)
+    if live_check_stop_before(watcher, mut stop) is .Some(code) {
+        return code
+    }
+    let doctor_result: RunResult = match live_run_captured_env(
+        bin.clone(), ["doctor"], cli_env.clone(), watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run procheiro doctor", error)
+            return 1u8
+        },
+    }
+    if doctor_result.code != 0u8 {
+        live_report_stderr_if_any(doctor_result.stdout)
+        live_report_stderr_if_any(doctor_result.stderr)
+        say_err("first-use doctor failed")
+        return 1u8
+    }
+    if doctor_result.stderr != "Starting background server...\n" {
+        live_report_stderr_if_any(doctor_result.stderr)
+        say_err("first-use doctor did not print exactly one startup notice")
+        return 1u8
+    }
+    match live_wait_socket(socket_path.clone(), 100u64, 50i64, watcher, mut stop) {
+        .Ok(.Ready) => (),
+        .Ok(.Stopped) => return live_stop_code_or(watcher, mut stop, 1u8),
+        .Ok(.TimedOut) | .Ok(.Exited) => {
+            say_err("doctor auto-start did not create the server socket")
+            return 1u8
+        },
+        .Err(error) => {
+            report_process_error("cannot wait for server socket", error)
+            return 1u8
+        },
+    }
+    let server_pid_opt: Option<u64> = live_find_server_pid(
+        bin.clone(), dirs.run.clone(), .Some(dirs.state.clone()),
+    )
+    let .Some(server_pid) = server_pid_opt else {
+        say_err("auto-started server process not found")
+        return 1u8
+    }
+    tracker.server_pid = server_pid
+
+    let state_dir: str = std.path.join(dirs.state, "procheiro")
+    let mode_checks: [(str, u64, str, str); 3] = [
+        (std.path.join(dirs.run, "procheiro"), 0o700u64, "700", "runtime directory")
+        (state_dir.clone(), 0o700u64, "700", "state directory")
+        (std.path.join(state_dir, "history.db"), 0o600u64, "600", "history database")
+    ]
+    for check in mode_checks {
+        match live_check_mode(check.0, check.1, check.2, check.3) {
+            .Some(message) => {
+                say_err(message)
+                return 1u8
+            },
+            .None => (),
+        }
+    }
+    if !live_assert_no_inet(server_pid.to_u32(), "server") {
+        return 1u8
+    }
+
+    let status_initial: RunResult = match live_run_captured_env(
+        bin.clone(), ["status", "--json"], cli_env.clone(), watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run procheiro status --json", error)
+            return 1u8
+        },
+    }
+    if !status_initial.stderr.is_empty() {
+        live_report_stderr_if_any(status_initial.stderr)
+        say_err("JSON status on an auto-started server printed a human notice")
+        return 1u8
+    }
+    if status_initial.code != 0u8 {
+        say_err("JSON status on an auto-started server failed")
+        return status_initial.code
+    }
+    if !live_json_report(
+        "fresh state directory is not empty",
+        json_assert_u64_field(status_initial.stdout.clone(), "entries", 0u64),
+    ) {
+        return 1u8
+    }
+    if !live_json_report(
+        "unexpected daemon version",
+        json_assert_str_field(status_initial.stdout.clone(), "daemon_version", "0.3.0"),
+    ) {
+        return 1u8
+    }
+    if !live_json_report(
+        "unexpected protocol version",
+        json_assert_u64_field(status_initial.stdout, "protocol_version", 1u64),
+    ) {
+        return 1u8
+    }
+
+    for needle in [
+        "PASS socket:",
+        "PASS daemon_version:",
+        "PASS state_dir_permissions:",
+        "PASS database:",
+        "PASS wayland:",
+        "doctor: all checks passed",
+    ] {
+        if !doctor_result.stdout.contains(needle) {
+            live_report_stderr_if_any(doctor_result.stdout)
+            say_err("doctor output missing: ${needle}")
+            return 1u8
+        }
+    }
+
+    let nonce: str = live_nonce()
+    let target: str = "proch22accept${nonce}"
+    let decoy: str = "proch22decoy${nonce}"
+    let target_path: str = std.path.join(work, "target.txt")
+    let decoy_path: str = std.path.join(work, "decoy.txt")
+    if !live_write_text_checked(target_path.clone(), target.clone(), "target fixture") {
+        return 1u8
+    }
+    if !live_write_text_checked(decoy_path.clone(), decoy.clone(), "decoy fixture") {
+        return 1u8
+    }
+    let target_bytes: Vec<u8> = std.bytes.of_str(target.clone());
+    let decoy_bytes: Vec<u8> = std.bytes.of_str(decoy.clone());
+
+    tracker.touched = true
+    let target_copy: RunResult = match live_wl_copy_bytes(
+        "text/plain;charset=utf-8", false, target_bytes.view_of(), watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run wl-copy", error)
+            return 1u8
+        },
+    }
+    if target_copy.code != 0u8 {
+        live_report_stderr_if_any(target_copy.stderr)
+        return 1u8
+    }
+    let target_id_opt: Option<u64> = match live_wait_search_id(
+        bin.clone(), cli_env.clone(), target.clone(), 120u64, 50i64, watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot poll CLI search", error)
+            return 1u8
+        },
+    }
+    let .Some(target_id) = target_id_opt else {
+        if live_check_stop_before(watcher, mut stop) is .Some(code) {
+            return code
+        }
+        say_err("target payload was not captured and searchable through the CLI")
+        return 1u8
+    }
+
+    let decoy_copy: RunResult = match live_wl_copy_bytes(
+        "text/plain;charset=utf-8", false, decoy_bytes.view_of(), watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run wl-copy", error)
+            return 1u8
+        },
+    }
+    if decoy_copy.code != 0u8 {
+        live_report_stderr_if_any(decoy_copy.stderr)
+        return 1u8
+    }
+    let captured_two: (bool, u64) = match live_wait_status_minimum(
+        bin.clone(), cli_env.clone(), 2u64, 120u64, 50i64, watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot poll status", error)
+            return 1u8
+        },
+    }
+    if live_check_stop_before(watcher, mut stop) is .Some(code) {
+        return code
+    }
+    if !captured_two.0 {
+        say_err("server did not capture both test entries")
+        return 1u8
+    }
+    let decoy_id_opt: Option<u64> = match live_wait_search_id(
+        bin.clone(), cli_env.clone(), decoy.clone(), 120u64, 50i64, watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot poll CLI search", error)
+            return 1u8
+        },
+    }
+    if decoy_id_opt is .None {
+        if live_check_stop_before(watcher, mut stop) is .Some(code) {
+            return code
+        }
+        say_err("decoy payload was not searchable through the CLI")
+        return 1u8
+    }
+    let target_id_again_opt: Option<u64> = match live_wait_search_id(
+        bin.clone(), cli_env.clone(), target.clone(), 120u64, 50i64, watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot poll CLI search", error)
+            return 1u8
+        },
+    }
+    let .Some(target_id_again) = target_id_again_opt else {
+        if live_check_stop_before(watcher, mut stop) is .Some(code) {
+            return code
+        }
+        say_err("target payload was not searchable after decoy capture")
+        return 1u8
+    }
+    if target_id_again != target_id {
+        say_err("target entry id changed unexpectedly")
+        return 1u8
+    }
+
+    let picker_out: str = std.path.join(work, "picker.out")
+    let picker_err: str = std.path.join(work, "picker.err")
+    let picker_spawn: Result<std.sys.IoChild, std.sys.IoError> = live_spawn_picker(
+        bin.clone(), picker_env, picker_out, picker_err.clone(),
+    )
+    let picker_child: std.sys.IoChild = match picker_spawn {
+        .Ok(value) => value,
+        .Err(error) => {
+            say_err("cannot start picker: ${std.text.show(error)}")
+            return 1u8
+        },
+    }
+    let picker_pid: u32 = picker_child.pid()
+    defer live_terminate_child("picker", move picker_child, watcher)
+
+    match live_wait_layer_for_pid(picker_pid, "procheiro", 80u64, 100i64, watcher, mut stop) {
+        .Ok(.Ready) => (),
+        .Ok(.Stopped) => return live_stop_code_or(watcher, mut stop, 1u8),
+        .Ok(.Exited) | .Ok(.TimedOut) => {
+            print_log_file(picker_err.clone())
+            say_err("picker layer did not appear on Hyprland")
+            return 1u8
+        },
+        .Err(error) => {
+            report_process_error("cannot query Hyprland layers", error)
+            return 1u8
+        },
+    }
+    let layer_trace: LiveWait = match live_wait_file_contains(
+        picker_err.clone(), "picker: layer_shell=true", 80u64, 50i64, watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot poll picker trace", error)
+            return 1u8
+        },
+    };
+    if layer_trace is .Stopped {
+        return live_stop_code_or(watcher, mut stop, 1u8)
+    }
+    if !(layer_trace is .Ready) {
+        print_log_file(picker_err.clone())
+        say_err("picker trace missing: picker: layer_shell=true")
+        say_err("picker did not use layer-shell")
+        return 1u8
+    }
+    let picker_text: str = live_read_text_or_empty(picker_err.clone())
+    if !text_has_any_picker_trace(picker_text.clone()) {
+        print_log_file(picker_err.clone())
+        say_err("picker theme/contrast/font/motion/size trace was not valid")
+        return 1u8
+    }
+    if !live_assert_no_inet(picker_pid, "picker") {
+        return 1u8
+    }
+    std.time.sleep(std.time.millis(400i64))
+    match wtype_run([target.clone()], watcher, mut stop) {
+        .Ok(0u8) => (),
+        .Ok(code) => return code,
+        .Err(error) => {
+            report_process_error("cannot run wtype", error)
+            return 127u8
+        },
+    }
+    std.time.sleep(std.time.millis(500i64))
+    match wtype_run(["-k", "Return"], watcher, mut stop) {
+        .Ok(0u8) => (),
+        .Ok(code) => return code,
+        .Err(error) => {
+            report_process_error("cannot run wtype", error)
+            return 127u8
+        },
+    }
+    let finish_picker: u8 = live_finish_picker(
+        picker_pid, picker_err.clone(), "picker did not close after Return", watcher, mut stop,
+    )
+    if finish_picker != 0u8 {
+        return finish_picker
+    }
+    let final_picker_text: str = live_read_text_or_empty(picker_err.clone())
+    if !text_has_focused_copy_trace(final_picker_text) {
+        print_log_file(picker_err.clone())
+        say_err("picker did not report focused search and copy action")
+        return 1u8
+    }
+    let restored: bool = match live_wait_clipboard_bytes(
+        target_bytes.view_of(),
+        80u64,
+        50i64,
+        std.path.join(work, "clipboard.txt"),
+        std.path.join(work, "paste.err"),
+        watcher,
+        mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot poll clipboard restore", error)
+            return 1u8
+        },
+    }
+    if live_check_stop_before(watcher, mut stop) is .Some(code) {
+        return code
+    }
+    if !restored {
+        say_err("picker copy did not restore the searched target entry")
+        return 1u8
+    }
+
+    let status_after_copy: RunResult = match live_run_captured_env(
+        bin.clone(), ["status", "--json"], cli_env.clone(), watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run procheiro status", error)
+            return 1u8
+        },
+    }
+    if status_after_copy.code != 0u8 {
+        live_report_stderr_if_any(status_after_copy.stderr)
+        return status_after_copy.code
+    }
+    if !live_json_report(
+        "history was not intact after picker copy",
+        json_assert_status_entries_at_least(status_after_copy.stdout.clone(), 2u64),
+    ) {
+        return 1u8
+    }
+    if !live_json_report(
+        "unexpected daemon version",
+        json_assert_str_field(status_after_copy.stdout.clone(), "daemon_version", "0.3.0"),
+    ) {
+        return 1u8
+    }
+    if !live_json_report(
+        "unexpected protocol version",
+        json_assert_u64_field(status_after_copy.stdout, "protocol_version", 1u64),
+    ) {
+        return 1u8
+    }
+
+    let clear_result: RunResult = match live_run_captured_env(
+        bin.clone(), ["clear", "--json"], cli_env.clone(), watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run procheiro clear", error)
+            return 1u8
+        },
+    }
+    if clear_result.code != 0u8 {
+        live_report_stderr_if_any(clear_result.stderr)
+        return clear_result.code
+    }
+    if !live_json_report(
+        "entries remain after clear",
+        json_assert_u64_field(clear_result.stdout.clone(), "entries_remaining", 0u64),
+    ) {
+        return 1u8
+    }
+    if !live_json_report(
+        "bytes remain after clear",
+        json_assert_u64_field(clear_result.stdout.clone(), "bytes_remaining", 0u64),
+    ) {
+        return 1u8
+    }
+    if !live_json_report(
+        "daemon-owned live selection was not cleared",
+        json_assert_bool_field(clear_result.stdout, "selection_cleared", true),
+    ) {
+        return 1u8
+    }
+    let cleared_outcome: (bool, str) = match live_wait_selection_cleared(
+        true, 40u64, 50i64, watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot poll selection clear", error)
+            return 1u8
+        },
+    };
+    if live_check_stop_before(watcher, mut stop) is .Some(code) {
+        return code
+    }
+    if !cleared_outcome.0 {
+        if !cleared_outcome.1.is_empty() {
+            say_err(cleared_outcome.1.trim_end().clone())
+        }
+        say_err("live selection still present after clear")
+        return 1u8
+    }
+
+    if !live_stop_server(tracker.server_pid, dirs.run.clone()) {
+        return 1u8
+    }
+    tracker.server_pid = 0u64
+    if !live_assert_host_config_unchanged("acceptance", config_before) {
+        return 1u8
+    }
+    say("acceptance ok: procheiro built, doctor auto-started server with one notice, owner-only temp state/runtime, no INET sockets, picker launched with no args focused search and copied entry id=${target_id}, history intact, clear removed data and selection, graceful shutdown, host config unchanged\n")
+    0u8
+}

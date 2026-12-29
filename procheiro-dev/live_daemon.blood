@@ -1,0 +1,811 @@
+/// Live Hyprland smoke for the real server, CLI auto-start lifecycle, and clipboard.
+namespace procheiro_dev
+
+priv fn live_report_stderr_if_any(text: str) needs { std.sys.Stdio } {
+    if !text.is_empty() {
+        say_err(text.trim_end().clone())
+    }
+}
+
+/// `procheiro-dev live-daemon-smoke`: real server, CLI auto-start, and clipboard smoke.
+priv fn cmd_live_daemon_smoke() -> u8 needs {
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Net,
+    std.sys.Unix,
+    std.sys.Poll,
+    std.sys.Signals,
+    std.os.Libc,
+    PosixFs,
+} {
+    let wayland_present: bool = std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .Some(_)
+        && std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") is .Some(_)
+    if !wayland_present {
+        say_err("live smoke prerequisite missing: WAYLAND_DISPLAY/XDG_RUNTIME_DIR is not set")
+        return 2u8
+    }
+    let watcher: std.sys.SignalWatcher = match open_stop_watcher() {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot open signal watcher", error)
+            return 1u8
+        },
+    }
+    defer close_stop_watcher_quiet(move watcher)
+    let stop: StopState = StopState { code: .None }
+
+    if !hyprland_reachable(watcher, mut stop) {
+        say_err("live smoke prerequisite missing: no reachable Hyprland session")
+        return 2u8
+    }
+    for tool in ["wl-copy", "wl-paste"] {
+        if !binary_available(tool) {
+            say_err("live smoke prerequisite missing: ${tool} unavailable")
+            return 2u8
+        }
+    }
+    let prereqs_opt: Option<LiveBuildPrereqs> = live_require_build_prerequisites("live smoke", false)
+    let .Some(prereqs) = prereqs_opt else {
+        return 2u8
+    }
+    if live_check_stop_before(watcher, mut stop) is .Some(code) {
+        return code
+    }
+    let wayland_abs_opt: Option<str> = live_wayland_abs(true)
+    let .Some(wayland_abs) = wayland_abs_opt else {
+        say_err("live smoke prerequisite missing: WAYLAND_DISPLAY/XDG_RUNTIME_DIR is not set")
+        return 2u8
+    }
+
+    let created = match live_create_work("proch21-live.") {
+        .Ok(value) => value,
+        .Err(error) => {
+            say_err("cannot create live workspace: ${std.sys.IoKind.message(error.kind)} (<live workspace>)")
+            return 1u8
+        },
+    }
+    let (work, dirs, config_before) = created
+    let tracker: LiveServerTracker = LiveServerTracker {}
+    defer live_cleanup(tracker, work.clone())
+
+    let bin: str = match live_prepare_procheiro_binary(prereqs, work.clone(), watcher, mut stop) {
+        .Ok(value) => value,
+        .Err(code) => return code,
+    }
+    let cli_env: Vec<str> = live_cli_env(dirs, wayland_abs.clone())
+    let socket_path: str = std.path.join(std.path.join(dirs.run, "procheiro"), "procheiro.sock")
+
+    // First use with no server: human status auto-starts and prints one notice.
+    tracker.touched = true
+    live_clear_selection(watcher, mut stop)
+    if live_check_stop_before(watcher, mut stop) is .Some(code) {
+        return code
+    }
+    let status_human: RunResult = match live_run_captured_env(
+        bin.clone(), ["status"], cli_env.clone(), watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run procheiro status", error)
+            return 1u8
+        },
+    }
+    if status_human.code != 0u8 {
+        live_report_stderr_if_any(status_human.stderr)
+        say_err("first-use human status failed")
+        return 1u8
+    }
+    if !status_human.stdout.contains("daemon_version: 0.3.0") {
+        say(status_human.stdout.clone())
+        say_err("first-use status output missing daemon version")
+        return 1u8
+    }
+    if status_human.stderr != "Starting background server...\n" {
+        live_report_stderr_if_any(status_human.stderr)
+        say_err("first-use human status did not print exactly one startup notice")
+        return 1u8
+    }
+    match live_wait_socket(socket_path.clone(), 100u64, 50i64, watcher, mut stop) {
+        .Ok(.Ready) => (),
+        .Ok(.Stopped) => return live_stop_code_or(watcher, mut stop, 1u8),
+        .Ok(.TimedOut) | .Ok(.Exited) => {
+            say_err("auto-started server socket missing")
+            return 1u8
+        },
+        .Err(error) => {
+            report_process_error("cannot wait for server socket", error)
+            return 1u8
+        },
+    }
+    let server_pid_opt: Option<u64> = live_find_server_pid(
+        bin.clone(), dirs.run.clone(), .Some(dirs.state.clone()),
+    )
+    let .Some(server_pid) = server_pid_opt else {
+        say_err("auto-started server process not found")
+        return 1u8
+    }
+    tracker.server_pid = server_pid
+    if path_mode_bits(socket_path) != .Some(0o600u64) {
+        say_err("auto-started server socket is not 0600")
+        return 1u8
+    }
+    if path_mode_bits(std.path.join(dirs.run, "procheiro")) != .Some(0o700u64) {
+        say_err("auto-started runtime directory is not 0700")
+        return 1u8
+    }
+
+    // Reuse: JSON status stays silent, valid, and targets the same server.
+    let status_json: RunResult = match live_run_captured_env(
+        bin.clone(), ["status", "--json"], cli_env.clone(), watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run procheiro status --json", error)
+            return 1u8
+        },
+    }
+    if !status_json.stderr.is_empty() {
+        live_report_stderr_if_any(status_json.stderr)
+        say_err("reused server JSON status was not silent")
+        return 1u8
+    }
+    if status_json.code != 0u8 {
+        say_err("reused server JSON status exited ${status_json.code}")
+        return status_json.code
+    }
+    if !live_json_report(
+        "fresh state directory is not empty",
+        json_assert_u64_field(status_json.stdout, "entries", 0u64),
+    ) {
+        return 1u8
+    }
+    if !live_json_report(
+        "unexpected daemon version",
+        json_assert_str_field(status_json.stdout, "daemon_version", "0.3.0"),
+    ) {
+        return 1u8
+    }
+    if !live_json_report(
+        "unexpected protocol version",
+        json_assert_u64_field(status_json.stdout, "protocol_version", 1u64),
+    ) {
+        return 1u8
+    }
+    let reused_pid: Option<u64> = live_find_server_pid(
+        bin.clone(), dirs.run.clone(), .Some(dirs.state.clone()),
+    )
+    if reused_pid != .Some(server_pid) {
+        say_err("reuse started a different server")
+        return 1u8
+    }
+    if live_server_pids(bin.clone(), dirs.run.clone(), .Some(dirs.state.clone())).len() != 1u64 {
+        say_err("expected exactly one server after reuse")
+        return 1u8
+    }
+
+    let doctor_result: RunResult = match live_run_captured_env(
+        bin.clone(), ["doctor"], cli_env.clone(), watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run procheiro doctor", error)
+            return 1u8
+        },
+    }
+    if !doctor_result.stderr.is_empty() {
+        live_report_stderr_if_any(doctor_result.stderr)
+        say_err("doctor printed unexpected stderr while reusing the server")
+        return 1u8
+    }
+    if !doctor_result.stdout.contains("PASS database:") {
+        say_err(doctor_result.stdout.clone())
+        say_err("doctor database check failed")
+        return 1u8
+    }
+    if !doctor_result.stdout.contains("PASS wayland:") {
+        say_err(doctor_result.stdout.clone())
+        say_err("doctor wayland check failed")
+        return 1u8
+    }
+    if !doctor_result.stdout.contains("doctor: all checks passed") {
+        say_err(doctor_result.stdout.clone())
+        say_err("doctor failed")
+        return 1u8
+    }
+
+    // A second foreground serve fails against the lock and leaves the server intact.
+    let second_serve: RunResult = match live_run_captured_env(
+        bin.clone(), ["serve"], cli_env.clone(), watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run procheiro serve", error)
+            return 1u8
+        },
+    }
+    if second_serve.code == 0u8 {
+        say_err("second foreground serve unexpectedly succeeded")
+        return 1u8
+    }
+    if !second_serve.stderr.contains("daemon: another daemon is already running") {
+        live_report_stderr_if_any(second_serve.stderr)
+        say_err("second serve did not report the lock holder")
+        return 1u8
+    }
+    if live_find_server_pid(bin.clone(), dirs.run.clone(), .Some(dirs.state.clone())) != .Some(server_pid) {
+        say_err("second serve replaced the running server")
+        return 1u8
+    }
+    if live_server_pids(bin.clone(), dirs.run.clone(), .Some(dirs.state.clone())).len() != 1u64 {
+        say_err("serve spawned another server")
+        return 1u8
+    }
+    let after_serve: RunResult = match live_run_captured_env(
+        bin.clone(), ["status", "--json"], cli_env.clone(), watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run procheiro status --json", error)
+            return 1u8
+        },
+    }
+    if !after_serve.stderr.is_empty() {
+        live_report_stderr_if_any(after_serve.stderr)
+        say_err("server unhealthy after rejected second serve")
+        return 1u8
+    }
+    if after_serve.code != 0u8 {
+        say_err("server unhealthy after rejected second serve")
+        return 1u8
+    }
+
+    let payload: str = "procheiro-live-${live_nonce()}"
+    let payload_path: str = std.path.join(work, "payload.txt")
+    match try write_text_file(payload_path.clone(), payload.clone()) {
+        .Ok(_) => (),
+        .Err(error) => {
+            say_err("cannot write payload fixture: ${std.text.show(error)}")
+            return 1u8
+        },
+    }
+    let payload_bytes: Vec<u8> = std.bytes.of_str(payload.clone())
+    tracker.touched = true
+    let copy_text: RunResult = match live_wl_copy_bytes(
+        "text/plain;charset=utf-8",
+        false,
+        payload_bytes.view_of(),
+        watcher,
+        mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run wl-copy", error)
+            return 1u8
+        },
+    }
+    if copy_text.code != 0u8 {
+        live_report_stderr_if_any(copy_text.stderr)
+        return 1u8
+    }
+
+    let found_id_opt: Option<u64> = match live_wait_search_id(
+        bin.clone(), cli_env.clone(), payload.clone(), 100u64, 50i64, watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot poll CLI search", error)
+            return 1u8
+        },
+    }
+    let .Some(found_id) = found_id_opt else {
+        if live_check_stop_before(watcher, mut stop) is .Some(code) {
+            return code
+        }
+        say_err("payload not captured/searchable through CLI")
+        return 1u8
+    }
+
+    let list_result: RunResult = match live_run_captured_env(
+        bin.clone(), ["list", "--json"], cli_env.clone(), watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run procheiro list", error)
+            return 1u8
+        },
+    }
+    if list_result.code != 0u8 {
+        live_report_stderr_if_any(list_result.stderr)
+        return 1u8
+    }
+    if !live_json_report(
+        "captured id missing from list",
+        match json_entries_contains_id(list_result.stdout, found_id) {
+            .Ok(true) => .Ok(()),
+            .Ok(false) => .Err(JsonCheckError.Mismatch {
+                field: "entries"
+                expected: "${found_id}"
+                actual: "missing"
+            }),
+            .Err(error) => .Err(error.clone()),
+        },
+    ) {
+        return 1u8
+    }
+
+    let copy_result: RunResult = match live_run_captured_env(
+        bin.clone(),
+        ["copy", "${found_id}", "--json"],
+        cli_env.clone(),
+        watcher,
+        mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run procheiro copy", error)
+            return 1u8
+        },
+    }
+    if copy_result.code != 0u8 {
+        live_report_stderr_if_any(copy_result.stderr)
+        return 1u8
+    }
+    if !live_json_report(
+        "copy result was not copied",
+        json_assert_bool_field(copy_result.stdout, "copied", true),
+    ) {
+        return 1u8
+    }
+    if !live_json_report(
+        "copy id mismatch",
+        json_assert_u64_field(copy_result.stdout, "id", found_id),
+    ) {
+        return 1u8
+    }
+
+    let restored_path: str = std.path.join(work, "restored.txt")
+    let paste_err: str = std.path.join(work, "paste.err")
+    let restored: bool = match live_wait_clipboard_bytes(
+        payload_bytes.view_of(),
+        100u64,
+        50i64,
+        restored_path,
+        paste_err,
+        watcher,
+        mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot poll clipboard restore", error)
+            return 1u8
+        },
+    }
+    if live_check_stop_before(watcher, mut stop) is .Some(code) {
+        return code
+    }
+    if !restored {
+        say_err("restored clipboard payload mismatch")
+        return 1u8
+    }
+
+    let status_after_copy: RunResult = match live_run_captured_env(
+        bin.clone(), ["status", "--json"], cli_env.clone(), watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run procheiro status", error)
+            return 1u8
+        },
+    }
+    if status_after_copy.code != 0u8 {
+        live_report_stderr_if_any(status_after_copy.stderr)
+        return 1u8
+    }
+    if !live_json_report(
+        "history was not intact after copy",
+        json_assert_status_entries_at_least(status_after_copy.stdout.clone(), 1u64),
+    ) {
+        return 1u8
+    }
+    if !live_json_report(
+        "unexpected daemon version",
+        json_assert_str_field(status_after_copy.stdout.clone(), "daemon_version", "0.3.0"),
+    ) {
+        return 1u8
+    }
+    if !live_json_report(
+        "unexpected protocol version",
+        json_assert_u64_field(status_after_copy.stdout, "protocol_version", 1u64),
+    ) {
+        return 1u8
+    }
+
+    let clear_result: RunResult = match live_run_captured_env(
+        bin.clone(), ["clear", "--json"], cli_env.clone(), watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run procheiro clear", error)
+            return 1u8
+        },
+    }
+    if clear_result.code != 0u8 {
+        live_report_stderr_if_any(clear_result.stderr)
+        return 1u8
+    }
+    if !live_json_report(
+        "entries remain after clear",
+        json_assert_u64_field(clear_result.stdout.clone(), "entries_remaining", 0u64),
+    ) {
+        return 1u8
+    }
+    if !live_json_report(
+        "bytes remain after clear",
+        json_assert_u64_field(clear_result.stdout.clone(), "bytes_remaining", 0u64),
+    ) {
+        return 1u8
+    }
+    if !live_json_report(
+        "daemon-owned live selection was not cleared",
+        json_assert_bool_field(clear_result.stdout, "selection_cleared", true),
+    ) {
+        return 1u8
+    }
+    let cleared_outcome: (bool, str) = match live_wait_selection_cleared(
+        true, 40u64, 50i64, watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot poll selection clear", error)
+            return 1u8
+        },
+    }
+    if live_check_stop_before(watcher, mut stop) is .Some(code) {
+        return code
+    }
+    if !cleared_outcome.0 {
+        if !cleared_outcome.1.is_empty() {
+            say_err(cleared_outcome.1.trim_end().clone())
+        }
+        say_err("live selection still present after clear")
+        return 1u8
+    }
+
+    // Sensitive offers must not be persisted.
+    let secret_payload: str = "p21secret${live_nonce()}"
+    let secret_bytes: Vec<u8> = std.bytes.of_str(secret_payload.clone())
+    let sensitive_copy: RunResult = match live_wl_copy_bytes(
+        "text/plain;charset=utf-8",
+        true,
+        secret_bytes.view_of(),
+        watcher,
+        mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run wl-copy --sensitive", error)
+            return 1u8
+        },
+    }
+    if sensitive_copy.code != 0u8 {
+        live_report_stderr_if_any(sensitive_copy.stderr)
+        return 1u8
+    }
+    std.time.sleep(std.time.millis(600i64))
+    if live_check_stop_before(watcher, mut stop) is .Some(code) {
+        return code
+    }
+    let secret_search: RunResult = match live_run_captured_env(
+        bin.clone(),
+        ["search", secret_payload.clone(), "--json"],
+        cli_env.clone(),
+        watcher,
+        mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run procheiro search", error)
+            return 1u8
+        },
+    }
+    if secret_search.code != 0u8 {
+        live_report_stderr_if_any(secret_search.stderr)
+        return 1u8
+    }
+    if !live_json_report(
+        "sensitive offer was persisted",
+        json_assert_entries_empty(secret_search.stdout),
+    ) {
+        return 1u8
+    }
+    let status_after_secret: RunResult = match live_run_captured_env(
+        bin.clone(), ["status", "--json"], cli_env.clone(), watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run procheiro status", error)
+            return 1u8
+        },
+    }
+    if status_after_secret.code != 0u8 {
+        live_report_stderr_if_any(status_after_secret.stderr)
+        return 1u8
+    }
+    if !live_json_report(
+        "sensitive offer changed stored entries",
+        json_assert_u64_field(status_after_secret.stdout, "entries", 0u64),
+    ) {
+        return 1u8
+    }
+
+    // Graceful SIGTERM shutdown: state remains, socket/lock removed.
+    if !live_stop_server(tracker.server_pid, dirs.run.clone()) {
+        return 1u8
+    }
+    tracker.server_pid = 0u64
+    if !dir_exists(std.path.join(dirs.state, "procheiro")) {
+        say_err("state directory was removed on shutdown")
+        return 1u8
+    }
+
+    // Concurrent fresh JSON starts converge on one server.
+    let crun: str = std.path.join(work, "concurrent/run")
+    let cstate: str = std.path.join(work, "concurrent/state")
+    let cconfig: str = std.path.join(work, "concurrent/config")
+    let chome: str = std.path.join(work, "concurrent/home")
+    let ccache: str = std.path.join(work, "concurrent/cache")
+    for dir in [crun.clone(), cstate.clone(), cconfig.clone(), chome.clone(), ccache.clone()] {
+        let made: Result<(), std.sys.IoError> = try live_make_private_dir(dir)
+        match made {
+            .Ok(_) => (),
+            .Err(error) => {
+                say_err("cannot create concurrent test directory: ${std.sys.IoKind.message(error.kind)}")
+                return 1u8
+            },
+        }
+    }
+    let concurrent_dirs: SandboxDirs = SandboxDirs {
+        run: crun.clone(),
+        state: cstate.clone(),
+        config: cconfig.clone(),
+        home: chome.clone(),
+        cache: ccache.clone(),
+    }
+    let cenv: Vec<str> = live_cli_env(concurrent_dirs, wayland_abs.clone())
+    let c1_out: str = std.path.join(work, "c1.json")
+    let c1_err: str = std.path.join(work, "c1.err")
+    let c2_out: str = std.path.join(work, "c2.json")
+    let c2_err: str = std.path.join(work, "c2.err")
+    let c1_cmd: std.sys.Command = make_command(bin.clone(), ["status", "--json"])
+    c1_cmd.env = .Some(cenv.clone())
+    let c1_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_redirect(
+        c1_cmd, c1_out.clone(), .Separate, c1_err.clone(),
+    )
+    let c1_child: std.sys.IoChild = match c1_spawn {
+        .Ok(child) => child,
+        .Err(error) => {
+            say_err("cannot start first concurrent client: ${std.text.show(error)}")
+            return 1u8
+        },
+    }
+    let c2_cmd: std.sys.Command = make_command(bin.clone(), ["status", "--json"])
+    c2_cmd.env = .Some(cenv.clone())
+    let c2_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_redirect(
+        c2_cmd, c2_out.clone(), .Separate, c2_err.clone(),
+    )
+    let c2_child: std.sys.IoChild = match c2_spawn {
+        .Ok(child) => child,
+        .Err(error) => {
+            live_terminate_child("first concurrent client", move c1_child, watcher)
+            say_err("cannot start second concurrent client: ${std.text.show(error)}")
+            return 1u8
+        },
+    }
+    let rc1: u8 = match wait_child(move c1_child, watcher, mut stop, 15_000_000_000u64) {
+        .Ok(code) => code,
+        .Err(error) => {
+            live_terminate_child("second concurrent client", move c2_child, watcher)
+            report_process_error("cannot wait for first concurrent client", error)
+            return 1u8
+        },
+    }
+    let rc2: u8 = match wait_child(move c2_child, watcher, mut stop, 15_000_000_000u64) {
+        .Ok(code) => code,
+        .Err(error) => {
+            report_process_error("cannot wait for second concurrent client", error)
+            return 1u8
+        },
+    }
+    if live_check_stop_before(watcher, mut stop) is .Some(code) {
+        return code
+    }
+    if rc1 != 0u8 {
+        live_report_stderr_if_any(live_read_text_or_empty(c1_err))
+        say_err("first concurrent client failed: ${rc1}")
+        return 1u8
+    }
+    if rc2 != 0u8 {
+        live_report_stderr_if_any(live_read_text_or_empty(c2_err))
+        say_err("second concurrent client failed: ${rc2}")
+        return 1u8
+    }
+    let c1_err_text: str = live_read_text_or_empty(c1_err.clone())
+    let c2_err_text: str = live_read_text_or_empty(c2_err.clone())
+    if !c1_err_text.is_empty() || !c2_err_text.is_empty() {
+        live_report_stderr_if_any(c1_err_text.clone())
+        live_report_stderr_if_any(c2_err_text.clone())
+        say_err("JSON auto-start printed a human notice")
+        return 1u8
+    }
+    for path in [std.path.join(work, "c1.json"), std.path.join(work, "c2.json")] {
+        let text: str = live_read_text_or_empty(path)
+        if !live_json_report(
+            "concurrent client got wrong daemon",
+            json_assert_str_field(text.clone(), "daemon_version", "0.3.0"),
+        ) {
+            return 1u8
+        }
+        if !live_json_report(
+            "concurrent client got wrong protocol",
+            json_assert_u64_field(text, "protocol_version", 1u64),
+        ) {
+            return 1u8
+        }
+    }
+    let extra_pid_opt: Option<u64> = live_find_server_pid(
+        bin.clone(), crun.clone(), .Some(cstate.clone()),
+    )
+    let .Some(extra_pid) = extra_pid_opt else {
+        say_err("concurrent auto-start did not leave a server")
+        return 1u8
+    }
+    tracker.extra_server_pid = extra_pid
+    if live_server_pids(bin.clone(), crun.clone(), .Some(cstate.clone())).len() != 1u64 {
+        say_err("concurrent fresh starts left duplicate servers")
+        return 1u8
+    }
+
+    // Startup failure reports a bounded reason and exits 3 promptly.
+    let frun: str = std.path.join(work, "fail/run")
+    let fstate: str = std.path.join(work, "fail/state")
+    let fconfig: str = std.path.join(work, "fail/config")
+    let fhome: str = std.path.join(work, "fail/home")
+    let fcache: str = std.path.join(work, "fail/cache")
+    for dir in [frun.clone(), fstate.clone(), fconfig.clone(), fhome.clone(), fcache.clone()] {
+        let made: Result<(), std.sys.IoError> = try live_make_private_dir(dir)
+        match made {
+            .Ok(_) => (),
+            .Err(error) => {
+                say_err("cannot create startup-failure test directory: ${std.sys.IoKind.message(error.kind)}")
+                return 1u8
+            },
+        }
+    }
+    let blocked_state: str = std.path.join(fstate, "procheiro")
+    match try write_text_file(blocked_state.clone(), "not a directory") {
+        .Ok(_) => (),
+        .Err(error) => {
+            say_err("cannot write blocked state fixture: ${std.text.show(error)}")
+            return 1u8
+        },
+    }
+    match try chmod_path(blocked_state, 0o600u32) {
+        .Ok(_) => (),
+        .Err(error) => {
+            say_err("cannot secure blocked state fixture: ${std.text.show(error)}")
+            return 1u8
+        },
+    }
+    let fail_dirs: SandboxDirs = SandboxDirs {
+        run: frun.clone(),
+        state: fstate.clone(),
+        config: fconfig.clone(),
+        home: fhome.clone(),
+        cache: fcache.clone(),
+    }
+    let fenv: Vec<str> = live_cli_env(fail_dirs, wayland_abs.clone())
+    let fail_started: u64 = std.sys.Clock.now()
+    let fail_json: RunResult = match live_run_captured_env(
+        bin.clone(), ["status", "--json"], fenv.clone(), watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run failing startup client", error)
+            return 1u8
+        },
+    }
+    let fail_elapsed_ns: u64 = std.sys.Clock.now() - fail_started
+    if fail_json.code != 3u8 {
+        live_report_stderr_if_any(fail_json.stderr)
+        say_err("startup failure JSON exit was ${fail_json.code}, expected 3")
+        return 1u8
+    }
+    if fail_elapsed_ns > 5_000_000_000u64 {
+        let secs: u64 = fail_elapsed_ns / 1_000_000_000u64
+        say_err("startup failure took ${secs}s; expected a prompt bounded failure")
+        return 1u8
+    }
+    if fail_json.stderr.contains("Starting background server...") {
+        live_report_stderr_if_any(fail_json.stderr)
+        say_err("JSON startup failure printed a human notice")
+        return 1u8
+    }
+    let fail_raw: str = fail_json.stderr.trim()
+    if fail_raw.contains("\n") {
+        say_err("JSON error was not one line")
+        return 1u8
+    }
+    if !live_json_report(
+        "startup failure JSON request failed",
+        json_assert_str_field(fail_raw.clone(), "code", "daemon_unavailable"),
+    ) {
+        return 1u8
+    }
+    let fail_message: str = match json_str_field(fail_raw, "message") {
+        .Ok(value) => value,
+        .Err(error) => {
+            say_err("startup failure JSON invalid: ${json_check_error_cause(error)}")
+            return 1u8
+        },
+    }
+    if !fail_message.starts_with("background server failed to start:") {
+        say_err(fail_message)
+        return 1u8
+    }
+    if !fail_message.contains("state directory is unavailable") {
+        say_err(fail_message)
+        return 1u8
+    }
+    if fail_message.len() > 512u64 {
+        say_err("startup failure reason is not bounded")
+        return 1u8
+    }
+    let fail_human: RunResult = match live_run_captured_env(
+        bin.clone(), ["status"], fenv.clone(), watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run failing human startup client", error)
+            return 1u8
+        },
+    }
+    if fail_human.code != 3u8 {
+        live_report_stderr_if_any(fail_human.stderr)
+        say_err("startup failure human exit was ${fail_human.code}, expected 3")
+        return 1u8
+    }
+    let notice_count: u64 = 0u64
+    for line in fail_human.stderr.lines() {
+        if line.trim() == "Starting background server..." {
+            notice_count += 1u64
+        }
+    }
+    if notice_count != 1u64 {
+        live_report_stderr_if_any(fail_human.stderr)
+        say_err("human startup failure did not print exactly one notice")
+        return 1u8
+    }
+    if !fail_human.stderr.contains("background server failed to start: state directory is unavailable") {
+        live_report_stderr_if_any(fail_human.stderr)
+        say_err("human startup failure missing bounded reason")
+        return 1u8
+    }
+    if live_server_pids(bin.clone(), frun.clone(), .Some(fstate.clone())).len() != 0u64 {
+        say_err("failed startup left a server process")
+        return 1u8
+    }
+
+    if !live_stop_server(tracker.extra_server_pid, crun.clone()) {
+        return 1u8
+    }
+    tracker.extra_server_pid = 0u64
+    if !live_assert_host_config_unchanged("server smoke", config_before) {
+        return 1u8
+    }
+    say("live server smoke ok: first-use human auto-start notice, JSON reuse silence, doctor passed, second serve rejected by lock, captured id=${found_id}, CLI search/list, restored payload (${payload_bytes.len()} bytes), clear removed live selection, sensitive skipped, graceful auto-started server shutdown, concurrent JSON starts converged on one server, startup failure bounded exit 3, host config unchanged\n")
+    0u8
+}

@@ -2,9 +2,6 @@
 /// Unix sockets with typed filter/search behavior and command logging.
 namespace procheiro_dev
 
-/// Fixed 1x1 PNG thumbnail served for image previews.
-priv const FAKE_PNG_BASE64: str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOoWvT9PwAGwAMTz+NwKgAAAABJRU5ErkJggg=="
-
 /// Result of a fixture search: matching entries and an optional inline issue.
 @derive(Eq, Show)
 priv struct FakeSearchResult {
@@ -227,7 +224,7 @@ priv fn fake_response_with_flag(
                 procheiro_core.PreviewInfo {
                     entry
                     text: .None
-                    thumbnail_base64: .Some(FAKE_PNG_BASE64.clone())
+                    thumbnail_base64: .Some(procheiro_core.TINY_PNG_BASE64.clone())
                     thumbnail_mime: .Some("image/png")
                 }
             } else {

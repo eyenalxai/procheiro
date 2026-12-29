@@ -1,0 +1,1240 @@
+/// Shared live-harness environment, configuration snapshots, `/proc` scanning,
+/// prerequisite preflights, and cleanup helpers.
+namespace procheiro_dev
+
+/// Result of a bounded readiness poll.
+@derive(Copy, Eq, Show)
+priv enum LiveWait {
+    Ready
+    Exited
+    TimedOut
+    Stopped
+}
+
+/// Per-run process cleanup state for detached servers (auto-started by the CLI).
+@derive(Copy)
+priv struct LiveServerTracker {
+    priv touched: bool = false
+    priv server_pid: u64 = 0u64
+    priv extra_server_pid: u64 = 0u64
+}
+
+/// Host environment entries with the given overrides replacing existing keys and
+/// preserving all unrelated host variables.
+priv fn host_env_with_overrides(overrides: [(str, str)]) -> Vec<str> needs { std.sys.Env } {
+    let host_pairs: Vec<(str, str)> = std.sys.Env.vars()
+    let filtered: Vec<(str, str)> = Vec.with_capacity<(str, str)>(host_pairs.len())
+    for pair in host_pairs {
+        let replaced: bool = for entry in overrides {
+            if entry.0 == pair.0 {
+                break true
+            }
+        } else {
+            false
+        }
+        if !replaced {
+            filtered.push((pair.0.clone(), pair.1.clone()))
+        }
+    }
+    let unset: [str; 0] = []
+    build_env_entries(filtered.view_of(), unset, overrides)
+}
+
+/// Builds an isolated child environment for live harness processes: private XDG
+/// and HOME directories plus the absolute Wayland socket, stripping ambient
+/// `PROCHEIRO_*` controls while preserving host session/desktop variables.
+priv fn live_env_entries(
+    dirs: SandboxDirs,
+    wayland_abs: str,
+    extra: [(str, str)],
+) -> Vec<str> needs { std.sys.Env } {
+    let host_pairs: Vec<(str, str)> = std.sys.Env.vars()
+    let filtered: Vec<(str, str)> = Vec.with_capacity<(str, str)>(host_pairs.len())
+    for pair in host_pairs {
+        let key: str = pair.0
+        if key.starts_with("PROCHEIRO_")
+            || key == "XDG_RUNTIME_DIR"
+            || key == "XDG_STATE_HOME"
+            || key == "XDG_CONFIG_HOME"
+            || key == "HOME"
+            || key == "XDG_CACHE_HOME"
+            || key == "WAYLAND_DISPLAY"
+            || key == "WAYLAND_SOCKET" {
+            continue
+        }
+        filtered.push((key.clone(), pair.1.clone()))
+    }
+    let set: Vec<(str, str)> = Vec.with_capacity<(str, str)>(10u64 + extra.len())
+    set.push(("XDG_RUNTIME_DIR", dirs.run.clone()))
+    set.push(("XDG_STATE_HOME", dirs.state.clone()))
+    set.push(("XDG_CONFIG_HOME", dirs.config.clone()))
+    set.push(("HOME", dirs.home.clone()))
+    set.push(("XDG_CACHE_HOME", dirs.cache.clone()))
+    set.push(("WAYLAND_DISPLAY", wayland_abs.clone()))
+    for entry in extra {
+        set.push((entry.0.clone(), entry.1.clone()))
+    }
+    let unset: [str; 0] = []
+    build_env_entries(filtered.view_of(), unset, set.view_of())
+}
+
+/// Builds the isolated environment used by live CLI/picker/server invocations.
+priv fn live_cli_env(dirs: SandboxDirs, wayland_abs: str) -> Vec<str> needs { std.sys.Env } {
+    let no_extra: [(str, str); 0] = []
+    live_env_entries(dirs, wayland_abs, no_extra)
+}
+
+/// Absolute Wayland display socket path, resolving a relative name against the
+/// host runtime directory or `/run/user/<uid>`.
+priv fn live_wayland_abs(require_runtime_env: bool) -> Option<str> needs { std.sys.Env } {
+    let display: str = match std.sys.Env.var_non_empty("WAYLAND_DISPLAY") {
+        .Some(value) => value,
+        .None => return .None,
+    }
+    if display.starts_with("/") {
+        return .Some(display)
+    }
+    let runtime_opt: Option<str> = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR")
+    let base: str = match runtime_opt {
+        .Some(value) => value,
+        .None => if require_runtime_env {
+            return .None
+        } else {
+            let uid: u32 = std.os.current_euid() ?? 0u32
+            "/run/user/${uid}"
+        },
+    }
+    .Some(std.path.join(base, display))
+}
+
+/// Random 12-hex-character payload suffix equivalent to six random bytes.
+priv fn live_nonce() -> str needs { std.sys.Random, std.sys.Clock, std.sys.Process } {
+    let bytes_opt: Option<Vec<u8>> = try {
+        .Some(std.sys.Random.bytes(6u64)?)
+    } catch {
+        std.os.Errno { .. } => .None,
+    }
+    match bytes_opt {
+        .Some(bytes) => std.enc.hex_str(bytes.view_of()),
+        .None => {
+            let wall: i64 = std.sys.Clock.wall().ns
+            let pid: u32 = std.sys.Process.pid()
+            "p${pid}x${wall}"
+        },
+    }
+}
+
+priv fn snapshot_line(path: str, stat: std.sys.Stat) -> str {
+    "${path} ${stat.len} ${stat.modified.ns}"
+}
+
+priv fn snapshot_push(mut lines: Vec<str>, path: str, stat: std.sys.Stat) {
+    lines.push(snapshot_line(path, stat))
+}
+
+priv fn snapshot_optional_lstat(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.lstat(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+priv fn snapshot_list_optional(path: str) -> Option<Vec<std.sys.DirEntry>> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.list(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+/// Equivalent to `find <dir> -type f -printf '%p %s %T@\n'` for each config root.
+priv fn snapshot_files_only(mut lines: Vec<str>, path: str) needs { std.sys.Fs } {
+    let stat_opt: Option<std.sys.Stat> = snapshot_optional_lstat(path)
+    let .Some(stat) = stat_opt else { return }
+    if stat.kind is std.sys.FileKind.File {
+        snapshot_push(mut lines, path.clone(), stat)
+        return
+    }
+    if !(stat.kind is std.sys.FileKind.Dir) {
+        return
+    }
+    let entries_opt: Option<Vec<std.sys.DirEntry>> = snapshot_list_optional(path)
+    let .Some(entries) = entries_opt else { return }
+    for entry in entries {
+        let child: str = std.path.join(path, entry.name)
+        let child_stat_opt: Option<std.sys.Stat> = snapshot_optional_lstat(child)
+        let .Some(child_stat) = child_stat_opt else { continue }
+        match child_stat.kind {
+            .Dir => snapshot_files_only(mut lines, child),
+            .File => snapshot_push(mut lines, child, child_stat),
+            .Symlink | .Other => (),
+        }
+    }
+}
+
+/// Equivalent to `find <dir> -printf '%p %s %T@\n'` including the root entry and
+/// every descendant entry.
+priv fn snapshot_all_entries(mut lines: Vec<str>, path: str, include_self: bool) needs { std.sys.Fs } {
+    let stat_opt: Option<std.sys.Stat> = snapshot_optional_lstat(path)
+    let .Some(stat) = stat_opt else { return }
+    if include_self {
+        snapshot_push(mut lines, path.clone(), stat)
+    }
+    if !(stat.kind is std.sys.FileKind.Dir) {
+        return
+    }
+    let entries_opt: Option<Vec<std.sys.DirEntry>> = snapshot_list_optional(path)
+    let .Some(entries) = entries_opt else { return }
+    for entry in entries {
+        snapshot_all_entries(mut lines, std.path.join(path, entry.name), true)
+    }
+}
+
+/// Snapshots host Hyprland/Omarchy/systemd user config files and the host
+/// Procheiro state directory as sorted `path size mtime_ns` lines.
+priv fn host_config_snapshot() -> str needs { std.sys.Env, std.sys.Fs } {
+    let home: str = std.sys.Env.var_non_empty("HOME") ?? ""
+    let lines: Vec<str> = Vec.new<str>()
+    if !home.is_empty() {
+        for rel in [".config/hypr", ".config/omarchy", ".config/systemd/user"] {
+            snapshot_files_only(mut lines, std.path.join(home, rel))
+        }
+        snapshot_all_entries(mut lines, std.path.join(home, ".local/state/procheiro"), true)
+    }
+    lines.sort()
+    let out: str = ""
+    for line in lines {
+        out.push(line.clone())
+        out.push_byte(10u8)
+    }
+    out
+}
+
+priv fn report_snapshot_diff(before: str, after: str) needs { std.sys.Stdio } {
+    let before_lines: Vec<str> = before.lines()
+    let after_lines: Vec<str> = after.lines()
+    for line in before_lines {
+        if !after_lines.contains(line) {
+            say_err("- ${line}")
+        }
+    }
+    for line in after_lines {
+        if !before_lines.contains(line) {
+            say_err("+ ${line}")
+        }
+    }
+}
+
+/// Verifies the host config snapshot did not change during `label`.
+priv fn live_assert_host_config_unchanged(label: str, before: str) -> bool needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+} {
+    let after: str = host_config_snapshot()
+    if after == before {
+        return true
+    }
+    say_err("host configuration changed during ${label}")
+    report_snapshot_diff(before, after)
+    false
+}
+
+/// Reads `/proc/<pid>/cmdline` or `/proc/<pid>/environ` bytes into NUL-separated
+/// non-empty strings, replacing invalid UTF-8 like Python's decode-with-replace.
+priv fn split_nul_text(raw: [u8]) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let segment: std.bytes.Bytes = std.bytes.Bytes.new()
+    for b in raw {
+        if b == 0u8 {
+            if segment.len() > 0u64 {
+                out.push(std.text.from_utf8_lossy(segment.view_of()))
+                segment.clear()
+            }
+        } else {
+            segment.push_byte(b)
+        }
+    }
+    if segment.len() > 0u64 {
+        out.push(std.text.from_utf8_lossy(segment.view_of()))
+    }
+    out
+}
+
+priv fn text_list_contains(items: [str], wanted: str) -> bool {
+    for item in items {
+        if item == wanted {
+            return true
+        }
+    }
+    false
+}
+
+priv fn read_bytes_optional(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+priv fn live_real_path(path: str) -> str needs { std.sys.Fs } {
+    let resolved: Option<str> = try {
+        .Some(std.sys.Fs.resolve(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    match resolved {
+        .Some(value) => value,
+        .None => path.clone(),
+    }
+}
+
+priv fn proc_numeric_pids(proc_root: str) -> Vec<u64> needs { std.sys.Fs } {
+    let entries_opt: Option<Vec<std.sys.DirEntry>> = try {
+        .Some(std.sys.Fs.list(proc_root)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let .Some(entries) = entries_opt else { return Vec.new<u64>() }
+    let pids: Vec<u64> = Vec.new<u64>()
+    for entry in entries {
+        let name: str = entry.name
+        if name.is_empty() {
+            continue
+        }
+        let all_digits: bool = for c: u32 in name.chars() {
+            if c < '0' || c > '9' {
+                break false
+            }
+        } else {
+            true
+        }
+        if !all_digits {
+            continue
+        }
+        let parsed: Option<u64> = try {
+            .Some(std.num.parse_u64(name)?)
+        } catch {
+            std.Malformed { .. } => .None,
+            std.Overflow { .. } => .None,
+        }
+        if parsed is .Some(pid) {
+            pids.push(pid)
+        }
+    }
+    pids.sort()
+    pids
+}
+
+priv fn proc_binary_matches(proc_root: str, pid: u64, args: [str], binary_real: str) -> bool needs { std.sys.Fs } {
+    if args.len() > 0u64 {
+        let exe_real: str = live_real_path(args[0u64])
+        if exe_real == binary_real {
+            return true
+        }
+    }
+    let exe_link: str = std.path.join(std.path.join(proc_root, "${pid}"), "exe")
+    let target_opt: Option<str> = try {
+        .Some(std.sys.Fs.read_link(exe_link)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    match target_opt {
+        .Some(target) => live_real_path(target) == binary_real,
+        .None => false,
+    }
+}
+
+/// Scans an arbitrary proc root for `serve` processes matching `binary_real`,
+/// `run_dir` in `XDG_RUNTIME_DIR`, and optional `state_dir` in `XDG_STATE_HOME`.
+priv fn proc_server_pids_in(
+    proc_root: str,
+    binary_real: str,
+    run_dir: str,
+    state_dir: Option<str>,
+) -> Vec<u64> needs { std.sys.Fs } {
+    let matches: Vec<u64> = Vec.new<u64>()
+    let run_entry: str = "XDG_RUNTIME_DIR=${run_dir}"
+    for pid in proc_numeric_pids(proc_root) {
+        let pid_dir: str = std.path.join(proc_root, "${pid}")
+        let cmd_raw_opt: Option<Vec<u8>> = read_bytes_optional(std.path.join(pid_dir, "cmdline"))
+        let .Some(cmd_raw) = cmd_raw_opt else { continue }
+        let env_raw_opt: Option<Vec<u8>> = read_bytes_optional(std.path.join(pid_dir, "environ"))
+        let .Some(env_raw) = env_raw_opt else { continue }
+        let args: Vec<str> = split_nul_text(cmd_raw.view_of())
+        if args.len() == 0u64 {
+            continue
+        }
+        let serves: bool = for i in 1..args.len() {
+            if args[i] == "serve" {
+                break true
+            }
+        } else {
+            false
+        }
+        if !serves {
+            continue
+        }
+        let env_entries: Vec<str> = split_nul_text(env_raw.view_of())
+        if !text_list_contains(env_entries.view_of(), run_entry) {
+            continue
+        }
+        if state_dir is .Some(wanted_state) {
+            let state_entry: str = "XDG_STATE_HOME=${wanted_state}"
+            if !text_list_contains(env_entries.view_of(), state_entry) {
+                continue
+            }
+        }
+        if !proc_binary_matches(proc_root, pid, args.view_of(), binary_real) {
+            continue
+        }
+        matches.push(pid)
+    }
+    matches
+}
+
+priv fn live_server_pids(binary: str, run_dir: str, state_dir: Option<str>) -> Vec<u64> needs { std.sys.Fs } {
+    let binary_real: str = live_real_path(binary)
+    proc_server_pids_in("/proc", binary_real, run_dir, state_dir)
+}
+
+priv fn live_find_server_pid(binary: str, run_dir: str, state_dir: Option<str>) -> Option<u64> needs { std.sys.Fs } {
+    let pids: Vec<u64> = live_server_pids(binary, run_dir, state_dir)
+    if pids.len() == 0u64 {
+        .None
+    } else {
+        .Some(pids[0u64])
+    }
+}
+
+priv fn parse_socket_inode(target: str) -> Option<str> {
+    if target.len() <= 9u64 || !target.starts_with("socket:[") || !target.ends_with("]") {
+        return .None
+    }
+    .Some(target[8u64..target.len() - 1u64].clone())
+}
+
+/// Parses inode numbers from the tenth whitespace column of `/proc/net/*` rows.
+priv fn parse_inet_table_inodes(text: str) -> Vec<str> {
+    let inodes: Vec<str> = Vec.new<str>()
+    let lines: Vec<str> = text.lines()
+    if lines.len() <= 1u64 {
+        return inodes
+    }
+    for i in 1..lines.len() {
+        let parts: Vec<str> = std.text.split_whitespace(lines[i])
+        if parts.len() >= 10u64 {
+            inodes.push(parts[9u64].clone())
+        }
+    }
+    inodes
+}
+
+priv fn inet_overlap_inodes(socket_inodes: [str], table_texts: [str]) -> Vec<str> {
+    let table_inodes: Vec<str> = Vec.new<str>()
+    for text in table_texts {
+        for inode in parse_inet_table_inodes(text) {
+            table_inodes.push(inode.clone())
+        }
+    }
+    let overlap: Vec<str> = Vec.new<str>()
+    for inode in socket_inodes {
+        if overlap.contains(inode) {
+            continue
+        }
+        if table_inodes.contains(inode) {
+            overlap.push(inode.clone())
+        }
+    }
+    overlap.sort()
+    overlap
+}
+
+/// Asserts the process holds no sockets whose inodes appear in the INET tables.
+priv fn assert_no_inet_sockets(pid: u32, label: str) -> Result<(), str> needs { std.sys.Fs } {
+    let fd_dir: str = "/proc/${pid}/fd"
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(fd_dir)?
+    } catch {
+        std.sys.IoError { kind, .. } => return .Err("cannot inspect ${label} fds: ${std.sys.IoKind.message(kind)}"),
+    }
+    let socket_inodes: Vec<str> = Vec.new<str>()
+    for entry in entries {
+        let target_opt: Option<str> = try {
+            .Some(std.sys.Fs.read_link(std.path.join(fd_dir, entry.name))?)
+        } catch {
+            std.sys.IoError { .. } => .None,
+        }
+        if target_opt is .Some(target) {
+            if parse_socket_inode(target) is .Some(inode) {
+                socket_inodes.push(inode)
+            }
+        }
+    }
+    let tables: Vec<str> = Vec.new<str>()
+    for table in ["tcp", "tcp6", "udp", "udp6", "raw", "raw6"] {
+        let path: str = "/proc/${pid}/net/${table}"
+        if read_text_optional_checked(path) is .Ok(.Some(text)) {
+            tables.push(text)
+        }
+    }
+    let overlap: Vec<str> = inet_overlap_inodes(socket_inodes.view_of(), tables.view_of())
+    if overlap.len() > 0u64 {
+        let joined: str = std.text.join(overlap, ", ")
+        return .Err("${label} has INET socket inodes: [${joined}]")
+    }
+    .Ok(())
+}
+
+/// Returns the numeric permission bits for `path`, following symlinks.
+priv fn path_mode_bits(path: str) -> Option<u64> needs { std.sys.Fs } {
+    match stat_follow_os_optional(std.path.OsPath.from_str(path)) {
+        .Ok(.Some(stat)) => .Some(stat.mode.to_u64() & 0o7777u64),
+        .Ok(.None) => .None,
+        .Err(_) => .None,
+    }
+}
+
+/// Formats permission bits like `stat -c %a` (no leading zeros, "0" for zero).
+priv fn octal_mode_text(bits: u64) -> str {
+    let out: str = ""
+    let started: bool = false
+    for shift in [12u64, 9u64, 6u64, 3u64, 0u64] {
+        let digit: u64 = (bits >> shift) & 7u64
+        if digit != 0u64 || started || shift == 0u64 {
+            out.push_byte((48u64 + digit).to_u8())
+            started = true
+        }
+    }
+    out
+}
+
+/// Verifies a path's mode equals `expected_bits`, returning the legacy message on mismatch.
+priv fn live_check_mode(path: str, expected_bits: u64, expected_text: str, label: str) -> Option<str> needs { std.sys.Fs } {
+    let actual_bits: Option<u64> = path_mode_bits(path)
+    match actual_bits {
+        .Some(bits) => if bits == expected_bits {
+            .None
+        } else {
+            .Some("${label} permissions are ${octal_mode_text(bits)}, expected ${expected_text} (${path})")
+        },
+        .None => .Some("${label} permissions are missing, expected ${expected_text} (${path})"),
+    }
+}
+
+/// Runs a command with inherited host environment and captures text streams.
+priv fn live_run_captured_host(
+    program: str,
+    args: [str],
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<RunResult, std.sys.IoError> needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
+    let cmd: std.sys.Command = make_command(program, args)
+    run_captured_watched(cmd, watcher, mut stop)
+}
+
+/// Runs a command with explicit environment entries and captures text streams.
+priv fn live_run_captured_env(
+    program: str,
+    args: [str],
+    env_entries: Vec<str>,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<RunResult, std.sys.IoError> needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
+    let cmd: std.sys.Command = make_command(program, args)
+    cmd.env = .Some(env_entries.clone())
+    run_captured_watched(cmd, watcher, mut stop)
+}
+
+/// Runs a command with stdin bytes and captured text streams.
+priv fn live_run_stdin_captured(
+    program: str,
+    args: [str],
+    input: [u8],
+    env_entries: Option<Vec<str>>,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<RunResult, std.sys.IoError> needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
+    let cmd: std.sys.Command = make_command(program, args)
+    if env_entries is .Some(entries) {
+        cmd.env = .Some(entries.clone())
+    }
+    run_stdin_captured_watched(cmd, input, watcher, mut stop)
+}
+
+/// Runs a command redirecting stdout to `stdout_path` and stderr to `stderr_path`.
+priv fn live_run_redirected(
+    cmd: std.sys.Command,
+    stdout_path: str,
+    stderr_path: str,
+    timeout_ns: u64,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<u8, std.sys.IoError> needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
+    let child: std.sys.IoChild = spawn_redirect(cmd, stdout_path, .Separate, stderr_path)?
+    wait_child(move child, watcher, mut stop, timeout_ns)
+}
+
+/// Runs a command with merged stdout/stderr redirected to `log_path`.
+priv fn live_run_merged(
+    cmd: std.sys.Command,
+    log_path: str,
+    timeout_ns: u64,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<u8, std.sys.IoError> needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
+    let child: std.sys.IoChild = spawn_redirect(cmd, log_path, .Merged, "")?
+    wait_child(move child, watcher, mut stop, timeout_ns)
+}
+
+/// Runs a short helper command for cleanup, bounded by `timeout_ns`, ignoring output.
+priv fn live_run_quiet_bounded(program: str, args: [str], timeout_ns: u64) -> bool needs { std.sys.Process } {
+    let cmd: std.sys.Command = make_command(program, args)
+    std.sys.timeout(mut cmd, timeout_ns)
+    let outcome_opt: Option<std.sys.Output> = try {
+        .Some(std.sys.Process.run_status(cmd)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    match outcome_opt {
+        .Some(output) => match output.status {
+            .Code { code } => code == 0u8,
+            _ => false,
+        },
+        .None => false,
+    }
+}
+
+/// Sends SIGTERM, waits for a bounded exit, then escalates to SIGKILL.
+priv fn terminate_detached_pid(pid: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if pid == 0u64 {
+        return
+    }
+    let kill_result: Result<(), std.os.Errno> = try {
+        std.sys.Process.kill(pid, 15i32)?
+        .Ok(())
+    } catch {
+        std.os.Errno { code } => .Err(std.os.Errno { code }),
+    }
+    let _ = kill_result
+    let alive_after: u64 = 0u64
+    while alive_after < 100u64 && process_alive(pid.to_u32()) {
+        std.time.sleep(std.time.millis(50i64))
+        alive_after += 1u64
+    }
+    if process_alive(pid.to_u32()) {
+        let kill9_result: Result<(), std.os.Errno> = try {
+            std.sys.Process.kill(pid, 9i32)?
+            .Ok(())
+        } catch {
+            std.os.Errno { code } => .Err(std.os.Errno { code }),
+        }
+        let _ = kill9_result
+        let killer: u64 = 0u64
+        while killer < 20u64 && process_alive(pid.to_u32()) {
+            std.time.sleep(std.time.millis(50i64))
+            killer += 1u64
+        }
+    }
+}
+
+/// Clears the clipboard when touched, stops detached servers, and removes the
+/// private live workspace.
+priv fn live_cleanup(tracker: LiveServerTracker, work: str) needs {
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.os.Libc,
+    PosixFs,
+} {
+    if tracker.touched {
+        let _ = live_run_quiet_bounded("wl-copy", ["--clear"], 2_000_000_000u64)
+    }
+    terminate_detached_pid(tracker.server_pid)
+    terminate_detached_pid(tracker.extra_server_pid)
+    if !work.is_empty() {
+        remove_tree_force_labeled(std.path.OsPath.from_str(work), "<live workspace>")
+    }
+}
+
+/// Terminates, waits for, and reaps a live child process with a fresh stop state.
+priv fn live_terminate_child(
+    label: str,
+    move child: std.sys.IoChild,
+    watcher: std.sys.SignalWatcher,
+) needs {
+    std.sys.Process,
+    std.sys.Signals,
+    std.sys.Clock,
+    std.sys.Stdio,
+} {
+    let cleanup_stop: StopState = StopState {}
+    terminate_child_cleanup(label, move child, watcher, mut cleanup_stop, 2_000_000_000u64)
+}
+
+/// Stops a detached server with SIGTERM, verifying socket and lock cleanup.
+priv fn live_stop_server(pid: u64, run_dir: str) -> bool needs {
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Fs,
+    std.sys.Stdio,
+} {
+    if pid == 0u64 {
+        return true
+    }
+    let kill_result: Result<(), std.os.Errno> = try {
+        std.sys.Process.kill(pid, 15i32)?
+        .Ok(())
+    } catch {
+        std.os.Errno { code } => .Err(std.os.Errno { code }),
+    }
+    let _ = kill_result
+    let waited: u64 = 0u64
+    while process_alive(pid.to_u32()) && waited < 100u64 {
+        std.time.sleep(std.time.millis(50i64))
+        waited += 1u64
+    }
+    if process_alive(pid.to_u32()) {
+        say_err("server did not exit after SIGTERM")
+        return false
+    }
+    let socket_path: str = std.path.join(std.path.join(run_dir, "procheiro"), "procheiro.sock")
+    let lock_path: str = std.path.join(std.path.join(run_dir, "procheiro"), "procheiro.lock")
+    if entry_exists(socket_path) {
+        say_err("socket remained after shutdown")
+        return false
+    }
+    if entry_exists(lock_path) {
+        say_err("lock remained after shutdown")
+        return false
+    }
+    true
+}
+
+priv fn entry_exists(path: str) -> bool needs { std.sys.Fs } {
+    match stat_os_optional(std.path.OsPath.from_str(path)) {
+        .Ok(.Some(_)) => true,
+        .Ok(.None) => false,
+        .Err(_) => false,
+    }
+}
+
+/// Resolves `procheiro-dev` from `PROCHEIRO_DEV_BIN` or PATH with legacy errors.
+priv fn live_require_dev_bin(label: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if std.sys.Env.var_non_empty("PROCHEIRO_DEV_BIN") is .Some(configured) {
+        if !is_executable_file(configured) {
+            say_err("${label} prerequisite missing: PROCHEIRO_DEV_BIN is not executable: ${configured}")
+            return .None
+        }
+        return .Some(configured)
+    }
+    let resolved_opt: Option<str> = std.sys.which("procheiro-dev", std.sys.WhichMode.BinaryOnly)
+    let .Some(resolved) = resolved_opt else {
+        say_err("${label} prerequisite missing: procheiro-dev unavailable (run inside 'nix develop' or set PROCHEIRO_DEV_BIN)")
+        return .None
+    }
+    if !is_executable_file(resolved) {
+        say_err("${label} prerequisite missing: procheiro-dev is not executable: ${resolved}")
+        return .None
+    }
+    .Some(resolved)
+}
+
+/// Validated build inputs for live harnesses.
+@derive(std.Eq, Show)
+priv struct LiveBuildPrereqs {
+    priv procheiro_bin: Option<str>
+    priv dev_bin: str
+}
+
+/// Preflights the single-binary build or supplied `PROCHEIRO_BIN`.
+priv fn live_require_build_prerequisites(
+    label: str,
+    need_dev: bool,
+) -> Option<LiveBuildPrereqs> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let supplied_opt: Option<str> = std.sys.Env.var_non_empty("PROCHEIRO_BIN")
+    if supplied_opt is .Some(supplied) {
+        if !is_executable_file(supplied) {
+            say_err("${label} prerequisite missing: PROCHEIRO_BIN is not executable: ${supplied}")
+            return .None
+        }
+        if need_dev {
+            let dev_opt: Option<str> = live_require_dev_bin(label)
+            let .Some(dev_bin) = dev_opt else { return .None }
+            return .Some(LiveBuildPrereqs { procheiro_bin: .Some(supplied), dev_bin })
+        }
+        return .Some(LiveBuildPrereqs { procheiro_bin: .Some(supplied), dev_bin: "" })
+    }
+    let dev_opt: Option<str> = live_require_dev_bin(label)
+    let .Some(dev_bin) = dev_opt else { return .None }
+    if !binary_available("blood") {
+        say_err("${label} prerequisite missing: blood unavailable (run inside 'nix develop')")
+        return .None
+    }
+    let cc: str = std.sys.Env.var_non_empty("BLOOD_CC") ?? ""
+    if cc.is_empty() {
+        say_err("${label} prerequisite missing: BLOOD_CC is not set (run inside 'nix develop')")
+        return .None
+    }
+    if !is_executable_file(cc) {
+        say_err("${label} prerequisite missing: BLOOD_CC wrapper ${cc} is not executable")
+        return .None
+    }
+    let src: str = std.sys.Env.var_non_empty("BLOOD_SRC") ?? ""
+    if src.is_empty() {
+        say_err("${label} prerequisite missing: BLOOD_SRC is not set (run inside 'nix develop')")
+        return .None
+    }
+    for name in ["ui", "abi", "color", "gpu", "motion", "toml"] {
+        if !dir_exists(std.path.join(std.path.join(src, "pkg"), name)) {
+            say_err("${label} prerequisite missing: BLOOD_SRC=${src} has no pkg/${name}")
+            return .None
+        }
+    }
+    .Some(LiveBuildPrereqs { procheiro_bin: .None, dev_bin })
+}
+
+/// Runs `procheiro-dev build -o target`, redirecting stdout to `/dev/null`.
+priv fn live_build_binary(
+    dev_bin: str,
+    target: str,
+    build_tmp: str,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> u8 needs {
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Process,
+    std.sys.Signals,
+    std.sys.Clock,
+} {
+    let cc: str = std.sys.Env.var_non_empty("BLOOD_CC") ?? ""
+    let src: str = std.sys.Env.var_non_empty("BLOOD_SRC") ?? ""
+    let overrides: [(str, str); 3] = [
+        ("BLOOD_SRC", src)
+        ("BLOOD_CC", cc)
+        ("PROCHEIRO_BUILD_TMP", build_tmp.clone())
+    ]
+    let env_entries: Vec<str> = host_env_with_overrides(overrides)
+    let cmd: std.sys.Command = make_command(dev_bin, ["build", "-o", target.clone()])
+    cmd.env = .Some(env_entries)
+    match run_quiet_watched(mut cmd, watcher, mut stop) {
+        .Ok(code) => code,
+        .Err(error) => {
+            report_process_error("cannot run procheiro-dev build", error)
+            127u8
+        },
+    }
+}
+
+/// Builds the configured `procheiro` binary if needed and validates it is executable.
+priv fn live_prepare_procheiro_binary(
+    prereqs: LiveBuildPrereqs,
+    work: str,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<str, u8> needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Process,
+    std.sys.Signals,
+    std.sys.Clock,
+} {
+    if prereqs.procheiro_bin is .Some(bin) {
+        return .Ok(bin.clone())
+    }
+    let bin: str = std.path.join(work, "procheiro")
+    let configured_tmp: Option<str> = std.sys.Env.var_non_empty("PROCHEIRO_BUILD_TMP")
+    let build_tmp: str = configured_tmp ?? work.clone()
+    let rc: u8 = live_build_binary(prereqs.dev_bin, bin.clone(), build_tmp, watcher, mut stop)
+    if rc != 0u8 {
+        return .Err(rc)
+    }
+    if !is_executable_file(bin) {
+        say_err("procheiro binary is not executable: ${bin}")
+        return .Err(2u8)
+    }
+    .Ok(bin)
+}
+
+/// Builds the binary for harness-mode commands, honoring `HARNESS_BIN` and
+/// `PROCHEIRO_BIN`, or builds into `fallback`.
+priv fn live_prepare_harness_binary(
+    fallback: str,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<str, u8> needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Process,
+    std.sys.Signals,
+    std.sys.Clock,
+} {
+    let harness_bin: Option<str> = std.sys.Env.var_non_empty("HARNESS_BIN")
+    if harness_bin is .Some(value) {
+        return .Ok(value)
+    }
+    let proc_bin: Option<str> = std.sys.Env.var_non_empty("PROCHEIRO_BIN")
+    if proc_bin is .Some(value) {
+        return .Ok(value)
+    }
+    let prereqs_opt: Option<LiveBuildPrereqs> = live_require_build_prerequisites("live smoke", false)
+    let .Some(prereqs) = prereqs_opt else {
+        return .Err(2u8)
+    }
+    let build_tmp: str = build_temp_base()
+    let rc: u8 = live_build_binary(prereqs.dev_bin, fallback.clone(), build_tmp, watcher, mut stop)
+    if rc != 0u8 {
+        return .Err(rc)
+    }
+    .Ok(fallback.clone())
+}
+
+/// Creates a private live workspace and optionally asserts the host config snapshot.
+priv fn live_create_work(
+    prefix: str,
+) -> Result<(str, SandboxDirs, str), std.sys.IoError> needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Random,
+    std.sys.Clock,
+    std.sys.Process,
+    std.os.Libc,
+    PosixFs,
+} {
+    let base: str = live_temp_base()
+    let work: str = match make_temp_dir(base, prefix) {
+        .Ok(value) => value,
+        .Err(error) => return .Err(error),
+    }
+    let dirs: SandboxDirs = match make_sandbox_dirs(work) {
+        .Ok(value) => value,
+        .Err(error) => {
+            remove_tree_force_labeled(std.path.OsPath.from_str(work), "<live workspace>")
+            return .Err(error)
+        },
+    }
+    let before: str = host_config_snapshot()
+    .Ok((work, dirs, before))
+}
+
+/// Parses `/proc` server matches for the given `PROCHEIRO_BIN` path.
+priv fn live_assert_no_inet(pid: u32, label: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    match assert_no_inet_sockets(pid, label) {
+        .Ok(_) => true,
+        .Err(detail) => {
+            say_err(detail)
+            say_err("${label} opened an INET socket")
+            false
+        },
+    }
+}
+
+/// Waits for a child process to disappear, checking the stop signal.
+priv fn live_wait_process_exit(
+    pid: u32,
+    attempts: u64,
+    sleep_ms: i64,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<LiveWait, std.sys.IoError> needs { std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Clock } {
+    let i: u64 = 0u64
+    while i < attempts {
+        if !process_alive(pid) {
+            return .Ok(LiveWait.Ready)
+        }
+        match stop_code(watcher, mut stop) {
+            .Ok(.Some(_)) => return .Ok(LiveWait.Stopped),
+            .Ok(.None) => (),
+            .Err(error) => return .Err(error.clone()),
+        }
+        std.time.sleep(std.time.millis(sleep_ms))
+        i += 1u64
+    }
+    if !process_alive(pid) {
+        .Ok(LiveWait.Ready)
+    } else {
+        .Ok(LiveWait.TimedOut)
+    }
+}
+
+/// Returns the sticky stop code (130/143), or `fallback` when no stop arrived.
+priv fn live_stop_code_or(watcher: std.sys.SignalWatcher, mut stop: StopState, fallback: u8) -> u8 needs {
+    std.sys.Signals,
+    std.sys.Stdio,
+} {
+    match stop_code(watcher, mut stop) {
+        .Ok(.Some(code)) => code,
+        .Ok(.None) => fallback,
+        .Err(error) => {
+            report_process_error("cannot read stop signal", error)
+            1u8
+        },
+    }
+}
+
+/// Reports a JSON check failure with its cause, returning whether it succeeded.
+priv fn live_json_report(label: str, result: Result<(), JsonCheckError>) -> bool needs { std.sys.Stdio } {
+    match result {
+        .Ok(_) => true,
+        .Err(error) => {
+            say_err("${label}: ${json_check_error_cause(error)}")
+            false
+        },
+    }
+}
+
+/// Polls `path` until its text contains `needle`.
+priv fn live_wait_file_contains(
+    path: str,
+    needle: str,
+    attempts: u64,
+    sleep_ms: i64,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<LiveWait, std.sys.IoError> needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Signals,
+} {
+    let i: u64 = 0u64
+    while i < attempts {
+        match file_contains_checked(path, needle) {
+            .Ok(true) => return .Ok(LiveWait.Ready),
+            .Ok(false) => (),
+            .Err(_) => (),
+        }
+        match stop_code(watcher, mut stop) {
+            .Ok(.Some(_)) => return .Ok(LiveWait.Stopped),
+            .Ok(.None) => (),
+            .Err(error) => return .Err(error.clone()),
+        }
+        if i + 1u64 < attempts {
+            std.time.sleep(std.time.millis(sleep_ms))
+        }
+        i += 1u64
+    }
+    match file_contains_checked(path, needle) {
+        .Ok(true) => .Ok(LiveWait.Ready),
+        .Ok(false) => .Ok(LiveWait.TimedOut),
+        .Err(_) => .Ok(LiveWait.TimedOut),
+    }
+}
+
+/// Polls a newline-JSON log until `field` equals `expected` at least `minimum` times.
+priv fn live_wait_json_field_count(
+    path: str,
+    field: str,
+    expected: str,
+    minimum: u64,
+    attempts: u64,
+    sleep_ms: i64,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<Option<u64>, std.sys.IoError> needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Signals,
+} {
+    let i: u64 = 0u64
+    let last: u64 = 0u64
+    while i < attempts {
+        match json_log_count_field_str(path, field, expected) {
+            .Ok(count) => {
+                last = count
+                if count >= minimum {
+                    return .Ok(.Some(count))
+                }
+            },
+            .Err(_) => (),
+        }
+        match stop_code(watcher, mut stop) {
+            .Ok(.Some(_)) => return .Ok(.None),
+            .Ok(.None) => (),
+            .Err(error) => return .Err(error.clone()),
+        }
+        if i + 1u64 < attempts {
+            std.time.sleep(std.time.millis(sleep_ms))
+        }
+        i += 1u64
+    }
+    match json_log_count_field_str(path, field, expected) {
+        .Ok(count) => if count >= minimum {
+            .Ok(.Some(count))
+        } else {
+            let _ = last
+            .Ok(.None)
+        },
+        .Err(_) => .Ok(.None),
+    }
+}
+
+/// Polls CLI `status --json` until entries reach `minimum`.
+priv fn live_wait_status_minimum(
+    bin: str,
+    env_entries: Vec<str>,
+    minimum: u64,
+    attempts: u64,
+    sleep_ms: i64,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<(bool, u64), std.sys.IoError> needs {
+    std.sys.Process,
+    std.sys.Signals,
+    std.sys.Clock,
+} {
+    let i: u64 = 0u64
+    let last: u64 = 0u64
+    while i < attempts {
+        match live_run_captured_env(
+            bin,
+            ["status", "--json"],
+            env_entries,
+            watcher,
+            mut stop,
+        ) {
+            .Ok(result) => match json_status_entries(result.stdout) {
+                .Ok(count) => {
+                    last = count
+                    if count >= minimum {
+                        return .Ok((true, count))
+                    }
+                },
+                .Err(_) => (),
+            },
+            .Err(error) => return .Err(error),
+        }
+        match stop_code(watcher, mut stop) {
+            .Ok(.Some(_)) => return .Ok((false, last)),
+            .Ok(.None) => (),
+            .Err(error) => return .Err(error.clone()),
+        }
+        if i + 1u64 < attempts {
+            std.time.sleep(std.time.millis(sleep_ms))
+        }
+        i += 1u64
+    }
+    .Ok((false, last))
+}
+
+/// Polls CLI `search <query> --json` until the first result id appears.
+priv fn live_wait_search_id(
+    bin: str,
+    env_entries: Vec<str>,
+    query: str,
+    attempts: u64,
+    sleep_ms: i64,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<Option<u64>, std.sys.IoError> needs {
+    std.sys.Process,
+    std.sys.Signals,
+    std.sys.Clock,
+} {
+    let i: u64 = 0u64
+    while i < attempts {
+        let search_args: [str; 3] = ["search", query.clone(), "--json"]
+        match live_run_captured_env(bin, search_args, env_entries, watcher, mut stop) {
+            .Ok(result) => {
+                if json_entries_first_id_opt(result.stdout) is .Some(id) {
+                    return .Ok(.Some(id))
+                }
+            },
+            .Err(error) => return .Err(error),
+        }
+        match stop_code(watcher, mut stop) {
+            .Ok(.Some(_)) => return .Ok(.None),
+            .Ok(.None) => (),
+            .Err(error) => return .Err(error.clone()),
+        }
+        if i + 1u64 < attempts {
+            std.time.sleep(std.time.millis(sleep_ms))
+        }
+        i += 1u64
+    }
+    .Ok(.None)
+}
+
+/// Waits for a server Unix socket to appear, checking the stop signal.
+priv fn live_wait_socket(
+    path: str,
+    attempts: u64,
+    sleep_ms: i64,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<LiveWait, std.sys.IoError> needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Signals,
+} {
+    let ready: bool = match wait_for_socket(path, attempts, sleep_ms, watcher, mut stop) {
+        .Ok(value) => value,
+        .Err(error) => return .Err(error),
+    }
+    if ready {
+        return .Ok(LiveWait.Ready)
+    }
+    match stop_code(watcher, mut stop) {
+        .Ok(.Some(_)) => .Ok(LiveWait.Stopped),
+        .Ok(.None) => .Ok(LiveWait.TimedOut),
+        .Err(error) => .Err(error.clone()),
+    }
+}
+
+priv fn live_write_text_checked(path: str, text: str, label: str) -> bool needs {
+    std.sys.Fs,
+    std.sys.Stdio,
+} {
+    match try write_text_file(path, text) {
+        .Ok(_) => true,
+        .Err(error) => {
+            say_err("cannot write ${label}: ${std.text.show(error)}")
+            false
+        },
+    }
+}
+
+priv fn live_write_bytes_checked(path: str, bytes: Vec<u8>, label: str) -> bool needs {
+    std.sys.Fs,
+    std.sys.Stdio,
+} {
+    match try write_bytes_file(path, bytes) {
+        .Ok(_) => true,
+        .Err(error) => {
+            say_err("cannot write ${label}: ${std.text.show(error)}")
+            false
+        },
+    }
+}
+
+priv fn live_chmod_checked(path: str, mode: u32, label: str) -> bool needs {
+    PosixFs,
+    std.sys.Stdio,
+} {
+    match try chmod_path(path, mode) {
+        .Ok(_) => true,
+        .Err(error) => {
+            say_err("cannot secure ${label}: ${std.text.show(error)}")
+            false
+        },
+    }
+}
+
+priv fn live_make_private_dir(path: str) needs { std.sys.Fs, PosixFs } fails { std.sys.IoError } {
+    make_dir_all_os(std.path.OsPath.from_str(path), 0o700u32)?
+    chmod_path(path, 0o700u32)?
+}
+
+priv fn live_read_text_or_empty(path: str) -> str needs { std.sys.Fs } {
+    match read_text_optional_checked(path) {
+        .Ok(.Some(text)) => text,
+        .Ok(.None) => "",
+        .Err(_) => "",
+    }
+}

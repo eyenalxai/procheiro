@@ -1,0 +1,184 @@
+/// Live Wayland clipboard helpers: clear/restore polling, MIME offer parsing, and
+/// bounded `wl-copy`/`wl-paste` invocations.
+namespace procheiro_dev
+
+/// Returns the first supported MIME type present as an exact line in `wl-paste --list-types`.
+priv fn clipboard_supported_mime(types_text: str) -> Option<str> {
+    let candidates: [str; 5] = [
+        "text/plain;charset=utf-8",
+        "text/plain",
+        "text/uri-list",
+        "image/png",
+        "image/jpeg",
+    ]
+    for candidate in candidates {
+        for line in types_text.lines() {
+            if line == candidate {
+                return .Some(candidate.clone())
+            }
+        }
+    }
+    .None
+}
+
+/// Whether a `wl-paste --list-types` result proves the selection is clear.
+priv fn clipboard_types_cleared(exit_code: u8, output: str, accept_nothing_text: bool) -> bool {
+    if exit_code != 0u8 {
+        return true
+    }
+    accept_nothing_text && output.contains("Nothing is copied")
+}
+
+priv fn live_wl_copy_clear_host() needs { std.sys.Process } {
+    let _ = live_run_quiet_bounded("wl-copy", ["--clear"], 2_000_000_000u64)
+}
+
+priv fn live_wl_list_types_host(
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<RunResult, std.sys.IoError> needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
+    live_run_captured_host("wl-paste", ["--list-types"], watcher, mut stop)
+}
+
+/// Polls `wl-paste --list-types` until the selection is gone, returning the last
+/// observed output and whether it cleared.
+priv fn live_wait_selection_cleared(
+    accept_nothing_text: bool,
+    attempts: u64,
+    sleep_ms: i64,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<(bool, str), std.sys.IoError> needs {
+    std.sys.Process,
+    std.sys.Signals,
+    std.sys.Clock,
+} {
+    let last_output: str = ""
+    let i: u64 = 0u64
+    while i < attempts {
+        match live_wl_list_types_host(watcher, mut stop) {
+            .Ok(result) => {
+                last_output = result.stdout.clone()
+                if !result.stderr.is_empty() {
+                    last_output.push(result.stderr.clone())
+                }
+                if clipboard_types_cleared(result.code, last_output.clone(), accept_nothing_text) {
+                    return .Ok((true, last_output))
+                }
+            },
+            .Err(error) => return .Err(error),
+        }
+        match stop_code(watcher, mut stop) {
+            .Ok(.Some(_)) => return .Ok((false, last_output)),
+            .Ok(.None) => (),
+            .Err(error) => return .Err(error.clone()),
+        }
+        if i + 1u64 < attempts {
+            std.time.sleep(std.time.millis(sleep_ms))
+        }
+        i += 1u64
+    }
+    .Ok((false, last_output))
+}
+
+/// Clears the host clipboard and waits briefly for selection removal.
+priv fn live_clear_selection(watcher: std.sys.SignalWatcher, mut stop: StopState) needs {
+    std.sys.Process,
+    std.sys.Signals,
+    std.sys.Clock,
+} {
+    live_wl_copy_clear_host()
+    let _ = live_wait_selection_cleared(false, 40u64, 50i64, watcher, mut stop)
+}
+
+/// Runs `wl-copy` with payload bytes from stdin and optional `--sensitive`.
+priv fn live_wl_copy_bytes(
+    mime: str,
+    sensitive: bool,
+    bytes: [u8],
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<RunResult, std.sys.IoError> needs {
+    std.sys.Process,
+    std.sys.Signals,
+    std.sys.Clock,
+} {
+    let args: Vec<str> = Vec.with_capacity<str>(4u64)
+    if sensitive {
+        args.push("--sensitive")
+    }
+    args.push("--type")
+    args.push(mime.clone())
+    live_run_stdin_captured("wl-copy", args.view_of(), bytes, .None, watcher, mut stop)
+}
+
+/// Runs `wl-paste --no-newline` (optionally with `--type`) writing stdout to `out_path`.
+priv fn live_wl_paste_to_file(
+    mime: Option<str>,
+    out_path: str,
+    err_path: str,
+    timeout_ns: u64,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<u8, std.sys.IoError> needs {
+    std.sys.Process,
+    std.sys.Signals,
+    std.sys.Clock,
+} {
+    let args: Vec<str> = Vec.with_capacity<str>(3u64)
+    args.push("--no-newline")
+    if mime is .Some(value) {
+        args.push("--type")
+        args.push(value.clone())
+    }
+    let cmd: std.sys.Command = make_command("wl-paste", args.view_of())
+    live_run_redirected(cmd, out_path, err_path, timeout_ns, watcher, mut stop)
+}
+
+/// Polls `wl-paste --no-newline` until it exits zero and its bytes equal `expected`.
+priv fn live_wait_clipboard_bytes(
+    expected: [u8],
+    attempts: u64,
+    sleep_ms: i64,
+    scratch_path: str,
+    err_path: str,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<bool, std.sys.IoError> needs {
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Signals,
+    std.sys.Clock,
+} {
+    let i: u64 = 0u64
+    while i < attempts {
+        let rc: u8 = match live_wl_paste_to_file(
+            .None,
+            scratch_path,
+            err_path,
+            5_000_000_000u64,
+            watcher,
+            mut stop,
+        ) {
+            .Ok(value) => value,
+            .Err(error) => return .Err(error),
+        }
+        if rc == 0u8 {
+            if read_bytes_optional(scratch_path) is .Some(current) {
+                if std.bytes.eq(current.view_of(), expected) {
+                    return .Ok(true)
+                }
+            }
+        }
+        match stop_code(watcher, mut stop) {
+            .Ok(.Some(_)) => return .Ok(false),
+            .Ok(.None) => (),
+            .Err(error) => return .Err(error.clone()),
+        }
+        if i + 1u64 < attempts {
+            std.time.sleep(std.time.millis(sleep_ms))
+        }
+        i += 1u64
+    }
+    .Ok(false)
+}

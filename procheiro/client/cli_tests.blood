@@ -16,13 +16,6 @@ priv fn run_cli_with(args: [str], ensure: EnsureOptions, program: Option<str>) -
     }
 }
 
-priv fn cli_write_script(path: str, body: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.write_text(path, "#!/bin/sh\n${body}")?
-    let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
-    defer std.sys.Fs.close_quiet(move fd)
-    std.sys.set_file_mode(fd, 0o700u32)?
-}
-
 @derive(Copy)
 priv struct CaseOptions {
     state_mode: u32 = 0o700u32,
@@ -37,22 +30,8 @@ priv struct CaseResult {
     requests: Vec<procheiro_core.Request>,
 }
 
-priv struct ServeError {
-    message: str,
-}
-
 priv struct MissingCheck {
     message: str,
-}
-
-priv enum Reply {
-    Frame(procheiro_core.Response),
-    Raw(str),
-    Close,
-}
-
-priv fn serve_failure(text: str) -> ServeError {
-    ServeError { message: text.clone() }
 }
 
 priv fn sample_url_entry() -> procheiro_core.Entry {
@@ -80,21 +59,6 @@ priv fn sample_url_entry() -> procheiro_core.Entry {
     }
 }
 
-priv fn status_with(id: u64, version: str, protocol: u32) -> procheiro_core.Response {
-    procheiro_core.Response.ok(id, procheiro_core.ResultBody.Status(procheiro_core.StatusInfo {
-        paused: false,
-        entries: 2u64,
-        pinned: 1u64,
-        bytes: 512u64,
-        protocol_version: protocol,
-        daemon_version: version.clone(),
-    }))
-}
-
-priv fn status_reply(id: u64) -> procheiro_core.Response {
-    status_with(id, "0.3.0", procheiro_core.PROTOCOL_VERSION)
-}
-
 priv fn doctor_check(name: str, passed: bool, detail: str) -> procheiro_core.DoctorCheck {
     procheiro_core.DoctorCheck { name: name.clone(), passed, detail: detail.clone() }
 }
@@ -111,108 +75,11 @@ priv fn good_doctor_checks() -> Vec<procheiro_core.DoctorCheck> {
     checks
 }
 
-priv fn send_raw(server: std.os.Fd, text: str) -> () needs { std.sys.Net } fails { ServeError } {
-    let bytes: Vec<u8> = std.bytes.of_str(text)
-    try {
-        std.sys.Net.send(server, bytes)?
-    } catch {
-        error => fail serve_failure(std.sys.IoKind.message(error.kind)),
-    }
-}
-
-priv fn serve_one_connection(
-    move server: std.os.Fd,
-    reply: Reply,
-) -> procheiro_core.Request needs { std.sys.Net } fails { ServeError } {
-    defer std.sys.Net.close_quiet(move server)
-    let reader = procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
-    let frame = try {
-        reader.read_frame(server)?
-    } catch {
-        error => fail serve_failure(std.text.show(error)),
-    }
-    let request = try {
-        procheiro_core.decode_request_frame(frame.view_of())?
-    } catch {
-        error => fail serve_failure(std.text.show(error)),
-    }
-    match reply {
-        .Frame(response) => {
-            let encoded = try {
-                procheiro_core.encode_response_frame(response)?
-            } catch {
-                error => fail serve_failure(std.text.show(error)),
-            }
-            send_raw(server, encoded)?
-        },
-        .Raw(text) => send_raw(server, text)?,
-        .Close => (),
-    }
-    request
-}
-
-priv fn serve_replies(
-    raw_listener: i32,
-    replies: [Reply],
-) -> Vec<procheiro_core.Request> needs { std.sys.Unix, std.sys.Net } fails { ServeError } {
-    let listener: std.os.Fd = std.os.from_raw(raw_listener)
-    defer std.sys.Net.close_quiet(move listener)
-    let requests: Vec<procheiro_core.Request> = Vec.new<procheiro_core.Request>()
-    for reply in replies {
-        let server: std.os.Fd = try {
-            std.sys.Unix.accept(listener)?
-        } catch {
-            error => fail serve_failure(std.sys.IoKind.message(error.kind)),
-        }
-        let request: procheiro_core.Request = serve_one_connection(move server, reply)?
-        requests.push(request)
-    }
-    requests
-}
-
-priv fn responses_to_replies(responses: [procheiro_core.Response]) -> Vec<Reply> {
-    let replies: Vec<Reply> = Vec.with_capacity(responses.len())
-    for response in responses {
-        replies.push(Reply.Frame(response.clone()))
-    }
-    replies
-}
-
-priv fn serve_delayed_replies(
-    marker: str,
-    socket_path: str,
-    replies: [Reply],
-) -> Vec<procheiro_core.Request> needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock } fails { ServeError } {
-    let seen: bool = false
-    for _ in 0..600u64 {
-        let exists: bool = try {
-            std.sys.Fs.exists(marker)?
-        } catch {
-            error => fail serve_failure(std.text.show(error)),
-        }
-        if exists {
-            seen = true
-            break
-        }
-        std.time.sleep(std.time.millis(5))
-    }
-    if !seen {
-        fail serve_failure("startup script did not run")
-    }
-    let listener: std.os.Fd = try {
-        std.sys.Unix.listen(socket_path, 8)?
-    } catch {
-        error => fail serve_failure(std.sys.IoKind.message(error.kind)),
-    }
-    let raw_listener: i32 = std.os.into_raw(move listener)
-    serve_replies(raw_listener, replies)?
-}
-
 priv fn run_case_replies(
     args: [str],
     replies: Vec<Reply>,
     options: CaseOptions,
-) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
+) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, AutoStartServeError } {
     run_case_replies_with(args, replies, options, EnsureOptions {}, .None)?
 }
 
@@ -222,25 +89,16 @@ priv fn run_case_replies_with(
     options: CaseOptions,
     ensure: EnsureOptions,
     program: Option<str>,
-) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
+) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, AutoStartServeError } {
     let td = std.r#test.TempDir.with_prefix("prochcli")?
     defer std.r#test.TempDir.close_quiet(move td)
     let root: str = std.r#test.TempDir.path(td)
-    let state_base: str = std.path.join(root, "state")
-    let runtime_base: str = std.path.join(root, "runtime")
-    std.sys.Fs.create_dir_mode(state_base, 0o700u32)?
-    std.sys.Fs.create_dir_mode(runtime_base, 0o700u32)?
-    if options.create_state {
-        std.sys.Fs.create_dir_mode(std.path.join(state_base, "procheiro"), options.state_mode)?
-    }
-    if options.serve {
-        std.sys.Fs.create_dir_mode(std.path.join(runtime_base, "procheiro"), 0o700u32)?
-    }
-    let pairs: Vec<(str, str)> = [
-        ("XDG_STATE_HOME", state_base.clone()),
-        ("XDG_RUNTIME_DIR", runtime_base.clone()),
-    ]
-    let env: std.sys.EnvMap = std.sys.EnvMap.from(pairs)?
+    let layout = auto_start_prepare_case_dirs(
+        root, options.create_state, options.state_mode, options.serve,
+    )?
+    let state_base: str = layout.0
+    let runtime_base: str = layout.1
+    let env: std.sys.EnvMap = auto_start_env_map(state_base, runtime_base)?
 
     let probed_code: u8 = 0u8
     let stdout_text: str = ""
@@ -281,7 +139,7 @@ priv fn run_case(
     args: [str],
     responses: Vec<procheiro_core.Response>,
     options: CaseOptions,
-) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
+) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, AutoStartServeError } {
     run_case_replies(args, responses_to_replies(responses.view_of()), options)?
 }
 
@@ -291,7 +149,7 @@ priv fn run_case_with_ensure(
     options: CaseOptions,
     ensure: EnsureOptions,
     program: Option<str>,
-) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
+) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, AutoStartServeError } {
     run_case_replies_with(args, responses_to_replies(responses.view_of()), options, ensure, program)?
 }
 
@@ -299,26 +157,17 @@ priv fn run_auto_case(
     args: [str],
     replies: Vec<Reply>,
     options: CaseOptions,
-) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
+) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, AutoStartServeError } {
     let td = std.r#test.TempDir.with_prefix("prochauto")?
     defer std.r#test.TempDir.close_quiet(move td)
     let root: str = std.r#test.TempDir.path(td)
-    let state_base: str = std.path.join(root, "state")
-    let runtime_base: str = std.path.join(root, "runtime")
-    std.sys.Fs.create_dir_mode(state_base, 0o700u32)?
-    std.sys.Fs.create_dir_mode(runtime_base, 0o700u32)?
-    if options.create_state {
-        std.sys.Fs.create_dir_mode(std.path.join(state_base, "procheiro"), options.state_mode)?
-    }
-    std.sys.Fs.create_dir_mode(std.path.join(runtime_base, "procheiro"), 0o700u32)?
+    let layout = auto_start_prepare_case_dirs(root, options.create_state, options.state_mode, true)?
+    let state_base: str = layout.0
+    let runtime_base: str = layout.1
     let marker: str = std.path.join(root, "spawned")
     let script: str = std.path.join(root, "fake-procheiro")
-    cli_write_script(script, "touch \"${marker}\"\nexec sleep 0.5\n")?
-    let pairs: Vec<(str, str)> = [
-        ("XDG_STATE_HOME", state_base.clone()),
-        ("XDG_RUNTIME_DIR", runtime_base.clone()),
-    ]
-    let env: std.sys.EnvMap = std.sys.EnvMap.from(pairs)?
+    auto_start_write_script(script, "touch \"${marker}\"\nexec sleep 0.5\n")?
+    let env: std.sys.EnvMap = auto_start_env_map(state_base, runtime_base)?
     let socket_path: str = std.path.join(runtime_base, "procheiro/procheiro.sock")
     let probed_code: u8 = 0u8
     let stdout_text: str = ""
@@ -748,7 +597,7 @@ test "doctor json reports startup failure reason and missing state directory whe
         let td = std.r#test.TempDir.with_prefix("prochdocfail")?
         defer std.r#test.TempDir.close_quiet(move td)
         let script: str = std.path.join(std.r#test.TempDir.path(td), "fail-procheiro")
-        cli_write_script(script, "printf 'daemon: doctor-startup-failure-MARKER\\n' >&2\nexit 1\n")?
+        auto_start_write_script(script, "printf 'daemon: doctor-startup-failure-MARKER\\n' >&2\nexit 1\n")?
         let ensure = EnsureOptions { poll: std.time.millis(5), deadline: std.time.millis(2000) }
         let result = run_case_with_ensure(
             ["--json", "doctor"],
@@ -882,7 +731,7 @@ priv fn assert_usage_human(
     args: [str],
     category: str,
     forbidden: str,
-) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
+) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, AutoStartServeError } {
     let result = run_case(args, Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
     assert result.probed_code == procheiro.EXIT_USAGE
     assert result.stdout.is_empty()
@@ -896,7 +745,7 @@ priv fn assert_usage_json(
     args: [str],
     category: str,
     forbidden: str,
-) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, ServeError } {
+) -> CaseResult needs { std.sys.Fs, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, AutoStartServeError } {
     let result = run_case(args, Vec.new<procheiro_core.Response>(), CaseOptions { serve: false })?
     assert result.probed_code == procheiro.EXIT_USAGE
     assert result.stdout.is_empty()
@@ -1002,7 +851,7 @@ test "startup failure exits 3 with a bounded reason and never echoes the query" 
         let td = std.r#test.TempDir.with_prefix("prochstartfail")?
         defer std.r#test.TempDir.close_quiet(move td)
         let script: str = std.path.join(std.r#test.TempDir.path(td), "fail-procheiro")
-        cli_write_script(script, "i=0\nwhile [ $$i -lt 50 ]; do printf 'xxxxxxxxxxxxxxxxxxxx' >&2; i=$$((i+1)); done\nprintf '\\ndaemon: startup-failure-MARKER\\n' >&2\nexit 7\n")?
+        auto_start_write_script(script, "i=0\nwhile [ $$i -lt 50 ]; do printf 'xxxxxxxxxxxxxxxxxxxx' >&2; i=$$((i+1)); done\nprintf '\\ndaemon: startup-failure-MARKER\\n' >&2\nexit 7\n")?
         let ensure = EnsureOptions { poll: std.time.millis(5), deadline: std.time.millis(2000) }
         let human = run_case_with_ensure(
             ["search", SECRET_QUERY],
@@ -1174,7 +1023,7 @@ test "serve dispatch selects foreground server mode and never starts another ser
         defer std.r#test.TempDir.close_quiet(move td)
         let marker: str = std.path.join(std.r#test.TempDir.path(td), "spawned")
         let script: str = std.path.join(std.r#test.TempDir.path(td), "fake-procheiro")
-        cli_write_script(script, "touch \"${marker}\"\nexit 1\n")?
+        auto_start_write_script(script, "touch \"${marker}\"\nexit 1\n")?
         let action = dispatch_with_program(
             ["serve"],
             EnsureOptions { poll: std.time.millis(5), deadline: std.time.millis(200) },
@@ -1217,7 +1066,7 @@ test "running server is reused without spawning or notice" {
         defer std.r#test.TempDir.close_quiet(move td)
         let marker: str = std.path.join(std.r#test.TempDir.path(td), "spawned")
         let script: str = std.path.join(std.r#test.TempDir.path(td), "fake-procheiro")
-        cli_write_script(script, "touch \"${marker}\"\nexit 1\n")?
+        auto_start_write_script(script, "touch \"${marker}\"\nexit 1\n")?
         let result = run_case_with_ensure(
             ["status"],
             [status_reply(1u64)],
@@ -1318,7 +1167,7 @@ test "protocol and daemon-rejected failures never trigger auto-start" {
         defer std.r#test.TempDir.close_quiet(move td)
         let marker: str = std.path.join(std.r#test.TempDir.path(td), "spawned")
         let script: str = std.path.join(std.r#test.TempDir.path(td), "fake-procheiro")
-        cli_write_script(script, "touch \"${marker}\"\nexit 1\n")?
+        auto_start_write_script(script, "touch \"${marker}\"\nexit 1\n")?
         let ensure = EnsureOptions { poll: std.time.millis(5), deadline: std.time.millis(200) }
         let rejected = procheiro_core.Response.err(1u64, procheiro_core.ErrorObject.new(
             procheiro_core.ErrorCode.NotFound,

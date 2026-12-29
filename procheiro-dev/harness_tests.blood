@@ -1,0 +1,272 @@
+namespace procheiro_dev
+
+priv fn test_nul_join(parts: [str]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new<u8>()
+    for part in parts {
+        for b in std.bytes.of_str(part) {
+            out.push(b)
+        }
+        out.push(0u8)
+    }
+    out
+}
+
+priv fn test_env_map(pairs: [(str, str)]) -> std.sys.EnvMap {
+    std.sys.EnvMap.from(pairs) ?? std.sys.EnvMap.empty()
+}
+
+test "host config snapshot tracks config files and procheiro state" {
+    provide { std.sys.Host, std.os.Libc, PosixFs } {
+        let td = std.r#test.TempDir.with_prefix("prochsnap")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let home: str = std.path.join(root, "home")
+        let hypr: str = std.path.join(home, ".config/hypr")
+        let state: str = std.path.join(home, ".local/state/procheiro")
+        make_dir_all_os(std.path.OsPath.from_str(hypr), 0o755u32)?
+        make_dir_all_os(std.path.OsPath.from_str(std.path.join(state, "blobs")), 0o755u32)?
+        write_text_file(std.path.join(hypr, "hyprland.conf"), "monitor=,preferred,auto,1\n")?
+        write_text_file(std.path.join(state, "history.db"), "db")?
+        let map: std.sys.EnvMap = test_env_map([("HOME", home.clone())])
+        provide { std.sys.Env.Fixed(move map) } {
+            let before: str = host_config_snapshot()
+            assert before.contains("hyprland.conf")
+            assert before.contains("history.db")
+            assert before.contains("blobs")
+            let after: str = host_config_snapshot()
+            assert after == before
+            assert live_assert_host_config_unchanged("snapshot test", before.clone())
+            write_text_file(std.path.join(hypr, "hyprland.conf"), "changed\n")?
+            assert host_config_snapshot() != before
+            provide { std.sys.Stdio.Capture } {
+                assert !live_assert_host_config_unchanged("snapshot test", before)
+                let stderr: str = std.sys.Stdio.Capture.stderr_text()?
+                assert stderr.contains("host configuration changed during snapshot test")
+            }
+        }
+    }
+}
+
+test "live env isolates private dirs and strips ambient procheiro controls" {
+    provide { std.sys.Host } {
+        let pairs: [(str, str); 6] = [
+            ("PATH", "/bin"),
+            ("HYPRLAND_INSTANCE_SIGNATURE", "sig"),
+            ("WAYLAND_DISPLAY", "wayland-9"),
+            ("PROCHEIRO_PICKER_TRACE", "1"),
+            ("PROCHEIRO_BIN", "/bad/bin"),
+            ("PROCHEIRO_UNKNOWN", "x"),
+        ]
+        let map: std.sys.EnvMap = test_env_map(pairs)
+        provide { std.sys.Env.Fixed(move map) } {
+            let dirs: SandboxDirs = SandboxDirs {
+                run: "/tmp/run",
+                state: "/tmp/state",
+                config: "/tmp/config",
+                home: "/tmp/home",
+                cache: "/tmp/cache",
+            }
+            let entries: Vec<str> = live_env_entries(
+                dirs,
+                "/tmp/run/wayland-1",
+                [("PROCHEIRO_PICKER_TRACE", "1")],
+            )
+            let joined: str = std.text.join(entries, "\n")
+            assert joined.contains("HYPRLAND_INSTANCE_SIGNATURE=sig")
+            assert joined.contains("XDG_RUNTIME_DIR=/tmp/run")
+            assert joined.contains("XDG_STATE_HOME=/tmp/state")
+            assert joined.contains("HOME=/tmp/home")
+            assert joined.contains("WAYLAND_DISPLAY=/tmp/run/wayland-1")
+            assert joined.contains("PROCHEIRO_PICKER_TRACE=1")
+            assert !joined.contains("PROCHEIRO_BIN=")
+            assert !joined.contains("PROCHEIRO_UNKNOWN=")
+
+            let cli_entries: Vec<str> = live_cli_env(dirs, "/tmp/run/wayland-1")
+            let cli_joined: str = std.text.join(cli_entries, "\n")
+            assert !cli_joined.contains("PROCHEIRO_PICKER_TRACE=")
+        }
+        let runtime_map: std.sys.EnvMap = test_env_map([
+            ("WAYLAND_DISPLAY", "wayland-1"),
+            ("XDG_RUNTIME_DIR", "/run/user/42"),
+        ])
+        provide { std.sys.Env.Fixed(move runtime_map) } {
+            assert live_wayland_abs(true) == .Some("/run/user/42/wayland-1")
+        }
+        let abs_map: std.sys.EnvMap = test_env_map([
+            ("WAYLAND_DISPLAY", "/tmp/abs-wayland"),
+            ("XDG_RUNTIME_DIR", "/run/user/42"),
+        ])
+        provide { std.sys.Env.Fixed(move abs_map) } {
+            assert live_wayland_abs(true) == .Some("/tmp/abs-wayland")
+        }
+        provide { std.sys.Env.Empty } {
+            assert live_wayland_abs(true) is .None
+        }
+    }
+}
+
+test "live nonce is twelve hex characters and changes between calls" {
+    provide { std.sys.Host } {
+        let first: str = live_nonce()
+        let second: str = live_nonce()
+        assert first.len() == 12u64
+        assert second.len() == 12u64
+        assert first != second
+        for c: u32 in first.chars() {
+            assert (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+        }
+    }
+}
+
+test "proc scanning matches serve command, runtime, state, binary, and numeric pid order" {
+    provide { std.sys.Host, std.os.Libc, PosixFs } {
+        let td = std.r#test.TempDir.with_prefix("prochproc")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let proc_root: str = std.path.join(root, "proc")
+        let binary: str = std.path.join(root, "procheiro")
+        write_text_file(binary.clone(), "bin")?
+        let binary_real: str = live_real_path(binary.clone())
+        make_dir_all_os(std.path.OsPath.from_str(std.path.join(proc_root, "notapid")), 0o755u32)?
+        for pid in [7u64, 100u64, 42u64, 9u64] {
+            make_dir_all_os(std.path.OsPath.from_str(std.path.join(proc_root, "${pid}")), 0o755u32)?
+        }
+        // pid 7: direct executable path, matching run and state.
+        write_bytes_file(std.path.join(proc_root, "7/cmdline"), test_nul_join([binary.clone(), "serve"]))?
+        write_bytes_file(
+            std.path.join(proc_root, "7/environ"),
+            test_nul_join(["XDG_RUNTIME_DIR=/run/a", "XDG_STATE_HOME=/state/a", "PATH=/bin"]),
+        )?
+        // pid 100: exe symlink fallback, matching run/state, sorted after 7.
+        write_bytes_file(std.path.join(proc_root, "100/cmdline"), test_nul_join(["/deleted/procheiro", "serve"]))?
+        write_bytes_file(
+            std.path.join(proc_root, "100/environ"),
+            test_nul_join(["XDG_RUNTIME_DIR=/run/a", "XDG_STATE_HOME=/state/a"]),
+        )?
+        let target_bytes: Vec<u8> = std.bytes.of_str(binary.clone())
+        symlink_os(target_bytes.view_of(), std.path.OsPath.from_str(std.path.join(proc_root, "100/exe")))?
+        // pid 42: wrong runtime directory.
+        write_bytes_file(std.path.join(proc_root, "42/cmdline"), test_nul_join([binary.clone(), "serve"]))?
+        write_bytes_file(
+            std.path.join(proc_root, "42/environ"),
+            test_nul_join(["XDG_RUNTIME_DIR=/run/other", "XDG_STATE_HOME=/state/a"]),
+        )?
+        // pid 9: subcommand is not serve.
+        write_bytes_file(std.path.join(proc_root, "9/cmdline"), test_nul_join([binary.clone(), "status"]))?
+        write_bytes_file(
+            std.path.join(proc_root, "9/environ"),
+            test_nul_join(["XDG_RUNTIME_DIR=/run/a", "XDG_STATE_HOME=/state/a"]),
+        )?
+
+        let matches: Vec<u64> = proc_server_pids_in(
+            proc_root.clone(),
+            binary_real.clone(),
+            "/run/a",
+            .Some("/state/a"),
+        )
+        assert matches == [7u64, 100u64]
+        let run_only: Vec<u64> = proc_server_pids_in(proc_root, binary_real, "/run/a", .None)
+        assert run_only == [7u64, 100u64]
+    }
+}
+
+test "proc and inet parsing detects socket and table inode overlap" {
+    let raw: Vec<u8> = test_nul_join(["a", "", "b"])
+    let parts: Vec<str> = split_nul_text(raw.view_of())
+    assert parts == ["a", "b"]
+    assert parse_socket_inode("socket:[12345]") == .Some("12345")
+    assert parse_socket_inode("pipe:[12345]") is .None
+    assert parse_socket_inode("socket:[]") is .None
+    let tcp = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:1234 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 111 1 0 100 0 0 10 0\n"
+    let udp = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 00000000:0000 00000000:0000 07 00000000:00000000 00:00000000 00000000  1000        0 222 1 0 100 0 0 10 0\n"
+    assert parse_inet_table_inodes(tcp) == ["111"]
+    assert parse_inet_table_inodes(udp) == ["222"]
+    assert parse_inet_table_inodes("header only\n") == Vec.new<str>()
+    assert inet_overlap_inodes(["111", "333"], [tcp.clone(), udp.clone()]) == ["111"]
+    assert inet_overlap_inodes(["333"], [tcp.clone(), udp.clone()]).is_empty()
+}
+
+test "clipboard mime selection and clear predicates follow legacy ordering" {
+    let types = "text/uri-list\nimage/png\ntext/plain;charset=utf-8\n"
+    assert clipboard_supported_mime(types) == .Some("text/plain;charset=utf-8")
+    assert clipboard_supported_mime("image/jpeg\nimage/png\n") == .Some("image/png")
+    assert clipboard_supported_mime("text/html\n") is .None
+    assert clipboard_types_cleared(1u8, "", false)
+    assert !clipboard_types_cleared(0u8, "text/plain\n", false)
+    assert !clipboard_types_cleared(0u8, "Nothing is copied\n", false)
+    assert clipboard_types_cleared(0u8, "Nothing is copied\n", true)
+    assert clipboard_types_cleared(0u8, "text/plain\n", true) == false
+}
+
+test "picker startup and exit trace parsers validate fields structurally" {
+    let startup = "picker: layer_shell=true theme=fallback contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480"
+    let omarchy = "picker: layer_shell=true theme=omarchy contrast_ok=true font_set=builtin motion=reduced rendered_pairs=ok logical_w=320 logical_h=280 physical_w=640 physical_h=560"
+    assert text_has_any_picker_trace("noise\n${startup}\nmore")
+    assert text_has_any_picker_trace(omarchy)
+    assert !text_has_any_picker_trace("picker: layer_shell=true theme=other contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480")
+    assert !text_has_any_picker_trace("random")
+
+    let exit = "picker: keys=3 edits=2 action=copied entries=4 missing=false image=true"
+    let parsed = parse_picker_exit_trace_line(exit) ?? LivePickerExitTrace {
+        keys: 0u64
+        edits: 0u64
+        action: ""
+        entries: 0u64
+        missing: true
+        image: false
+    }
+    assert parsed.keys == 3u64
+    assert parsed.edits == 2u64
+    assert parsed.action == "copied"
+    assert parsed.entries == 4u64
+    assert !parsed.missing
+    assert parsed.image
+    assert parse_picker_exit_trace_line("picker: keys=1 edits=1 action=none entries=0 missing=true image=false") is .Some(_)
+    assert parse_picker_exit_trace_line("picker: keys=x edits=1 action=copied entries=1 missing=false") is .None
+    assert text_has_picker_action(exit, "copied")
+    assert !text_has_picker_action(exit, "none")
+    assert text_has_focused_copy_trace(exit)
+    assert !text_has_focused_copy_trace("picker: keys=0 edits=2 action=copied entries=4 missing=false image=false")
+    assert !text_has_focused_copy_trace("picker: keys=1 edits=0 action=copied entries=4 missing=false image=false")
+    assert !text_has_focused_copy_trace("picker: keys=1 edits=1 action=copied entries=0 missing=false image=false")
+    assert !text_has_focused_copy_trace("picker: keys=1 edits=1 action=copied entries=4 missing=true image=false")
+    assert !text_has_focused_copy_trace("picker: keys=1 edits=1 action=none entries=4 missing=false image=false")
+}
+
+test "hyprland layer JSON parser finds nested procheiro namespace" {
+    let layers = "{\"HDMI-A-1\":{\"levels\":{\"0\":[{\"namespace\":\"hyprpaper\"}],\"2\":[{\"namespace\":\"procheiro\",\"pid\":12}]}}}"
+    assert hyprland_layer_present_json(layers, "procheiro")
+    assert !hyprland_layer_present_json(layers, "quickshell")
+    assert !hyprland_layer_present_json("{\"HDMI-A-1\":{\"levels\":{}}}", "procheiro")
+    assert !hyprland_layer_present_json("not json", "procheiro")
+}
+
+test "octal mode text and labeled mode checks match stat output" {
+    assert octal_mode_text(0o700u64) == "700"
+    assert octal_mode_text(0o600u64) == "600"
+    assert octal_mode_text(0o4755u64) == "4755"
+    assert octal_mode_text(0u64) == "0"
+    provide { std.sys.Host, std.os.Libc, PosixFs } {
+        let td = std.r#test.TempDir.with_prefix("prochmode")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let private: str = std.path.join(root, "private")
+        std.sys.Fs.create_dir_mode(private.clone(), 0o700u32)?
+        assert live_check_mode(private.clone(), 0o700u64, "700", "runtime directory") is .None
+        let missing: Option<str> = live_check_mode(
+            std.path.join(root, "absent"),
+            0o700u64,
+            "700",
+            "runtime directory",
+        )
+        assert missing == .Some("runtime directory permissions are missing, expected 700 (${root}/absent)")
+        chmod_path(private, 0o755u32)?
+        let mismatch: Option<str> = live_check_mode(
+            std.path.join(root, "private"),
+            0o700u64,
+            "700",
+            "runtime directory",
+        )
+        assert mismatch == .Some("runtime directory permissions are 755, expected 700 (${root}/private)")
+    }
+}

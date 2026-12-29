@@ -1,0 +1,438 @@
+/// Live Hyprland picker smoke against the deterministic fake daemon.
+namespace procheiro_dev
+
+priv fn live_picker_trace_env(dirs: SandboxDirs, wayland_abs: str) -> Vec<str> needs { std.sys.Env } {
+    live_env_entries(dirs, wayland_abs, [("PROCHEIRO_PICKER_TRACE", "1")])
+}
+
+priv fn live_spawn_picker(
+    bin: str,
+    env_entries: Vec<str>,
+    out_path: str,
+    err_path: str,
+) -> Result<std.sys.IoChild, std.sys.IoError> needs { std.sys.Process } {
+    let cmd: std.sys.Command = make_command(bin, [])
+    cmd.env = .Some(env_entries.clone())
+    spawn_redirect(cmd, out_path, .Separate, err_path)
+}
+
+priv fn live_spawn_redirect_host(
+    program: str,
+    args: [str],
+    out_path: str,
+    merged: bool,
+) -> Result<std.sys.IoChild, std.sys.IoError> needs { std.sys.Process } {
+    let cmd: std.sys.Command = make_command(program, args)
+    if merged {
+        spawn_redirect(cmd, out_path, .Merged, "")
+    } else {
+        spawn_redirect(cmd, out_path, .Separate, "")
+    }
+}
+
+priv fn live_check_stop_before(
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Option<u8> needs { std.sys.Signals, std.sys.Stdio } {
+    match stop_code(watcher, mut stop) {
+        .Ok(.Some(code)) => .Some(code),
+        .Ok(.None) => .None,
+        .Err(error) => {
+            report_process_error("cannot read stop signal", error)
+            .Some(1u8)
+        },
+    }
+}
+
+priv fn live_require_tool_preflight(
+    tool: str,
+    message: str,
+) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if !binary_available(tool) {
+        say_err(message)
+        return false
+    }
+    true
+}
+
+/// `procheiro-dev live`: fake daemon + real picker on live Hyprland.
+priv fn cmd_live() -> u8 needs {
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Net,
+    std.sys.Unix,
+    std.sys.Poll,
+    std.sys.Signals,
+    std.os.Libc,
+    PosixFs,
+} {
+    if !live_require_tool_preflight("hyprctl", "skip: hyprctl unavailable") {
+        return 2u8
+    }
+    if !live_require_tool_preflight("wtype", "skip: wtype unavailable") {
+        return 2u8
+    }
+    if std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .None {
+        say_err("skip: WAYLAND_DISPLAY unset")
+        return 2u8
+    }
+    let prereqs_opt: Option<LiveBuildPrereqs> = live_require_build_prerequisites("live smoke", true)
+    let .Some(prereqs) = prereqs_opt else {
+        return 2u8
+    }
+    let wayland_abs_opt: Option<str> = live_wayland_abs(false)
+    let .Some(wayland_abs) = wayland_abs_opt else {
+        say_err("skip: WAYLAND_DISPLAY unset")
+        return 2u8
+    }
+    let watcher: std.sys.SignalWatcher = match open_stop_watcher() {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot open signal watcher", error)
+            return 1u8
+        },
+    }
+    defer close_stop_watcher_quiet(move watcher)
+    let stop: StopState = StopState { code: .None }
+
+    let created = match live_create_work("proch-live.") {
+        .Ok(value) => value,
+        .Err(error) => {
+            say_err("cannot create live workspace: ${std.sys.IoKind.message(error.kind)} (<live workspace>)")
+            return 1u8
+        },
+    }
+    let (work, dirs, config_before) = created
+    defer live_cleanup(LiveServerTracker {}, work.clone())
+
+    let bin: str = match live_prepare_procheiro_binary(prereqs.clone(), work.clone(), watcher, mut stop) {
+        .Ok(value) => value,
+        .Err(code) => return code,
+    }
+
+    let socket_path: str = std.path.join(std.path.join(dirs.run, "procheiro"), "procheiro.sock")
+    let fake_log: str = std.path.join(work, "fake.log")
+    let fake_out: str = std.path.join(work, "fake.out")
+    let fake_spawn: Result<std.sys.IoChild, std.sys.IoError> = live_spawn_redirect_host(
+        prereqs.dev_bin.clone(),
+        ["fake-daemon", socket_path.clone(), fake_log.clone()],
+        fake_out,
+        true,
+    )
+    let fake_child: std.sys.IoChild = match fake_spawn {
+        .Ok(child) => child,
+        .Err(error) => {
+            say_err("cannot start fake daemon: ${std.text.show(error)}")
+            return 1u8
+        },
+    }
+    defer live_terminate_child("fake daemon", move fake_child, watcher)
+
+    let socket_wait: LiveWait = match live_wait_socket(socket_path, 50u64, 100i64, watcher, mut stop) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot wait for fake server socket", error)
+            return 1u8
+        },
+    }
+    match socket_wait {
+        .Ready => (),
+        .Stopped => return live_stop_code_or(watcher, mut stop, 1u8),
+        .TimedOut | .Exited => {
+            say_err("fake server socket missing")
+            return 1u8
+        },
+    }
+
+    let picker_env: Vec<str> = live_picker_trace_env(dirs, wayland_abs.clone())
+
+    // Session 1: type a query, refresh on the Changed event, copy selected entry.
+    let copy_out: str = std.path.join(work, "copy.out")
+    let copy_err: str = std.path.join(work, "copy.err")
+    let copy_spawn: Result<std.sys.IoChild, std.sys.IoError> = live_spawn_picker(
+        bin.clone(), picker_env.clone(), copy_out, copy_err.clone(),
+    )
+    let copy_child: std.sys.IoChild = match copy_spawn {
+        .Ok(child) => child,
+        .Err(error) => {
+            say_err("cannot start picker: ${std.text.show(error)}")
+            return 1u8
+        },
+    }
+    let copy_pid: u32 = copy_child.pid()
+    defer live_terminate_child("picker", move copy_child, watcher)
+
+    match live_wait_layer_for_pid(copy_pid, "procheiro", 60u64, 100i64, watcher, mut stop) {
+        .Ok(.Ready) => (),
+        .Ok(.Stopped) => return live_stop_code_or(watcher, mut stop, 1u8),
+        .Ok(.Exited) | .Ok(.TimedOut) => {
+            print_log_file(copy_err.clone())
+            say_err("picker layer did not appear")
+            return 1u8
+        },
+        .Err(error) => {
+            report_process_error("cannot query Hyprland layers", error)
+            return 1u8
+        },
+    }
+    std.time.sleep(std.time.millis(400i64))
+    if !process_alive(copy_pid) {
+        print_log_file(copy_err.clone())
+        say_err("picker exited before typing")
+        return 1u8
+    }
+    match hyprland_has_layer("procheiro", watcher, mut stop) {
+        .Ok(true) => (),
+        .Ok(false) => {
+            say_err("picker layer did not appear")
+            return 1u8
+        },
+        .Err(error) => {
+            report_process_error("cannot query Hyprland layers", error)
+            return 1u8
+        },
+    }
+    if live_check_stop_before(watcher, mut stop) is .Some(code) {
+        return code
+    }
+    match wtype_run(["git"], watcher, mut stop) {
+        .Ok(0u8) => (),
+        .Ok(code) => return code,
+        .Err(error) => {
+            report_process_error("cannot run wtype", error)
+            return 127u8
+        },
+    }
+    let first_count: Option<u64> = match live_wait_json_field_count(
+        fake_log.clone(),
+        "received.command.search.query",
+        "git",
+        1u64,
+        50u64,
+        100i64,
+        watcher,
+        mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot poll fake daemon log", error)
+            return 1u8
+        },
+    }
+    if first_count is .None {
+        if live_check_stop_before(watcher, mut stop) is .Some(code) {
+            return code
+        }
+        print_log_file(fake_log.clone())
+        say_err("typed query did not reach search")
+        return 1u8
+    }
+    let second_count: Option<u64> = match live_wait_json_field_count(
+        fake_log.clone(),
+        "received.command.search.query",
+        "git",
+        2u64,
+        50u64,
+        100i64,
+        watcher,
+        mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot poll fake daemon log", error)
+            return 1u8
+        },
+    }
+    if second_count is .None {
+        if live_check_stop_before(watcher, mut stop) is .Some(code) {
+            return code
+        }
+        print_log_file(fake_log.clone())
+        say_err("Changed event did not refresh search")
+        return 1u8
+    }
+    if !process_alive(copy_pid) {
+        print_log_file(copy_err.clone())
+        say_err("picker exited before copy")
+        return 1u8
+    }
+    match hyprland_has_layer("procheiro", watcher, mut stop) {
+        .Ok(true) => (),
+        .Ok(false) => {
+            say_err("picker layer disappeared before copy")
+            return 1u8
+        },
+        .Err(error) => {
+            report_process_error("cannot query Hyprland layers", error)
+            return 1u8
+        },
+    }
+    match wtype_run(["-k", "Return"], watcher, mut stop) {
+        .Ok(0u8) => (),
+        .Ok(code) => return code,
+        .Err(error) => {
+            report_process_error("cannot run wtype", error)
+            return 127u8
+        },
+    }
+    match live_wait_process_exit(copy_pid, 60u64, 100i64, watcher, mut stop) {
+        .Ok(.Ready) => (),
+        .Ok(.Stopped) => return live_stop_code_or(watcher, mut stop, 1u8),
+        .Ok(.Exited) | .Ok(.TimedOut) => {
+            print_log_file(copy_err.clone())
+            say_err("picker did not close")
+            return 1u8
+        },
+        .Err(error) => {
+            report_process_error("cannot wait for picker", error)
+            return 1u8
+        },
+    }
+    let log_text: str = live_read_text_or_empty(fake_log.clone())
+    let copy_text: str = live_read_text_or_empty(copy_err.clone())
+    if !log_text.contains("\"copy\": {\"id\": 1") {
+        print_log_file(fake_log.clone())
+        say_err("Copy command did not target the selected entry")
+        return 1u8
+    }
+    if !text_has_any_picker_trace(copy_text.clone()) {
+        print_log_file(copy_err.clone())
+        say_err("layer-shell, Omarchy theme, contrast, font, motion, or logical/physical size trace not active")
+        return 1u8
+    }
+    if !text_has_picker_action(copy_text, "copied") {
+        print_log_file(copy_err.clone())
+        say_err("picker did not finish copy action")
+        return 1u8
+    }
+    match hyprland_layer_gone("procheiro", watcher, mut stop) {
+        .Ok(true) => (),
+        .Ok(false) => {
+            say_err("picker layer remained after close")
+            return 1u8
+        },
+        .Err(error) => {
+            report_process_error("cannot query Hyprland layers", error)
+            return 1u8
+        },
+    }
+
+    // Session 2: move to the image entry and wait for background decode/upload.
+    let image_out: str = std.path.join(work, "image.out")
+    let image_err: str = std.path.join(work, "image.err")
+    let image_spawn: Result<std.sys.IoChild, std.sys.IoError> = live_spawn_picker(
+        bin.clone(), picker_env, image_out, image_err.clone(),
+    )
+    let image_child: std.sys.IoChild = match image_spawn {
+        .Ok(child) => child,
+        .Err(error) => {
+            say_err("cannot start picker: ${std.text.show(error)}")
+            return 1u8
+        },
+    }
+    let image_pid: u32 = image_child.pid()
+    defer live_terminate_child("picker", move image_child, watcher)
+
+    match live_wait_layer_for_pid(image_pid, "procheiro", 60u64, 100i64, watcher, mut stop) {
+        .Ok(.Ready) => (),
+        .Ok(.Stopped) => return live_stop_code_or(watcher, mut stop, 1u8),
+        .Ok(.Exited) | .Ok(.TimedOut) => {
+            print_log_file(image_err.clone())
+            say_err("picker layer did not appear on image session")
+            return 1u8
+        },
+        .Err(error) => {
+            report_process_error("cannot query Hyprland layers", error)
+            return 1u8
+        },
+    }
+    std.time.sleep(std.time.millis(400i64))
+    match wtype_run(["-k", "Down"], watcher, mut stop) {
+        .Ok(0u8) => (),
+        .Ok(code) => return code,
+        .Err(error) => {
+            report_process_error("cannot run wtype", error)
+            return 127u8
+        },
+    }
+    std.time.sleep(std.time.millis(150i64))
+    match wtype_run(["-k", "Down"], watcher, mut stop) {
+        .Ok(0u8) => (),
+        .Ok(code) => return code,
+        .Err(error) => {
+            report_process_error("cannot run wtype", error)
+            return 127u8
+        },
+    }
+    let ready_wait: LiveWait = match live_wait_file_contains(
+        image_err.clone(), "picker: image ready", 60u64, 100i64, watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot poll picker trace", error)
+            return 1u8
+        },
+    }
+    if !(ready_wait is .Ready) || !process_alive(image_pid) {
+        if ready_wait is .Stopped {
+            return live_stop_code_or(watcher, mut stop, 1u8)
+        }
+        print_log_file(image_err.clone())
+        print_log_file(fake_log.clone())
+        say_err("image preview was not decoded and uploaded")
+        return 1u8
+    }
+    if live_check_stop_before(watcher, mut stop) is .Some(code) {
+        return code
+    }
+    match wtype_run(["-k", "Escape"], watcher, mut stop) {
+        .Ok(0u8) => (),
+        .Ok(code) => return code,
+        .Err(error) => {
+            report_process_error("cannot run wtype", error)
+            return 127u8
+        },
+    }
+    match live_wait_process_exit(image_pid, 60u64, 100i64, watcher, mut stop) {
+        .Ok(.Ready) => (),
+        .Ok(.Stopped) => return live_stop_code_or(watcher, mut stop, 1u8),
+        .Ok(.Exited) | .Ok(.TimedOut) => {
+            print_log_file(image_err.clone())
+            say_err("picker did not close")
+            return 1u8
+        },
+        .Err(error) => {
+            report_process_error("cannot wait for picker", error)
+            return 1u8
+        },
+    }
+    let image_text: str = live_read_text_or_empty(image_err.clone())
+    if !image_text.contains("image=true") {
+        print_log_file(image_err.clone())
+        say_err("picker did not retain the uploaded image preview")
+        return 1u8
+    }
+    match hyprland_layer_gone("procheiro", watcher, mut stop) {
+        .Ok(true) => (),
+        .Ok(false) => {
+            say_err("picker layer remained after close")
+            return 1u8
+        },
+        .Err(error) => {
+            report_process_error("cannot query Hyprland layers", error)
+            return 1u8
+        },
+    }
+    if live_check_stop_before(watcher, mut stop) is .Some(code) {
+        return code
+    }
+    if !live_assert_host_config_unchanged("live smoke", config_before) {
+        return 1u8
+    }
+    say("live smoke ok: layer-shell=procheiro overlay, typed query=git, event refresh=2, copy=id 1, image preview uploaded, layers cleaned up\n")
+    0u8
+}

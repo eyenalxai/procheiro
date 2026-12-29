@@ -1,54 +1,5 @@
 namespace procheiro
 
-priv fn entry_with_metadata(
-    id: u64,
-    kind: procheiro_core.EntryKind,
-    preview: str,
-    pinned: bool,
-    app_id: Option<str>,
-    image: Option<procheiro_core.ImageInfo>,
-    byte_size: u64,
-) -> procheiro_core.Entry {
-    procheiro_core.Entry {
-        id
-        kind
-        mime: "image/png"
-        preview: preview.clone()
-        fingerprint: "fp-${id}"
-        byte_size
-        created_at: 10u64
-        last_seen_at: 20u64
-        last_used_at: 0u64
-        seen_count: 1u64
-        use_count: 7u64
-        pinned
-        app_id: app_id.clone()
-        image: image.clone()
-    }
-}
-
-priv fn state_from_entries(entries: Vec<procheiro_core.Entry>) -> PickerState {
-    let s = PickerState.new(Palette.fallback())
-    let results = procheiro_core.SearchResults { entries: entries.clone(), regex_error: .None }
-    s.apply_search(move results, .First)
-    s.pending_search = .None
-    s
-}
-
-priv fn node_text(w: ui.Scene<Msg>, ix: u64) -> Option<str> {
-    let len = w.slab.v.decl.text_len[ix].to_u64()
-    if len == 0u64 { return .None }
-    let at = w.slab.v.decl.text_at[ix].to_u64()
-    let bytes: [u8] = w.slab.v.decl.bytes.view_of()
-    let slice: [u8] = bytes[at..at + len]
-    let text: str = try {
-        std.text.from_utf8_slice(slice)?
-    } catch {
-        std.Malformed { .. } => return .None,
-    }
-    .Some(text)
-}
-
 priv fn path_is_index(part: str) -> bool {
     if part.is_empty() { return false }
     for c: u32 in part.chars() {
@@ -96,12 +47,12 @@ priv fn is_user_content_node(w: ui.Scene<Msg>, s: PickerState, id: ui.Id, text: 
     for row in at.first..at.end {
         if row >= s.visible.len() { continue }
         let entry_id = s.entries[s.visible[row]].id
-        let title = ui.Id.index(ui.key("window").child("root").child("body").child("listpane").child("rows"), entry_id).child("surface").child("content").child("title")
+        let title = picker_row_title_id(entry_id)
         if id == title { return true }
     }
-    let preview_text = ui.key("window").child("root").child("body").child("preview").child("preview_stage").child("preview_scroll").child("preview_text")
+    let preview_text = picker_preview_text_id()
     if id == preview_text { return true }
-    let sheet_text = ui.key("window").child("root").child("preview_sheet").child("preview_stage").child("preview_scroll").child("preview_text")
+    let sheet_text = picker_preview_sheet_text_id()
     if id == sheet_text { return true }
     let _ = w
     false
@@ -295,7 +246,7 @@ test "mode, count, list, preview, and status predicates expose settled copy" {
 
     let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(1u64)
     entries.push(entry_with_metadata(1u64, .Text, "git", false, .Some("foot"), .None, 3u64))
-    let state = state_from_entries(entries)
+    let state = picker_boot(entries)
     assert state.list_state() is .Content
     assert !state.preview_blank()
     assert state.preview_presentation() is .Text
@@ -441,7 +392,7 @@ test "every gallery state has an exact copy inventory and removed copy stays gon
                     std.r#test.fail_msg("copy: ${state_name}: missing inventory node ${row.node_key}")
                     return
                 }
-                let text = match node_text(w, ix.to_u64()) {
+                let text = match picker_node_text_at(w, ix.to_u64()) {
                     .Some(value) => value,
                     .None => "",
                 }
@@ -454,7 +405,7 @@ test "every gallery state has an exact copy inventory and removed copy stays gon
 
             let count = w.slab.v.decl.len()
             for ix in 0..count {
-                let .Some(text) = node_text(w, ix) else { continue }
+                let .Some(text) = picker_node_text_at(w, ix) else { continue }
                 let id = w.slab.v.decl.id[ix]
                 if contains_id(expected_ids, id) { continue }
                 if is_user_content_node(w, s, id, text) { continue }
@@ -462,9 +413,9 @@ test "every gallery state has an exact copy inventory and removed copy stays gon
                 return
             }
 
-            let count_id = ui.key("window").child("root").child("searchbar").child("count")
+            let count_id = picker_search_count_id()
             for ix in 0..count {
-                let .Some(text) = node_text(w, ix) else { continue }
+                let .Some(text) = picker_node_text_at(w, ix) else { continue }
                 let id = w.slab.v.decl.id[ix]
                 if id == count_id && text.contains("/") {
                     std.r#test.fail_msg("copy: ${state_name}: count fraction still visible: '${text}'")

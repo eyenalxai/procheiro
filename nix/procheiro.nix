@@ -212,8 +212,7 @@ let
         deps
       ]
       ++ uiPackages
-      ++ headlessTools
-      ++ [ pkgs.python3 ]; # legacy live smoke scripts only; packages/apps stay python-free until PROCH-58
+      ++ headlessTools;
     shellHook = ''
       ${exportToolEnv}
       defaultCache="''${XDG_CACHE_HOME:-$HOME/.cache}/procheiro/blood-pkgs-${depsKey}"

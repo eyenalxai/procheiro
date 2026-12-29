@@ -4,11 +4,11 @@ Commands and observed outcomes for the single-binary `procheiro`, systemd user
 unit, and acceptance work.
 
 `procheiro-dev` with no arguments defaults to `check` (safe headless checks).
-The live smoke harnesses (`procheiro/harness/live_*.sh`) and
-`scripts/acceptance.sh` intentionally open the
-picker layer on the live Hyprland output and take keyboard focus. Use the invisible
-previews described at the end of this document for visual inspection without
-appearing on the live session.
+The live smoke subcommands (`procheiro-dev live`, `live-daemon-smoke`,
+`live-picker-daemon-smoke`, `live-hyprland-smoke`) and `procheiro-dev acceptance`
+intentionally open the picker layer on the live Hyprland output and take keyboard
+focus. Use the invisible previews described at the end of this document for
+visual inspection without appearing on the live session.
 
 ## Fresh build and headless checks from a clean copy
 
@@ -28,10 +28,10 @@ Observed on NixOS 26.11 (Blood 0.0.24, Clang 21.1.8, nixpkgs rev
 
 - `nix flake check` -> both `checks.x86_64-linux.core` and
   `checks.x86_64-linux.procheiro` built and passed in the sandbox: core workspace
-  150 passed, package 256 + compositor 6 passed, `0 lint findings`.
+  160 passed, package 256 + compositor 6 passed, `0 lint findings`.
 - `nix build` -> built `procheiro 0.3.0`; `nix run .# -- --version` printed
   `procheiro 0.3.0`.
-- `procheiro-dev check` -> core workspace `ok: check`, 150/150 tests,
+- `procheiro-dev check` -> core workspace `ok: check`, 160/160 tests,
   `0 lint findings`; package `ok: check`, 256/256 tests, `0 lint findings`;
   `verify ok: core and procheiro checks`.
 - `procheiro-dev gallery -o /tmp/...` -> 25 manifest captures at their
@@ -67,16 +67,16 @@ warm-frame zero allocations, and image decode resize/coalescing/stale outcomes.
 ## End-to-end acceptance
 
 ```sh
-./scripts/acceptance.sh
+procheiro-dev acceptance
 ```
 
-Observed:
+Observed `acceptance ok:` output:
 
 ```text
 acceptance ok: procheiro built, doctor auto-started server with one notice, owner-only temp state/runtime, no INET sockets, picker launched with no args focused search and copied entry id=1, history intact, clear removed data and selection, graceful shutdown, host config unchanged
 ```
 
-The script starts with no pre-started server and exercises first-use auto-start
+The subcommand starts with no pre-started server and exercises first-use auto-start
 through `procheiro doctor`: exactly one `Starting background server...` line on
 stderr, all doctor checks passing, owner-only runtime/state/socket/database
 modes, and silent JSON reuse. It also checks `/proc/<pid>/fd` against
@@ -85,25 +85,25 @@ picker are running to assert neither process holds an INET socket. Its picker
 startup trace check requires layer-shell, theme source, `contrast_ok=true`,
 `font_set=geist|builtin`, the resolved `motion=full|reduced|instant`,
 `rendered_pairs=ok`, and nonzero logical and physical width/height fields.
-Live acceptance and smoke harnesses keep their visible-layer/focus intent and
+Live acceptance and smoke subcommands keep their visible-layer/focus intent and
 remain opt-in checks.
 
 Missing prerequisites exit non-zero; for example `BLOOD_CC=/nonexistent/wgpu-cc
-./scripts/acceptance.sh` exits 2 with
+procheiro-dev acceptance` exits 2 with
 `acceptance prerequisite missing: BLOOD_CC wrapper /nonexistent/wgpu-cc is not executable`
 before starting any server or temporary work. When `PROCHEIRO_BIN` is unset,
-`live_require_build_prerequisites` also preflights `procheiro-dev` (or an
-executable `PROCHEIRO_DEV_BIN`) and exits 2 before creating temporary state. A
-supplied prebuilt `PROCHEIRO_BIN` is validated as executable in the same
-preflight (exiting 2 before temporary state) while skipping the
+the preflight also checks `procheiro-dev` (or an executable
+`PROCHEIRO_DEV_BIN`) and exits 2 before creating temporary state. A supplied
+prebuilt `PROCHEIRO_BIN` is validated as executable in the same preflight
+(exiting 2 before temporary state) while skipping the
 `blood`/`BLOOD_SRC`/`BLOOD_CC` checks for the acceptance and live daemon/picker
-smoke scripts; `live_smoke.sh` still requires `procheiro-dev` (or
+smoke subcommands; `procheiro-dev live` still requires `procheiro-dev` (or
 `PROCHEIRO_DEV_BIN`) for `fake-daemon` even with `PROCHEIRO_BIN`.
 
 ## Auto-start lifecycle verification
 
-Automated Blood tests (256 total in the single package, plus 150 in the core and
-developer-tool workspace) cover reuse without
+Automated Blood tests (256 total in the single package, plus 160 in the core and
+developer-tool workspace, including live harness helper coverage) cover reuse without
 spawn, detached spawn with bounded Status polling, concurrent fresh starts
 converging on one server, early lock-loss race tolerance, bounded failure
 reasons from early exit/stderr, timeout without hanging, human notice vs JSON
@@ -111,9 +111,9 @@ silence, doctor auto-start with all checks, protocol/daemon-rejected errors
 never triggering auto-start, picker auto-start/failure without stderr notice,
 and `serve` never spawning.
 
-Live harnesses were exercised with `PROCHEIRO_BIN=bin/procheiro`:
+Live smoke subcommands were exercised with `PROCHEIRO_BIN=bin/procheiro`:
 
-- `procheiro/harness/live_daemon_smoke.sh` -> `live server smoke ok: first-use
+- `procheiro-dev live-daemon-smoke` -> `live server smoke ok: first-use
   human auto-start notice, JSON reuse silence, doctor passed, second serve
   rejected by lock, captured id=1, CLI search/list, restored payload (27 bytes),
   clear removed live selection, sensitive skipped, graceful auto-started server
@@ -124,14 +124,16 @@ Live harnesses were exercised with `PROCHEIRO_BIN=bin/procheiro`:
   another server, two concurrent fresh JSON clients converging on one server,
   and a blocked state path producing a bounded startup failure reason (exit 3
   human and JSON, one human notice, valid JSON error with no notice).
-- `procheiro/harness/live_picker_daemon_smoke.sh` -> `live picker server smoke
+- `procheiro-dev live-picker-daemon-smoke` -> `live picker server smoke
   ok: picker auto-started server without notice and server persisted, image
   preview ready, search+copy, Ctrl+P pin, Delete delete, four clean closes,
   startup failure opened unavailable status with bounded reason, server
   shutdown, host config unchanged`.
-- `procheiro/harness/live_smoke.sh` passed as recorded above.
-- `procheiro/harness/live_hyprland_smoke.sh` was invoked; it skipped because
-  the host clipboard had no readable selection.
+- `procheiro-dev live` -> `live smoke ok: layer-shell=procheiro overlay, typed
+  query=git, event refresh=2, copy=id 1, image preview uploaded, layers cleaned up`.
+- `procheiro-dev live-hyprland-smoke` skips with exit 0 when the host clipboard
+  has no readable selection and otherwise compares captured bytes and offer
+  types without writing the host selection.
 - `procheiro-dev headless` scripted compositor phase -> `scripted compositor harness
   passed (dynamic seats, cancellation, device removal, MIME bounds on ext and
   wlr)`.
@@ -142,15 +144,15 @@ Live harnesses were exercised with `PROCHEIRO_BIN=bin/procheiro`:
   scripted compositor harness also builds the Blood `procheiro-compositor`
   package and neither harness compiles C protocol bindings.
 
-Clipboard-backed live checks (`scripts/acceptance.sh`,
-`live_daemon_smoke.sh`, and `live_picker_daemon_smoke.sh`) use temporary
-`HOME`/XDG state, runtime, config, and cache directories; the real clipboard is
-used for the test payload and cleared on exit; host config (`~/.config/hypr`,
-`~/.config/omarchy`, `~/.config/systemd/user`, and `~/.local/state/procheiro`)
-is snapshotted before and after and must be unchanged.
-`procheiro/harness/live_smoke.sh` uses a fake server over a temporary Unix socket
-and temporary runtime/log files, never reads
-or writes the real clipboard, and does not write host configuration.
+Clipboard-backed live checks (`procheiro-dev acceptance`,
+`procheiro-dev live-daemon-smoke`, and `procheiro-dev live-picker-daemon-smoke`)
+use temporary `HOME`/XDG state, runtime, config, and cache directories; the real
+clipboard is used for the test payload and cleared on exit; host config
+(`~/.config/hypr`, `~/.config/omarchy`, `~/.config/systemd/user`, and
+`~/.local/state/procheiro`) is snapshotted before and after and must be
+unchanged. `procheiro-dev live` uses a fake server over a temporary Unix socket
+and temporary runtime/log files, never reads or writes the real clipboard, and
+does not write host configuration.
 
 ## Systemd user unit verification
 
