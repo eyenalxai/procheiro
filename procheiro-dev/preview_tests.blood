@@ -87,6 +87,50 @@ test "preview empty-query typing requires a new search beyond the baseline" {
     }
 }
 
+test "preview polling treats a matching log line as exited when picker died" {
+    provide { std.sys.Host } {
+        provide { std.sys.Signals.Test } {
+            let td = std.r#test.TempDir.with_prefix("prochpreviewfoundexit")?
+            defer std.r#test.TempDir.close_quiet(move td)
+            let root: str = std.r#test.TempDir.path(td)
+            let watcher = match open_stop_watcher() {
+                .Ok(value) => value,
+                .Err(_) => {
+                    assert false
+                    return
+                },
+            }
+            defer close_stop_watcher_quiet(move watcher)
+            let stop = StopState {}
+            let log_path: str = std.path.join(root, "fake.log")
+            write_text_file(log_path, empty_search_line("fuzzy"))?
+            let cmd = make_command("/bin/sh", ["-c", "exit 0"])
+            let child = spawn_redirect(
+                cmd,
+                std.path.join(root, "out.log"),
+                .Merged,
+                std.path.join(root, "err.log"),
+            )?
+            let pid: u32 = child.pid()
+            let spins: u64 = 0u64
+            while process_alive(pid) && spins < 1000000u64 {
+                spins += 1u64
+            }
+            assert !process_alive(pid)
+            assert match wait_fake_search(pid, log_path, "", 1u64, 1u64, watcher, mut stop) {
+                .Exited => true,
+                .Found => false,
+                .Stopped { .. } => false,
+                .TimedOut => false,
+                .Failed { .. } => false,
+                .StopError { .. } => false,
+            }
+            let code: u8 = wait_child(move child, watcher, mut stop, 10_000_000_000u64)?
+            assert code == 0u8
+        }
+    }
+}
+
 test "preview polling detects an unreaped exited picker child" {
     provide { std.sys.Host } {
         provide { std.sys.Signals.Test } {

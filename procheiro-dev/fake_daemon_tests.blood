@@ -349,6 +349,87 @@ test "fake daemon rejects malformed frames with error response, stderr, and log 
     }
 }
 
+test "fake daemon sends error response before closing when frame log write fails" {
+    provide { std.sys.Host } {
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("prochbadframelog")?
+            defer std.r#test.TempDir.close_quiet(move td)
+            let log_path: std.path.OsPath = std.path.OsPath.from_str(
+                std.path.join(std.r#test.TempDir.path(td), "missing/fake.log"),
+            )
+            let pair = std.sys.Unix.pair()?
+            let (server_fd, client_fd) = pair
+            defer std.sys.Net.close_quiet(move server_fd)
+            defer std.sys.Net.close_quiet(move client_fd)
+            let bad: Vec<u8> = std.bytes.of_str("{not json}\n")
+            let entries = fake_entries()
+            let outcome: FakeLineOutcome = match handle_fake_line(server_fd, bad.view_of(), log_path, false, entries.view_of()) {
+                .Ok(value) => value,
+                .Err(error) => {
+                    let _ = error
+                    assert false
+                    return
+                },
+            }
+            assert !outcome.keep_open
+            let bytes: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+            let got: u64 = std.sys.Net.recv_upto(client_fd, mut bytes, 4096u64)?
+            assert got > 0u64
+            let response = procheiro_core.decode_response_frame(bytes.view_of())?
+            match response.error {
+                .Some(error) => assert error.code == procheiro_core.ErrorCode.MalformedFrame,
+                .None => assert false,
+            }
+            let stderr: str = std.sys.Stdio.Capture.stderr_text()?
+            assert stderr.contains("fake-daemon: cannot write log")
+            assert stderr.contains("fake-daemon: rejected request frame: request frame is not valid JSON")
+        }
+    }
+}
+
+test "fake daemon sends valid response when request log write fails" {
+    provide { std.sys.Host } {
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("prochrequestlog")?
+            defer std.r#test.TempDir.close_quiet(move td)
+            let log_path: std.path.OsPath = std.path.OsPath.from_str(
+                std.path.join(std.r#test.TempDir.path(td), "missing/fake.log"),
+            )
+            let pair = std.sys.Unix.pair()?
+            let (server_fd, client_fd) = pair
+            defer std.sys.Net.close_quiet(move server_fd)
+            defer std.sys.Net.close_quiet(move client_fd)
+            let req = procheiro_core.Request.new(9u64, procheiro_core.Command.Search {
+                query: "status"
+                limit: 50u64
+                pattern_mode: procheiro_core.SearchPatternMode.Fuzzy
+                case_mode: procheiro_core.SearchCaseMode.Smart
+            })
+            let frame: str = procheiro_core.encode_request_frame(req)?
+            let frame_bytes: Vec<u8> = std.bytes.of_str(frame)
+            let entries = fake_entries()
+            let outcome: FakeLineOutcome = match handle_fake_line(server_fd, frame_bytes.view_of(), log_path, false, entries.view_of()) {
+                .Ok(value) => value,
+                .Err(error) => {
+                    let _ = error
+                    assert false
+                    return
+                },
+            }
+            assert !outcome.keep_open
+            let bytes: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+            let got: u64 = std.sys.Net.recv_upto(client_fd, mut bytes, 4096u64)?
+            assert got > 0u64
+            let response = procheiro_core.decode_response_frame(bytes.view_of())?
+            assert response.id == 9u64
+            assert response.error is .None
+            assert bytes.to_str()?.contains("\"entries\"")
+            let stderr: str = std.sys.Stdio.Capture.stderr_text()?
+            assert stderr.contains("fake-daemon: cannot write log")
+        }
+    }
+}
+
 test "fake daemon frame errors map every variant to protocol codes and details" {
     assert frame_error_code(procheiro_core.FrameError.Empty) == procheiro_core.ErrorCode.MalformedFrame
     assert frame_error_code(procheiro_core.FrameError.MissingNewline) == procheiro_core.ErrorCode.MalformedFrame

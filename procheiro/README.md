@@ -203,9 +203,11 @@ procheiro-dev preview --width 1024 --height 768 --key F1 -o bin/picker-preview-1
 logical sizes, scales, and fixtures: 17 baseline 720×480 Scale1× states (including
 the Shortcuts overlay) plus 8 responsive captures (320×280 grid text and preview
 sheet, 360×600 stacked text, 480×320 collapsed short, 1024×768 side text/image,
-300×260 trigger fallback, and 720×480 Scale2× text). `procheiro-dev gallery` stages
-and clears old PNGs, runs the opt-in `picker/gallery_tests.blood` test in the
-isolated workspace, opens a headless
+300×260 trigger fallback, and 720×480 Scale2× text). `procheiro-dev gallery` clears
+old PNGs, runs the opt-in `picker/gallery_tests.blood` test in the isolated
+workspace directly in the final output directory (or stages into a UTF-8
+temporary directory and copies PNGs into the raw-byte directory for non-UTF-8
+paths), opens a headless
 window per manifest capture at its requested logical size and scale with
 `.prefer(.Instant)`, renders through `.Headless`, `present_offscreen`, and
 `Window.screenshot`, asserts layout facts, node bounds, focus, selection, scroll

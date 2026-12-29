@@ -145,12 +145,23 @@ priv fn json_assert_u64_field(text: str, field: str, expected: u64) -> Result<()
     json_assert_field(text, field, std.json.Value.from_u64(expected))
 }
 
+priv fn json_check_error_cause(error: JsonCheckError) -> str {
+    match error {
+        JsonCheckError.Io { kind, .. } => std.sys.IoKind.message(kind),
+        JsonCheckError.Parse { message } => message.clone(),
+        JsonCheckError.Missing { field } => "missing field ${field}",
+        JsonCheckError.Type { field, expected, found } => "${field}: expected ${expected}, found ${found}",
+        JsonCheckError.Mismatch { field, expected, actual } => "${field}: expected ${expected}, actual ${actual}",
+        JsonCheckError.Timeout { field, expected, actual } => "${field}: expected ${expected}, actual ${actual}",
+    }
+}
+
 priv fn json_read_file(path: str) -> Result<str, JsonCheckError> needs { std.sys.Fs } {
     try {
         .Ok(std.sys.Fs.read_text(path)?)
     } catch {
         std.sys.IoError { kind, path: failed } => .Err(JsonCheckError.Io { kind, path: failed }),
-        std.Malformed { .. } => .Err(JsonCheckError.Parse { message: "invalid UTF-8 JSON log: ${path}" }),
+        std.Malformed { .. } => .Err(JsonCheckError.Parse { message: "invalid UTF-8 JSON log" }),
     }
 }
 

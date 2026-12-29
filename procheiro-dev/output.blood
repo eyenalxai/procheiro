@@ -22,12 +22,16 @@ priv fn say_err(text: str) needs { std.sys.Stdio } {
     }
 }
 
-priv fn print_log_file(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+priv fn print_log_file_labeled(path: str, label: str) needs { std.sys.Fs, std.sys.Stdio } {
     match read_text_optional_checked(path) {
         .Ok(.Some(text)) => if !text.is_empty() {
             say_err(text.trim_end().clone())
         },
         .Ok(.None) => (),
-        .Err(error) => say_err("procheiro-dev: cannot read log ${path}: ${text_read_error_message(error)}"),
+        .Err(error) => say_err("procheiro-dev: cannot read ${label}: ${text_read_error_cause(error)}"),
     }
+}
+
+priv fn print_log_file(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    print_log_file_labeled(path, path)
 }

@@ -151,6 +151,13 @@ priv enum TextReadError {
     Malformed { priv path: str }
 }
 
+priv fn text_read_error_cause(error: TextReadError) -> str {
+    match error {
+        TextReadError.Io { kind, .. } => std.sys.IoKind.message(kind),
+        TextReadError.Malformed { .. } => "invalid UTF-8 text",
+    }
+}
+
 priv fn text_read_error_message(error: TextReadError) -> str {
     match error {
         TextReadError.Io { kind, path } => "${std.sys.IoKind.message(kind)} (${path})",
@@ -495,6 +502,45 @@ priv fn remove_path_os_best_effort(
 
 priv fn remove_path_best_effort(path: str) needs { std.sys.Fs, std.sys.Stdio } {
     remove_path_os_best_effort(std.path.OsPath.from_str(path))
+}
+
+/// Copies `src` to `dst`, preserving `src`'s permission bits.
+priv fn copy_file_preserving_mode_os(
+    src: std.path.OsPath,
+    dst: std.path.OsPath,
+) needs { std.sys.Fs, PosixFs } fails { std.sys.IoError } {
+    let stat: std.sys.Stat = try {
+        std.sys.Fs.stat_follow_os(src)?
+    } catch {
+        std.sys.IoError { kind, path: failed } => fail std.sys.io(kind, failed),
+    }
+    let mode: u32 = (stat.mode.to_u64() & 0o777u64).to_u32()
+    let bytes: Vec<u8> = try {
+        std.sys.Fs.read_os(src)?
+    } catch {
+        std.sys.IoError { kind, path: failed } => fail std.sys.io(kind, failed),
+    }
+    try {
+        remove_existing_os(dst)?
+    } catch {
+        std.sys.IoError { kind, path: failed } => fail std.sys.io(kind, failed),
+    }
+    let fd: std.os.Fd = try {
+        std.sys.Fs.open_mode_os(dst, std.sys.OpenHow.ReadWriteCreateTrunc, mode)?
+    } catch {
+        std.sys.IoError { kind, path: failed } => fail std.sys.io(kind, failed),
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    try {
+        std.sys.Fs.write_all(fd, bytes.view_of())?
+    } catch {
+        std.sys.IoError { kind, path: failed } => fail std.sys.io(kind, failed),
+    }
+    try {
+        chmod_path_os(dst, mode)?
+    } catch {
+        std.sys.IoError { kind, path: failed } => fail std.sys.io(kind, failed),
+    }
 }
 
 /// Installs `src` at `dst`, falling back from rename to copy+unlink across filesystems.

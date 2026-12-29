@@ -38,6 +38,17 @@ priv fn require_blood() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
     true
 }
 
+priv fn staging_path_label(work: str, failed_path: str) -> str {
+    if failed_path == work {
+        return "<staging>"
+    }
+    if failed_path.starts_with(work) {
+        let suffix: str = failed_path[work.len()..failed_path.len()].clone()
+        return "<staging>${suffix}"
+    }
+    failed_path.clone()
+}
+
 priv fn require_toolchain(scope: BuildScope) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if !require_blood() {
         return false
@@ -155,7 +166,7 @@ priv fn stage_workspace(
     match staged {
         .Ok(_) => .Some(Stage { work, ws }),
         .Err(error) => {
-            say_err("workspace staging failed: ${std.sys.IoKind.message(error.kind)} ${error.path}")
+            say_err("workspace staging failed: ${std.sys.IoKind.message(error.kind)} ${staging_path_label(work, error.path)}")
             remove_tree_force(std.path.OsPath.from_str(work))
             .None
         },
@@ -240,6 +251,136 @@ priv fn list_dir_os(dir: std.path.OsPath) -> Result<Vec<std.sys.DirEntry>, std.s
     }
 }
 
+priv fn copy_staged_gallery_pngs(
+    staged_dir: std.path.OsPath,
+    out_dir: std.path.OsPath,
+) needs { std.sys.Fs, std.os.Libc, PosixFs } fails { std.sys.IoError } {
+    let entries: Vec<std.sys.DirEntry> = try {
+        list_dir_os(staged_dir)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail std.sys.io(kind, "staged gallery output"),
+    }
+    for entry in entries {
+        if entry.name.ends_with(".png") {
+            let src: std.path.OsPath = staged_dir.join_str(entry.name)
+            let dst: std.path.OsPath = out_dir.join_str(entry.name)
+            try {
+                copy_file_preserving_mode_os(src, dst)?
+            } catch {
+                std.sys.IoError { kind, .. } => fail std.sys.io(kind, "gallery capture ${entry.name}"),
+            }
+        }
+    }
+}
+
+priv fn gallery_capture_named(captures: [procheiro_core.GalleryCapture], file_name: str) -> bool {
+    for capture in captures {
+        if "${capture.name}.png" == file_name {
+            return true
+        }
+    }
+    false
+}
+
+priv fn verify_gallery_output_os(
+    out_dir: std.path.OsPath,
+    captures: [procheiro_core.GalleryCapture],
+) -> Result<Vec<str>, procheiro_core.GalleryError> needs { std.sys.Fs, std.os.Libc } {
+    let dir_label: str = std.path.OsPath.display_safe(out_dir)
+    let dir_exists: bool = match stat_follow_os_optional(out_dir) {
+        .Ok(.Some(stat)) => stat.kind is std.sys.FileKind.Dir,
+        .Ok(.None) => false,
+        .Err(_) => false,
+    }
+    if !dir_exists {
+        return .Err(procheiro_core.GalleryError {
+            kind: .OutputDirMissing
+            message: "gallery output directory missing: ${dir_label}"
+        })
+    }
+    let entries: Vec<std.sys.DirEntry> = match list_dir_os(out_dir) {
+        .Ok(value) => value,
+        .Err(_) => return .Err(procheiro_core.GalleryError {
+            kind: .OutputDirMissing
+            message: "gallery output directory missing: ${dir_label}"
+        }),
+    }
+    let png_names: Vec<str> = Vec.new<str>()
+    for entry in entries {
+        if entry.name.ends_with(".png") {
+            png_names.push(entry.name.clone())
+        }
+    }
+    if png_names.len() != captures.len() {
+        return .Err(procheiro_core.GalleryError {
+            kind: .OutputCountMismatch
+            message: "gallery produced ${png_names.len()} PNGs, expected ${captures.len()} from manifest"
+        })
+    }
+    let verified: Vec<str> = Vec.with_capacity<str>(captures.len())
+    for capture in captures {
+        let name: str = capture.name.clone()
+        let path: std.path.OsPath = out_dir.join_str("${name}.png")
+        let path_label: str = std.path.OsPath.display_safe(path)
+        let regular: bool = match stat_follow_os_optional(path) {
+            .Ok(.Some(stat)) => stat.kind is std.sys.FileKind.File,
+            .Ok(.None) => false,
+            .Err(_) => false,
+        }
+        if !regular {
+            return .Err(procheiro_core.GalleryError {
+                kind: .MissingCapture
+                message: "gallery missing manifest capture: ${name} (${path_label})"
+            })
+        }
+        let read: Result<Vec<u8>, std.sys.IoError> = try {
+            .Ok(std.sys.Fs.read_os(path)?)
+        } catch {
+            std.sys.IoError { kind, path: failed } => .Err(std.sys.io(kind, failed)),
+        }
+        let bytes: Vec<u8> = match read {
+            .Ok(value) => value,
+            .Err(_) => return .Err(procheiro_core.GalleryError {
+                kind: .UnreadablePng
+                message: "gallery capture ${name} is not a readable PNG: ${path_label}"
+            }),
+        }
+        let dimensions: (u32, u32) = match procheiro_core.png_dimensions(bytes.view_of()) {
+            .Some(value) => value,
+            .None => return .Err(procheiro_core.GalleryError {
+                kind: .UnreadablePng
+                message: "gallery capture ${name} is not a readable PNG: ${path_label}"
+            }),
+        }
+        let expected_width: u64 = capture.width.to_u64() * capture.scale.to_u64()
+        let expected_height: u64 = capture.height.to_u64() * capture.scale.to_u64()
+        if dimensions.0.to_u64() != expected_width || dimensions.1.to_u64() != expected_height {
+            return .Err(procheiro_core.GalleryError {
+                kind: .DimensionMismatch
+                message: "gallery capture ${name} is ${dimensions.0}x${dimensions.1}, expected ${expected_width}x${expected_height} for ${capture.width}x${capture.height} Scale${capture.scale}x"
+            })
+        }
+        verified.push(path_label)
+    }
+    for png_name in png_names {
+        if !gallery_capture_named(captures, png_name) {
+            return .Err(procheiro_core.GalleryError {
+                kind: .UnexpectedCapture
+                message: "gallery produced unexpected capture: ${png_name}"
+            })
+        }
+    }
+    verified.sort()
+    .Ok(move verified)
+}
+
+priv fn replace_display_path(text: str, internal: str, display: str) -> str {
+    if internal.is_empty() || !text.contains(internal) {
+        return text.clone()
+    }
+    text.replace(internal, display)
+}
+
 priv fn render_gallery(
     repo: str,
     out_dir: std.path.OsPath,
@@ -320,26 +461,88 @@ priv fn render_gallery(
             return 1u8
         },
     }
-    let out_text: str = std.path.OsPath.display_safe(out_dir)
+    let out_label: str = std.path.OsPath.display_safe(out_dir)
+    let direct_text: Option<str> = try {
+        .Some(out_dir.to_str()?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    let run_text: str = match direct_text {
+        .Some(text) => text.clone(),
+        .None => {
+            let staging: str = std.path.join(stage.work, "gallery-out")
+            let made: Result<(), std.sys.IoError> = try {
+                std.sys.Fs.create_dir_mode(staging, 0o700u32)?
+                .Ok(())
+            } catch {
+                std.sys.IoError { kind, .. } => .Err(std.sys.io(kind, "")),
+            }
+            match made {
+                .Ok(_) => (),
+                .Err(error) => {
+                    say_err("cannot create gallery staging directory: ${std.sys.IoKind.message(error.kind)}")
+                    return 1u8
+                },
+            }
+            staging
+        },
+    }
     let cc: str = std.sys.Env.var_non_empty("BLOOD_CC") ?? ""
     let blood_args: [str; 5] = ["test", "procheiro", "-k", "gallery", "--show-output"]
     let env_set: [(str, str); 4] = [
-        ("PROCHEIRO_GALLERY_OUT", out_text.clone()),
+        ("PROCHEIRO_GALLERY_OUT", run_text.clone()),
         ("BLOOD_NO_VERDICT_CACHE", "1"),
         ("BLOOD_JOBS", "1"),
         ("BLOOD_CC", cc),
     ]
-    let rc: u8 = match run_blood(blood_args, stage.ws, ISOLATED_ENV_UNSET, env_set, watcher, mut stop) {
-        .Ok(value) => value,
-        .Err(error) => {
-            report_process_error("cannot run blood test procheiro", error)
-            return 127u8
-        },
+    let command: std.sys.Command = blood_command(blood_args, stage.ws, ISOLATED_ENV_UNSET, env_set)
+    let rc: u8 = if direct_text is .Some(_) {
+        match run_inherited_watched(mut command, watcher, mut stop) {
+            .Ok(value) => value,
+            .Err(error) => {
+                report_process_error("cannot run blood test procheiro", error)
+                return 127u8
+            },
+        }
+    } else {
+        match run_captured_watched(command, watcher, mut stop) {
+            .Ok(result) => {
+                let filtered_stdout: str = replace_display_path(result.stdout, run_text, out_label)
+                let filtered_stderr: str = replace_display_path(result.stderr, run_text, out_label)
+                if !filtered_stdout.is_empty() {
+                    say(filtered_stdout)
+                }
+                if !filtered_stderr.is_empty() {
+                    say_err(filtered_stderr)
+                }
+                result.code
+            },
+            .Err(error) => {
+                report_process_error("cannot run blood test procheiro", error)
+                return 127u8
+            },
+        }
     }
     if rc != 0u8 {
         return rc
     }
-    let verified: Vec<str> = match procheiro_core.verify_gallery_output(out_text, captures.view_of()) {
+    if direct_text is .None {
+        let staged_dir: std.path.OsPath = std.path.OsPath.from_str(run_text)
+        let copied: Result<(), std.sys.IoError> = try {
+            copy_staged_gallery_pngs(staged_dir, out_dir)?
+            .Ok(())
+        } catch {
+            std.sys.IoError { kind, .. } => .Err(std.sys.io(kind, out_label)),
+        }
+        match copied {
+            .Ok(_) => (),
+            .Err(error) => {
+                say_err("cannot copy staged gallery captures into ${out_label}: ${std.sys.IoKind.message(error.kind)}")
+                return 1u8
+            },
+        }
+    }
+    let verified: Vec<str> = match verify_gallery_output_os(out_dir, captures.view_of()) {
         .Ok(paths) => paths,
         .Err(error) => {
             say_err(error.message)

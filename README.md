@@ -59,7 +59,7 @@ host's nixpkgs 26.11 revision and Blood v0.0.24 source commit
   legacy live smoke scripts; package and flake-app closures do not include it.
 - `nix build`: the single `procheiro` binary at `result/bin/procheiro`.
 - `nix flake check`: safe headless checks: the root workspace (`procheiro-core`,
-  `procheiro-wayland`, `procheiro-compositor`, `procheiro-dev`; 142 tests)
+  `procheiro-wayland`, `procheiro-compositor`, `procheiro-dev`; 145 tests)
   through `blood check`, `blood test`, and `blood lint`, plus isolated
   `procheiro` and `procheiro-compositor` package checks (256 + 6 tests) via
   `procheiro-dev build --check`, never the live Hyprland or clipboard smokes.
@@ -546,7 +546,8 @@ The acceptance script:
    via `procheiro-dev build`. It exits non-zero (2) if `blood`, `BLOOD_CC`,
    `BLOOD_SRC` packages, `procheiro-dev` (or `PROCHEIRO_DEV_BIN`), Hyprland
    tools, or `WAYLAND_DISPLAY` prerequisites are missing. A prebuilt single
-   binary can be supplied with `PROCHEIRO_BIN`; when set,
+   binary can be supplied with `PROCHEIRO_BIN`; when set, it must be executable
+   and is preflighted before temporary state is created, while
    `BLOOD_SRC`/`BLOOD_CC`/`procheiro-dev` are not needed.
 2. Starts from fresh owner-only temporary runtime/state/config/home directories
    with no pre-started server and runs `procheiro doctor` first use; verifies it
@@ -607,13 +608,14 @@ below for visual inspection.
   server + picker image preview, search+copy, pin, delete, layer cleanup, a
   startup failure that still opens the picker with a bounded unavailable
   reason, graceful server shutdown, and host config unchanged.
-- `procheiro/harness/live_smoke.sh` does not source `live_smoke_common.sh` and
-  never touches the real clipboard. It requires `WAYLAND_DISPLAY`, `hyprctl`,
-  `wtype`, and `procheiro-dev` (or `PROCHEIRO_DEV_BIN`), plus
-  `blood`/`BLOOD_SRC`/`BLOOD_CC` unless `PROCHEIRO_BIN` is supplied. It launches
-  `procheiro` with no arguments against a fake server over a temporary Unix
-  socket: typed query, Changed-event refresh, copy, image preview upload, and
-  layer cleanup.
+- `procheiro/harness/live_smoke.sh` sources `live_smoke_common.sh` and never
+  touches the real clipboard. It requires `WAYLAND_DISPLAY`, `hyprctl`,
+  `wtype`, and `procheiro-dev` (or `PROCHEIRO_DEV_BIN`) for `fake-daemon`, plus
+  `blood`/`BLOOD_SRC`/`BLOOD_CC` unless `PROCHEIRO_BIN` is supplied; a supplied
+  `PROCHEIRO_BIN` must be executable and is preflighted before temporary state
+  is created. It launches `procheiro` with no arguments against a fake server
+  over a temporary Unix socket: typed query, Changed-event refresh, copy, image
+  preview upload, and layer cleanup.
 - `procheiro-dev check` (also the default when no subcommand is given) runs
   safe headless checks only and needs `blood`, `BLOOD_SRC`, and `BLOOD_CC`
   (provided by `nix develop`); there is no prebuilt-binary override for
@@ -666,10 +668,14 @@ requested logical size and scale with `.prefer(.Instant)`, renders through
 visible window, and asserts layout facts, node bounds, focus, selection, scroll
 preservation across resize, zero borders, copy inventory rows, and screenshot
 pixel dimensions. It uses no pixel goldens. `procheiro-dev gallery` assembles
-the isolated workspace, stages and clears old PNGs in the output directory,
-enables the gallery test with `PROCHEIRO_GALLERY_OUT`, runs
-`blood test procheiro -k gallery --show-output` with cached verdicts disabled,
-verifies the manifest captures, and installs/lists them. Normal
+the isolated workspace, clears old PNGs in the output directory, enables the
+gallery test with `PROCHEIRO_GALLERY_OUT`, and runs
+`blood test procheiro -k gallery --show-output` with cached verdicts disabled
+directly in that final output directory for UTF-8 paths. For non-UTF-8 output
+paths (the child environment requires strings), it stages captures in a private
+UTF-8 temporary directory, copies the PNGs into the raw-byte output directory
+preserving modes, verifies the manifest count and pixel dimensions in the final
+directory, and prints the final display-safe paths. Normal
 `blood test procheiro` runs return immediately when `PROCHEIRO_GALLERY_OUT` is
 unset.
 

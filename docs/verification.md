@@ -28,10 +28,10 @@ Observed on NixOS 26.11 (Blood 0.0.24, Clang 21.1.8, nixpkgs rev
 
 - `nix flake check` -> both `checks.x86_64-linux.core` and
   `checks.x86_64-linux.procheiro` built and passed in the sandbox: core workspace
-  142 passed, package 256 + compositor 6 passed, `0 lint findings`.
+  145 passed, package 256 + compositor 6 passed, `0 lint findings`.
 - `nix build` -> built `procheiro 0.3.0`; `nix run .# -- --version` printed
   `procheiro 0.3.0`.
-- `procheiro-dev check` -> core workspace `ok: check`, 142/142 tests,
+- `procheiro-dev check` -> core workspace `ok: check`, 145/145 tests,
   `0 lint findings`; package `ok: check`, 256/256 tests, `0 lint findings`;
   `verify ok: core and procheiro checks`.
 - `procheiro-dev gallery -o /tmp/...` -> 25 manifest captures at their
@@ -93,13 +93,16 @@ Missing prerequisites exit non-zero; for example `BLOOD_CC=/nonexistent/wgpu-cc
 `acceptance prerequisite missing: BLOOD_CC wrapper /nonexistent/wgpu-cc is not executable`
 before starting any server or temporary work. When `PROCHEIRO_BIN` is unset,
 `live_require_build_prerequisites` also preflights `procheiro-dev` (or an
-executable `PROCHEIRO_DEV_BIN`) and exits 2 before creating temporary state; a
-supplied prebuilt `PROCHEIRO_BIN` still skips the build-tool checks for the
-acceptance and live daemon/picker smoke scripts.
+executable `PROCHEIRO_DEV_BIN`) and exits 2 before creating temporary state. A
+supplied prebuilt `PROCHEIRO_BIN` is validated as executable in the same
+preflight (exiting 2 before temporary state) while skipping the
+`blood`/`BLOOD_SRC`/`BLOOD_CC` checks for the acceptance and live daemon/picker
+smoke scripts; `live_smoke.sh` still requires `procheiro-dev` (or
+`PROCHEIRO_DEV_BIN`) for `fake-daemon` even with `PROCHEIRO_BIN`.
 
 ## Auto-start lifecycle verification
 
-Automated Blood tests (256 total in the single package, plus 142 in the core and
+Automated Blood tests (256 total in the single package, plus 145 in the core and
 developer-tool workspace) cover reuse without
 spawn, detached spawn with bounded Status polling, concurrent fresh starts
 converging on one server, early lock-loss race tolerance, bounded failure

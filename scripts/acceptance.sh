@@ -28,8 +28,9 @@ TOOLS="wl-copy wl-paste python3 hyprctl wtype"
 # shellcheck disable=SC2086
 live_require_prerequisites $TOOLS
 
-# Fail fast on single-binary build prerequisites before creating temporary work;
-# the isolated builder validates the same paths again.
+# Fail fast on the single binary/build prerequisites (including a supplied
+# PROCHEIRO_BIN) before creating temporary work; the isolated builder validates
+# the same build paths again.
 live_require_build_prerequisites acceptance
 
 live_init_work proch22-acceptance

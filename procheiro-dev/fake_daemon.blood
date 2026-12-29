@@ -381,10 +381,9 @@ priv fn handle_fake_line(
             let detail_json: str = std.json.encode(detail.clone())
             match fake_log_append(log_path, "{\"frame_error\": ${detail_json}}\n") {
                 .Ok(_) => (),
-                .Err(log_error) => {
-                    say_err("fake-daemon: cannot write log: ${std.sys.IoKind.message(log_error.kind)} (${log_error.path})")
-                    return .Ok(FakeLineOutcome { keep_open: false, event_sent })
-                },
+                .Err(log_error) => say_err(
+                    "fake-daemon: cannot write log: ${std.sys.IoKind.message(log_error.kind)} (${log_error.path})",
+                ),
             }
             let response: procheiro_core.Response = procheiro_core.Response.err(
                 0u64,
@@ -407,12 +406,13 @@ priv fn handle_fake_line(
             return .Ok(FakeLineOutcome { keep_open: false, event_sent })
         },
     }
+    let log_failed: bool = false
     let line_text: str = std.text.from_utf8_lossy(frame[0u64..frame.len() - 1u64])
     match fake_log_append(log_path, "{\"received\": ${space_json(line_text)}}\n") {
         .Ok(_) => (),
         .Err(error) => {
             say_err("fake-daemon: cannot write log: ${std.sys.IoKind.message(error.kind)} (${error.path})")
-            return .Ok(FakeLineOutcome { keep_open: false, event_sent })
+            log_failed = true
         },
     }
     let (response, triggers_event): (procheiro_core.Response, bool) = fake_response_with_flag(entries, move request)
@@ -442,7 +442,7 @@ priv fn handle_fake_line(
             .Ok(_) => (),
             .Err(error) => {
                 say_err("fake-daemon: cannot write log: ${std.sys.IoKind.message(error.kind)} (${error.path})")
-                return .Ok(FakeLineOutcome { keep_open: false, event_sent: next_event_sent })
+                log_failed = true
             },
         }
         match send_text(fd, event_text) {
@@ -453,7 +453,7 @@ priv fn handle_fake_line(
             },
         }
     }
-    .Ok(FakeLineOutcome { keep_open: true, event_sent: next_event_sent })
+    .Ok(FakeLineOutcome { keep_open: !log_failed, event_sent: next_event_sent })
 }
 
 priv struct FakeConn {

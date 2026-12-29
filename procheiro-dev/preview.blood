@@ -13,7 +13,7 @@ priv fn preview_usage() -> str {
 }
 
 
-priv fn make_private_dir(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio, PosixFs } {
+priv fn make_private_dir(path: str, label: str) -> bool needs { std.sys.Fs, std.sys.Stdio, PosixFs } {
     let made: Result<(), std.sys.IoError> = try {
         std.sys.Fs.make_dir_all(path)?
         .Ok(())
@@ -23,7 +23,7 @@ priv fn make_private_dir(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio, P
     match made {
         .Ok(_) => (),
         .Err(error) => {
-            say_err("cannot create directory ${path}: ${std.sys.IoKind.message(error.kind)}")
+            say_err("cannot create ${label} directory: ${std.sys.IoKind.message(error.kind)}")
             return false
         },
     }
@@ -36,9 +36,25 @@ priv fn make_private_dir(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio, P
     match mode_changed {
         .Ok(_) => true,
         .Err(error) => {
-            say_err("cannot secure directory ${path}: ${std.sys.IoKind.message(error.kind)}")
+            say_err("cannot secure ${label} directory: ${std.sys.IoKind.message(error.kind)}")
             false
         },
+    }
+}
+
+priv fn print_preview_log(path: str, label: str, work: str) needs { std.sys.Fs, std.sys.Stdio } {
+    match read_text_optional_checked(path) {
+        .Ok(.Some(text)) => if !text.is_empty() {
+            let trimmed: str = text.trim_end().clone()
+            let display: str = if work.is_empty() || !trimmed.contains(work) {
+                trimmed
+            } else {
+                trimmed.replace(work, "<preview workspace>")
+            }
+            say_err(display)
+        },
+        .Ok(.None) => (),
+        .Err(error) => say_err("procheiro-dev: cannot read ${label}: ${text_read_error_cause(error)}"),
     }
 }
 
@@ -171,6 +187,9 @@ priv fn wait_fake_search(
     while i < attempts {
         match json_log_count_field_str(log_path, "received.command.search.query", query) {
             .Ok(count) => if count >= minimum_count {
+                if !process_alive(pid) {
+                    return .Exited
+                }
                 return .Found
             } else {
                 last_error = .None
@@ -258,7 +277,7 @@ priv fn run_preview_session(
             code: 1u8
         }),
         .Err(PreviewTraceError.LogRead { error }) => return .Some(PreviewFailure {
-            message: "cannot read picker trace ${session.picker_err}: ${text_read_error_message(error)}"
+            message: "cannot read picker trace: ${text_read_error_cause(error)}"
             show_picker_err: false
             code: 1u8
         }),
@@ -277,7 +296,7 @@ priv fn run_preview_session(
     let trace_text: str = match read_text_checked(session.picker_err) {
         .Ok(value) => value,
         .Err(error) => return .Some(PreviewFailure {
-            message: "cannot read picker trace ${session.picker_err}: ${text_read_error_message(error)}"
+            message: "cannot read picker trace: ${text_read_error_cause(error)}"
             show_picker_err: false
             code: 1u8
         }),
@@ -293,19 +312,24 @@ priv fn run_preview_session(
         .Found => match validate_fake_search(session.fake_log, "", 0u64) {
             .Ok(_) => (),
             .Err(error) => return .Some(PreviewFailure {
-                message: "fake daemon search log invalid: ${std.text.show(error)}"
+                message: "fake daemon search log invalid: ${json_check_error_cause(error)}"
                 show_picker_err: true
                 code: 1u8
             }),
         },
         .Stopped { code } => return .Some(PreviewFailure { message: "", show_picker_err: false, code }),
-        .Exited | .TimedOut => return .Some(PreviewFailure {
+        .Exited => return .Some(PreviewFailure {
+            message: "picker exited before capture"
+            show_picker_err: true
+            code: 1u8
+        }),
+        .TimedOut => return .Some(PreviewFailure {
             message: "picker did not send an initial search request"
             show_picker_err: true
             code: 1u8
         }),
         .Failed { error } => return .Some(PreviewFailure {
-            message: "fake daemon search log invalid: ${std.text.show(error)}"
+            message: "fake daemon search log invalid: ${json_check_error_cause(error)}"
             show_picker_err: true
             code: 1u8
         }),
@@ -343,7 +367,7 @@ priv fn run_preview_session(
         ) {
             .Ok(value) => value,
             .Err(error) => return .Some(PreviewFailure {
-                message: "fake daemon search log invalid: ${std.text.show(error)}"
+                message: "fake daemon search log invalid: ${json_check_error_cause(error)}"
                 show_picker_err: true
                 code: 1u8
             }),
@@ -352,7 +376,7 @@ priv fn run_preview_session(
         let typed_rc: u8 = match run_with_entries("wtype", args, env_entries, watcher, mut stop) {
             .Ok(value) => value,
             .Err(error) => return .Some(PreviewFailure {
-                message: "typing failed: ${std.text.show(error)}"
+                message: "typing failed: ${std.sys.IoKind.message(error.kind)}"
                 show_picker_err: false
                 code: 127u8
             }),
@@ -377,13 +401,29 @@ priv fn run_preview_session(
             watcher,
             mut stop,
         ) {
-            .Found => match validate_fake_search(session.fake_log, text, baseline_count) {
-                .Ok(_) => (),
-                .Err(error) => return .Some(PreviewFailure {
-                    message: "fake daemon search log invalid: ${std.text.show(error)}"
-                    show_picker_err: true
-                    code: 1u8
-                }),
+            .Found => {
+                if !process_alive(session.picker_pid) {
+                    return .Some(PreviewFailure {
+                        message: "picker exited after typing"
+                        show_picker_err: false
+                        code: 1u8
+                    })
+                }
+                match validate_fake_search(session.fake_log, text, baseline_count) {
+                    .Ok(_) => (),
+                    .Err(error) => return .Some(PreviewFailure {
+                        message: "fake daemon search log invalid: ${json_check_error_cause(error)}"
+                        show_picker_err: true
+                        code: 1u8
+                    }),
+                }
+                if !process_alive(session.picker_pid) {
+                    return .Some(PreviewFailure {
+                        message: "picker exited after typing"
+                        show_picker_err: false
+                        code: 1u8
+                    })
+                }
             },
             .Stopped { code } => return .Some(PreviewFailure { message: "", show_picker_err: false, code }),
             .Exited => return .Some(PreviewFailure {
@@ -397,7 +437,7 @@ priv fn run_preview_session(
                 code: 1u8
             }),
             .Failed { error } => return .Some(PreviewFailure {
-                message: "fake daemon search log invalid: ${std.text.show(error)}"
+                message: "fake daemon search log invalid: ${json_check_error_cause(error)}"
                 show_picker_err: true
                 code: 1u8
             }),
@@ -413,7 +453,7 @@ priv fn run_preview_session(
         let key_rc: u8 = match run_with_entries("wtype", args, env_entries, watcher, mut stop) {
             .Ok(value) => value,
             .Err(error) => return .Some(PreviewFailure {
-                message: "key press failed: ${std.text.show(error)}"
+                message: "key press failed: ${std.sys.IoKind.message(error.kind)}"
                 show_picker_err: false
                 code: 127u8
             }),
@@ -447,7 +487,7 @@ priv fn run_preview_session(
     let grim_rc: u8 = match run_with_entries("grim", grim_args, env_entries, watcher, mut stop) {
         .Ok(value) => value,
         .Err(error) => return .Some(PreviewFailure {
-            message: "screenshot failed: ${std.text.show(error)}"
+            message: "screenshot failed: ${std.sys.IoKind.message(error.kind)}"
             show_picker_err: false
             code: 127u8
         }),
@@ -479,7 +519,7 @@ priv fn run_preview_session(
             code: 1u8
         }),
         .Err(error) => return .Some(PreviewFailure {
-            message: "cannot read screenshot ${session.out_display}: ${std.text.show(error)}"
+            message: "cannot read screenshot ${session.out_display}: ${std.sys.IoKind.message(error.kind)}"
             show_picker_err: false
             code: 1u8
         }),
@@ -608,7 +648,7 @@ priv fn cmd_preview(args: [std.bytes.Bytes]) -> u8 needs {
     let work: str = match make_temp_dir(live_base, "procheiro-preview.") {
         .Ok(value) => value,
         .Err(error) => {
-            say_err("cannot create preview workspace under ${live_base}: ${std.sys.IoKind.message(error.kind)} (${error.path})")
+            say_err("cannot create preview workspace under ${live_base}: ${std.sys.IoKind.message(error.kind)}")
             return 1u8
         },
     }
@@ -618,8 +658,16 @@ priv fn cmd_preview(args: [std.bytes.Bytes]) -> u8 needs {
     let config: str = std.path.join(work, "config")
     let home: str = std.path.join(work, "home")
     let cache: str = std.path.join(work, "cache")
-    for dir in [run.clone(), state.clone(), config.clone(), home.clone(), cache.clone(), std.path.join(run, "procheiro")] {
-        if !make_private_dir(dir) {
+    let private_dirs: [(str, str); 6] = [
+        ("runtime", run.clone()),
+        ("state", state.clone()),
+        ("config", config.clone()),
+        ("home", home.clone()),
+        ("cache", cache.clone()),
+        ("runtime/procheiro", std.path.join(run, "procheiro")),
+    ]
+    for entry in private_dirs {
+        if !make_private_dir(entry.1, entry.0) {
             return 1u8
         }
     }
@@ -712,7 +760,11 @@ priv fn cmd_preview(args: [std.bytes.Bytes]) -> u8 needs {
         proc_bin_env.clone()
     }
     if !is_executable_file(proc_bin) {
-        say_err("procheiro binary is not executable: ${proc_bin}")
+        if proc_bin_env.is_empty() {
+            say_err("built procheiro binary is not executable")
+        } else {
+            say_err("procheiro binary is not executable: ${proc_bin_env}")
+        }
         return 2u8
     }
     let sway_conf: str = std.path.join(work, "sway.conf")
@@ -739,7 +791,7 @@ priv fn cmd_preview(args: [std.bytes.Bytes]) -> u8 needs {
     let self_path: str = match self_outcome {
         .Ok(value) => value,
         .Err(error) => {
-            say_err("cannot determine procheiro-dev executable path: ${std.text.show(error)}")
+            say_err("cannot determine procheiro-dev executable path: ${std.sys.IoKind.message(error.kind)}")
             return 1u8
         },
     }
@@ -751,7 +803,7 @@ priv fn cmd_preview(args: [std.bytes.Bytes]) -> u8 needs {
     let fake_child: std.sys.IoChild = match fake_spawn {
         .Ok(value) => value,
         .Err(error) => {
-            say_err("cannot start fake daemon: ${std.text.show(error)}")
+            say_err("cannot start fake daemon: ${std.sys.IoKind.message(error.kind)}")
             return 1u8
         },
     }
@@ -774,7 +826,7 @@ priv fn cmd_preview(args: [std.bytes.Bytes]) -> u8 needs {
                 return 1u8
             },
         }
-        print_log_file(fake_out)
+        print_preview_log(fake_out, "fake daemon output", work)
         say_err("fake daemon socket missing")
         return 1u8
     }
@@ -788,7 +840,7 @@ priv fn cmd_preview(args: [std.bytes.Bytes]) -> u8 needs {
         .Ok(value) => value,
         .Err(error) => {
             terminate_child_cleanup("fake daemon", move fake_child, watcher, mut stop, 2_000_000_000u64)
-            say_err("cannot start headless sway: ${std.text.show(error)}")
+            say_err("cannot start headless sway: ${std.sys.IoKind.message(error.kind)}")
             return 1u8
         },
     }
@@ -824,7 +876,7 @@ priv fn cmd_preview(args: [std.bytes.Bytes]) -> u8 needs {
             .Err(error) => {
                 terminate_child_cleanup("headless sway", move sway_child, watcher, mut stop, 2_000_000_000u64)
                 terminate_child_cleanup("fake daemon", move fake_child, watcher, mut stop, 2_000_000_000u64)
-                say_err("cannot list sway runtime directory ${run}: ${std.text.show(error)}")
+                say_err("cannot list sway runtime directory: ${std.sys.IoKind.message(error.kind)}")
                 return 1u8
             },
         }
@@ -844,7 +896,7 @@ priv fn cmd_preview(args: [std.bytes.Bytes]) -> u8 needs {
                 return 1u8
             },
         }
-        print_log_file(sway_log)
+        print_preview_log(sway_log, "headless sway log", work)
         say_err("headless sway did not create a wayland socket")
         return 1u8
     }
@@ -870,7 +922,7 @@ priv fn cmd_preview(args: [std.bytes.Bytes]) -> u8 needs {
         .Err(error) => {
             terminate_child_cleanup("headless sway", move sway_child, watcher, mut stop, 2_000_000_000u64)
             terminate_child_cleanup("fake daemon", move fake_child, watcher, mut stop, 2_000_000_000u64)
-            say_err("cannot start picker: ${std.text.show(error)}")
+            say_err("cannot start picker: ${std.sys.IoKind.message(error.kind)}")
             return 1u8
         },
     }
@@ -924,7 +976,7 @@ priv fn cmd_preview(args: [std.bytes.Bytes]) -> u8 needs {
         },
         .Some(problem) => {
             if problem.show_picker_err {
-                print_log_file(picker_err)
+                print_preview_log(picker_err, "picker trace", work)
             }
             if !problem.message.is_empty() {
                 say_err(problem.message)

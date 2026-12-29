@@ -36,61 +36,81 @@ live_require_prerequisites() {
     done
 }
 
+live_require_procheiro_dev() {
+    label="$1"
+    if [ -n "${PROCHEIRO_DEV_BIN:-}" ]; then
+        if [ ! -f "$PROCHEIRO_DEV_BIN" ] || [ ! -x "$PROCHEIRO_DEV_BIN" ]; then
+            echo "$label prerequisite missing: PROCHEIRO_DEV_BIN is not executable: $PROCHEIRO_DEV_BIN" >&2
+            exit 2
+        fi
+    else
+        resolved=$(command -v procheiro-dev 2>/dev/null || true)
+        if [ -z "$resolved" ]; then
+            echo "$label prerequisite missing: procheiro-dev unavailable (run inside 'nix develop' or set PROCHEIRO_DEV_BIN)" >&2
+            exit 2
+        fi
+        if [ ! -f "$resolved" ] || [ ! -x "$resolved" ]; then
+            echo "$label prerequisite missing: procheiro-dev is not executable: $resolved" >&2
+            exit 2
+        fi
+        PROCHEIRO_DEV_BIN="$resolved"
+    fi
+}
+
 live_require_build_prerequisites() {
     label="${1:-live smoke}"
-    if [ -z "${PROCHEIRO_BIN:-}" ]; then
-        if [ -n "${PROCHEIRO_DEV_BIN:-}" ]; then
-            [ -x "$PROCHEIRO_DEV_BIN" ] || {
-                echo "$label prerequisite missing: PROCHEIRO_DEV_BIN is not executable: $PROCHEIRO_DEV_BIN" >&2
-                exit 2
-            }
-        else
-            command -v procheiro-dev >/dev/null 2>&1 || {
-                echo "$label prerequisite missing: procheiro-dev unavailable (run inside 'nix develop' or set PROCHEIRO_DEV_BIN)" >&2
-                exit 2
-            }
+    need_dev="${2:-build}"
+    if [ -n "${PROCHEIRO_BIN:-}" ]; then
+        if [ ! -f "$PROCHEIRO_BIN" ] || [ ! -x "$PROCHEIRO_BIN" ]; then
+            echo "$label prerequisite missing: PROCHEIRO_BIN is not executable: $PROCHEIRO_BIN" >&2
+            exit 2
         fi
-        command -v blood >/dev/null 2>&1 || {
-            echo "$label prerequisite missing: blood unavailable (run inside 'nix develop')" >&2
-            exit 2
-        }
-        [ -n "$BLOOD_CC" ] || {
-            echo "$label prerequisite missing: BLOOD_CC is not set (run inside 'nix develop')" >&2
-            exit 2
-        }
-        [ -x "$BLOOD_CC" ] || {
-            echo "$label prerequisite missing: BLOOD_CC wrapper $BLOOD_CC is not executable" >&2
-            exit 2
-        }
-        [ -n "$BLOOD_SRC" ] || {
-            echo "$label prerequisite missing: BLOOD_SRC is not set (run inside 'nix develop')" >&2
-            exit 2
-        }
-        [ -d "$BLOOD_SRC/pkg/ui" ] || {
-            echo "$label prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/ui" >&2
-            exit 2
-        }
-        [ -d "$BLOOD_SRC/pkg/abi" ] || {
-            echo "$label prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/abi" >&2
-            exit 2
-        }
-        [ -d "$BLOOD_SRC/pkg/color" ] || {
-            echo "$label prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/color" >&2
-            exit 2
-        }
-        [ -d "$BLOOD_SRC/pkg/gpu" ] || {
-            echo "$label prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/gpu" >&2
-            exit 2
-        }
-        [ -d "$BLOOD_SRC/pkg/motion" ] || {
-            echo "$label prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/motion" >&2
-            exit 2
-        }
-        [ -d "$BLOOD_SRC/pkg/toml" ] || {
-            echo "$label prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/toml" >&2
-            exit 2
-        }
+        if [ "$need_dev" = "fake-daemon" ]; then
+            live_require_procheiro_dev "$label"
+        fi
+        return 0
     fi
+    live_require_procheiro_dev "$label"
+    command -v blood >/dev/null 2>&1 || {
+        echo "$label prerequisite missing: blood unavailable (run inside 'nix develop')" >&2
+        exit 2
+    }
+    [ -n "$BLOOD_CC" ] || {
+        echo "$label prerequisite missing: BLOOD_CC is not set (run inside 'nix develop')" >&2
+        exit 2
+    }
+    [ -f "$BLOOD_CC" ] && [ -x "$BLOOD_CC" ] || {
+        echo "$label prerequisite missing: BLOOD_CC wrapper $BLOOD_CC is not executable" >&2
+        exit 2
+    }
+    [ -n "$BLOOD_SRC" ] || {
+        echo "$label prerequisite missing: BLOOD_SRC is not set (run inside 'nix develop')" >&2
+        exit 2
+    }
+    [ -d "$BLOOD_SRC/pkg/ui" ] || {
+        echo "$label prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/ui" >&2
+        exit 2
+    }
+    [ -d "$BLOOD_SRC/pkg/abi" ] || {
+        echo "$label prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/abi" >&2
+        exit 2
+    }
+    [ -d "$BLOOD_SRC/pkg/color" ] || {
+        echo "$label prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/color" >&2
+        exit 2
+    }
+    [ -d "$BLOOD_SRC/pkg/gpu" ] || {
+        echo "$label prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/gpu" >&2
+        exit 2
+    }
+    [ -d "$BLOOD_SRC/pkg/motion" ] || {
+        echo "$label prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/motion" >&2
+        exit 2
+    }
+    [ -d "$BLOOD_SRC/pkg/toml" ] || {
+        echo "$label prerequisite missing: BLOOD_SRC=$BLOOD_SRC has no pkg/toml" >&2
+        exit 2
+    }
 }
 
 # Random payload suffix and /proc server discovery below require python3;
