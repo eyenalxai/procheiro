@@ -619,10 +619,12 @@ procheiro-dev live-hyprland-smoke
   `PROCHEIRO_DEV_BIN`) for `fake-daemon`, plus `blood`/`BLOOD_SRC`/`BLOOD_CC`
   unless `PROCHEIRO_BIN` is supplied; a supplied `PROCHEIRO_BIN` must be
   executable and is preflighted before temporary state is created. It copies
-  host Omarchy theme tokens into the private state tree and requires the
-  `theme=omarchy` startup trace, then launches `procheiro` with no arguments
-  against a fake server over a temporary Unix socket: typed query, Changed-event
-  refresh, copy, image preview upload, and layer cleanup.
+  host Omarchy theme tokens into the private state tree when present and expects
+  `theme=omarchy` only when host token files were copied, otherwise
+  `theme=fallback`; the trace failure message names the expected theme. It then
+  launches `procheiro` with no arguments against a fake server over a temporary
+  Unix socket: typed query, Changed-event refresh, copy, image preview upload,
+  and layer cleanup.
 - `procheiro-dev live-hyprland-smoke` opens no layer or window and is a
   read-only capture: it reads the current host selection without writing it,
   compares captured bytes and offer types, and skips cleanly when the host

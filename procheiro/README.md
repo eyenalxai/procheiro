@@ -177,7 +177,8 @@ picker layer on live Hyprland and take keyboard focus; `acceptance` and
 `live-hyprland-smoke` only reads the host selection for comparison.
 `procheiro-dev live` uses a fake server over a temporary Unix socket and a
 temporary `XDG_RUNTIME_DIR`, copies host Omarchy theme tokens into private state
-and requires `theme=omarchy`, never touches the clipboard, launches `procheiro`
+when present, expects `theme=omarchy` when host tokens were copied and
+`theme=fallback` otherwise, never touches the clipboard, launches `procheiro`
 with no arguments, verifies the Overlay layer, types `git` with `wtype`,
 verifies search and `Changed`-event refresh, presses Enter to copy id 1, checks
 the image preview decode/upload trace, and verifies layer cleanup. The fake

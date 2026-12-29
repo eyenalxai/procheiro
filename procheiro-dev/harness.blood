@@ -231,8 +231,8 @@ priv fn host_config_snapshot() -> str needs { std.sys.Env, std.sys.Fs } {
 
 /// Copies the host Omarchy `colors.toml` and `shell.toml` theme tokens (when
 /// present) into `dest_state_base/omarchy/current/theme` as read-only files so
-/// an isolated picker keeps the host palette. Returns true when a host theme
-/// directory existed.
+/// an isolated picker keeps the host palette. Returns true when at least one
+/// host token file was copied.
 priv fn copy_host_omarchy_theme(dest_state_base: str) -> Result<bool, str> needs {
     std.sys.Env,
     std.sys.Fs,
@@ -255,6 +255,7 @@ priv fn copy_host_omarchy_theme(dest_state_base: str) -> Result<bool, str> needs
         .Ok(_) => (),
         .Err(error) => return .Err("cannot create theme state directory: ${std.sys.IoKind.message(error.kind)}"),
     }
+    let copied_any: bool = false
     for token in ["colors.toml", "shell.toml"] {
         let source: str = std.path.join(theme_dir, token)
         if file_exists(source) {
@@ -280,13 +281,13 @@ priv fn copy_host_omarchy_theme(dest_state_base: str) -> Result<bool, str> needs
                     std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
                 }
                 match chmod_result {
-                    .Ok(_) => (),
+                    .Ok(_) => copied_any = true,
                     .Err(error) => return .Err("cannot secure theme token ${token}: ${std.sys.IoKind.message(error.kind)}"),
                 }
             }
         }
     }
-    .Ok(true)
+    .Ok(copied_any)
 }
 
 priv fn report_snapshot_diff(before: str, after: str) needs { std.sys.Stdio } {

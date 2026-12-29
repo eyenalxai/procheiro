@@ -142,10 +142,11 @@ test coverage:
   image preview ready, search+copy, Ctrl+P pin, Delete delete, layer cleanup,
   and startup failure opened unavailable status with a bounded reason.
 - `procheiro-dev live` opens the picker layer/takes focus and never touches the
-  real clipboard; it copies host Omarchy theme tokens into private state,
-  requires the `theme=omarchy` startup trace, and checks layer-shell, typed
-  query, Changed-event refresh, copy id 1, image preview upload, and layer
-  cleanup.
+  real clipboard; it copies host Omarchy theme tokens into private state when
+  present and expects `theme=omarchy` only when token files were copied,
+  otherwise `theme=fallback` (the trace failure message names the expected
+  theme). It checks layer-shell, typed query, Changed-event refresh, copy id 1,
+  image preview upload, and layer cleanup.
 - `procheiro-dev live-hyprland-smoke` opens no layer and is a read-only capture:
   it skips with exit 0 when the host clipboard has no readable selection and
   otherwise compares captured bytes and offer types without writing the host
@@ -168,7 +169,8 @@ clipboard is used for the test payload and cleared on exit; host config
 `~/.local/state/procheiro`) is snapshotted before and after and must be
 unchanged. `procheiro-dev live` uses a fake server over a temporary Unix socket
 and temporary runtime/log files, copies host Omarchy tokens into the private
-state tree, requires `theme=omarchy`, never reads or writes the real clipboard,
+state tree when present, expects `theme=omarchy` when host token files were
+copied and `theme=fallback` otherwise, never reads or writes the real clipboard,
 and does not write host configuration.
 
 ## Systemd user unit verification

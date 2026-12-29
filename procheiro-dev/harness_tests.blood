@@ -278,6 +278,23 @@ test "host Omarchy theme tokens copy read-only into isolated state" {
                 .Err(_) => false,
             }
         }
+        let empty_theme_state: str = std.path.join(root, "empty-theme-state")
+        make_dir_all_os(
+            std.path.OsPath.from_str(std.path.join(empty_theme_state, "omarchy/current/theme")),
+            0o755u32,
+        )?
+        let empty_theme_dest: str = std.path.join(root, "empty-theme-dest")
+        std.sys.Fs.create_dir_mode(empty_theme_dest, 0o700u32)?
+        let empty_theme_map: std.sys.EnvMap = test_env_map([
+            ("XDG_STATE_HOME", empty_theme_state),
+            ("HOME", std.path.join(root, "home")),
+        ])
+        provide { std.sys.Env.Fixed(move empty_theme_map) } {
+            assert match copy_host_omarchy_theme(empty_theme_dest) {
+                .Ok(value) => !value,
+                .Err(_) => false,
+            }
+        }
     }
 }
 
