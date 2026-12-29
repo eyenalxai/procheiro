@@ -215,7 +215,16 @@ priv fn json_log_poll_field_str(
             .Err(error) => match error {
                 JsonCheckError.Io { kind, path: failed } => last_error = .Some(JsonCheckError.Io { kind, path: failed }),
                 JsonCheckError.Parse { message } => last_error = .Some(JsonCheckError.Parse { message }),
-                other => return .Err(other),
+                JsonCheckError.Missing { field: missing } => return .Err(JsonCheckError.Missing { field: missing }),
+                JsonCheckError.Type { field: bad_field, expected: want, found } => return .Err(
+                    JsonCheckError.Type { field: bad_field, expected: want, found },
+                ),
+                JsonCheckError.Mismatch { field: bad_field, expected: want, actual } => return .Err(
+                    JsonCheckError.Mismatch { field: bad_field, expected: want, actual },
+                ),
+                JsonCheckError.Timeout { field: timeout_field, expected: timeout_expected, actual: timeout_actual } => return .Err(
+                    JsonCheckError.Timeout { field: timeout_field, expected: timeout_expected, actual: timeout_actual },
+                ),
             },
         }
         attempt += 1u64

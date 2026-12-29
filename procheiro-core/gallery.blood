@@ -128,7 +128,10 @@ pub fn validate_gallery_manifest_text(text: str) -> Result<Vec<GalleryCapture>, 
 pub fn parse_gallery_manifest(text: str) -> Option<Vec<GalleryCapture>> {
     match validate_gallery_manifest_text(text) {
         .Ok(captures) => .Some(move captures),
-        .Err(_) => .None,
+        .Err(error) => {
+            let _ = error
+            .None
+        },
     }
 }
 
@@ -155,7 +158,10 @@ pub fn load_gallery_manifest_at(path: str) -> Result<Vec<GalleryCapture>, Galler
 pub fn load_gallery_manifest_option(path: str) -> Option<Vec<GalleryCapture>> needs { std.sys.Fs } {
     match load_gallery_manifest_at(path) {
         .Ok(captures) => .Some(move captures),
-        .Err(_) => .None,
+        .Err(error) => {
+            let _ = error
+            .None
+        },
     }
 }
 

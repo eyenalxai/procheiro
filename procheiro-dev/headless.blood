@@ -27,14 +27,33 @@ priv fn mime_of_length(total: u64) -> str {
     out
 }
 
+priv fn log_contains_failure(path: str, needle: str, label: str) -> Option<str> needs { std.sys.Fs } {
+    match file_contains_checked(path, needle) {
+        .Ok(true) => .None,
+        .Ok(false) => .Some(label.clone()),
+        .Err(error) => .Some("${label}: cannot read log ${path}: ${text_read_error_message(error)}"),
+    }
+}
+
+priv fn log_absent_failure(path: str, needle: str, label: str) -> Option<str> needs { std.sys.Fs } {
+    match file_contains_checked(path, needle) {
+        .Ok(false) => .None,
+        .Ok(true) => .Some(label.clone()),
+        .Err(error) => .Some("${label}: cannot read log ${path}: ${text_read_error_message(error)}"),
+    }
+}
+
 priv fn scripted_fail(tmp: str, message: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     say_err("FAIL: ${message}")
     for name in ["srv.log", "client.log"] {
         let path: str = std.path.join(tmp, name)
-        let text: str = read_text_optional(path) ?? ""
-        if !text.is_empty() {
-            say_err("--- ${path}")
-            say_err(text.trim_end().clone())
+        match read_text_optional_checked(path) {
+            .Ok(.Some(text)) => if !text.is_empty() {
+                say_err("--- ${path}")
+                say_err(text.trim_end().clone())
+            },
+            .Ok(.None) => (),
+            .Err(error) => say_err("cannot read log ${path}: ${text_read_error_message(error)}"),
         }
     }
     1u8
@@ -263,7 +282,10 @@ priv fn run_scripted_harness(
             .Ok(false) => return scripted_fail(tmp, "dynamic seat ${proto} payload"),
             .Err(error) => return scripted_fail(tmp, "dynamic seat ${proto} file read failed: ${std.text.show(error)}"),
         }
-        let srv_text: str = read_text_optional(srv_log) ?? ""
+        let srv_text: str = match read_text_checked(srv_log) {
+            .Ok(value) => value,
+            .Err(error) => return scripted_fail(tmp, "dynamic seat ${proto} server log read failed: ${text_read_error_message(error)}"),
+        }
         if !srv_text.contains("seat_bind seat=1") {
             return scripted_fail(tmp, "dynamic seat ${proto} seat bind")
         }
@@ -293,10 +315,14 @@ priv fn run_scripted_harness(
         if run.rc != 0u8 {
             return scripted_fail(tmp, "source cancel ${proto} client exit ${run.rc}")
         }
-        if !file_contains(client_log, "source cancelled source=1") {
-            return scripted_fail(tmp, "source cancel ${proto} client event")
+        match log_contains_failure(client_log, "source cancelled source=1", "source cancel ${proto} client event") {
+            .Some(message) => return scripted_fail(tmp, message),
+            .None => (),
         }
-        let srv_text: str = read_text_optional(srv_log) ?? ""
+        let srv_text: str = match read_text_checked(srv_log) {
+            .Ok(value) => value,
+            .Err(error) => return scripted_fail(tmp, "source cancel ${proto} server log read failed: ${text_read_error_message(error)}"),
+        }
         if !srv_text.contains("source_cancelled_sent proto=${proto}") {
             return scripted_fail(tmp, "source cancel ${proto} server event")
         }
@@ -320,7 +346,10 @@ priv fn run_scripted_harness(
         if run.rc != 0u8 {
             return scripted_fail(tmp, "device finish ${proto} client exit ${run.rc}")
         }
-        let srv_text: str = read_text_optional(srv_log) ?? ""
+        let srv_text: str = match read_text_checked(srv_log) {
+            .Ok(value) => value,
+            .Err(error) => return scripted_fail(tmp, "device finish ${proto} server log read failed: ${text_read_error_message(error)}"),
+        }
         if !srv_text.contains("device_finished_sent seat=0 proto=${proto}") {
             return scripted_fail(tmp, "device finish ${proto} server event")
         }
@@ -346,7 +375,10 @@ priv fn run_scripted_harness(
         if run.rc != 0u8 {
             return scripted_fail(tmp, "global remove ${proto} client exit ${run.rc}")
         }
-        let srv_text: str = read_text_optional(srv_log) ?? ""
+        let srv_text: str = match read_text_checked(srv_log) {
+            .Ok(value) => value,
+            .Err(error) => return scripted_fail(tmp, "global remove ${proto} server log read failed: ${text_read_error_message(error)}"),
+        }
         if !srv_text.contains("global_removed seat=0") {
             return scripted_fail(tmp, "global remove ${proto} server event")
         }
@@ -388,7 +420,10 @@ priv fn run_scripted_harness(
             .Ok(false) => return scripted_fail(tmp, "MIME 256 ${proto} payload"),
             .Err(error) => return scripted_fail(tmp, "MIME 256 ${proto} file read failed: ${std.text.show(error)}"),
         }
-        let srv_text: str = read_text_optional(srv_log) ?? ""
+        let srv_text: str = match read_text_checked(srv_log) {
+            .Ok(value) => value,
+            .Err(error) => return scripted_fail(tmp, "MIME 256 ${proto} server log read failed: ${text_read_error_message(error)}"),
+        }
         if !srv_text.contains("boundary_mime_len=256") {
             return scripted_fail(tmp, "MIME 256 ${proto} server length")
         }
@@ -426,10 +461,14 @@ priv fn run_scripted_harness(
         if file_exists(out_path) {
             return scripted_fail(tmp, "MIME 257 ${proto} wrote payload")
         }
-        if !file_contains(client_log, "SkipReason.EmptyOffer") {
-            return scripted_fail(tmp, "MIME 257 ${proto} skip reason")
+        match log_contains_failure(client_log, "SkipReason.EmptyOffer", "MIME 257 ${proto} skip reason") {
+            .Some(message) => return scripted_fail(tmp, message),
+            .None => (),
         }
-        let srv_text: str = read_text_optional(srv_log) ?? ""
+        let srv_text: str = match read_text_checked(srv_log) {
+            .Ok(value) => value,
+            .Err(error) => return scripted_fail(tmp, "MIME 257 ${proto} server log read failed: ${text_read_error_message(error)}"),
+        }
         if !srv_text.contains("boundary_mime_len=257") {
             return scripted_fail(tmp, "MIME 257 ${proto} server length")
         }
@@ -600,17 +639,20 @@ priv fn run_sway_roundtrip(
         .Ok(value) => value,
         .Err(error) => return .Some("${name} writer wait failed: ${std.text.show(error)}"),
     }
-    if !file_contains(w_log, "connected protocol=${expected_proto}") {
-        return .Some("${name} writer protocol")
+    let failure: Option<str> = log_contains_failure(w_log, "connected protocol=${expected_proto}", "${name} writer protocol")
+    if failure is .Some(_) {
+        return failure
     }
-    if !file_contains(r_log, "connected protocol=${expected_proto}") {
-        return .Some("${name} reader protocol")
+    let failure: Option<str> = log_contains_failure(r_log, "connected protocol=${expected_proto}", "${name} reader protocol")
+    if failure is .Some(_) {
+        return failure
     }
     if r_rc != 0u8 {
         return .Some("${name} capture exit ${r_rc}")
     }
-    if !file_contains(r_log, "captured mime=${mime}") {
-        return .Some("${name} captured mime")
+    let failure: Option<str> = log_contains_failure(r_log, "captured mime=${mime}", "${name} captured mime")
+    if failure is .Some(_) {
+        return failure
     }
     match files_equal(out_path, expected_file) {
         .Ok(true) => (),
@@ -625,11 +667,13 @@ priv fn run_sway_roundtrip(
         .Ok(false) => return .Some("${name} wl-paste bytes differ"),
         .Err(error) => return .Some("${name} wl-paste bytes read failed: ${std.text.show(error)}"),
     }
-    if !file_contains(w_log, "self-echo suppressed") {
-        return .Some("${name} self-echo suppression")
+    let failure: Option<str> = log_contains_failure(w_log, "self-echo suppressed", "${name} self-echo suppression")
+    if failure is .Some(_) {
+        return failure
     }
-    if !file_contains(w_log, "served source=") {
-        return .Some("${name} async send service")
+    let failure: Option<str> = log_contains_failure(w_log, "served source=", "${name} async send service")
+    if failure is .Some(_) {
+        return failure
     }
     if w_rc != 0u8 {
         return .Some("${name} restore exit ${w_rc}")
@@ -811,14 +855,17 @@ priv fn run_sway_cases(
     if file_exists(out_path) {
         return .Some("blocked MIME skip wrote payload")
     }
-    if !file_contains(r_log, "capture skipped reason=SkipReason.BlockedMime") {
-        return .Some("blocked MIME skip reason")
+    let failure: Option<str> = log_contains_failure(r_log, "capture skipped reason=SkipReason.BlockedMime", "blocked MIME skip reason")
+    if failure is .Some(_) {
+        return failure
     }
-    if file_contains(w_log, "served source=") {
-        return .Some("blocked MIME skip read payload")
+    let failure: Option<str> = log_absent_failure(w_log, "served source=", "blocked MIME skip read payload")
+    if failure is .Some(_) {
+        return failure
     }
-    if !file_contains(w_log, "self-echo suppressed") {
-        return .Some("blocked MIME skip self-echo")
+    let failure: Option<str> = log_contains_failure(w_log, "self-echo suppressed", "blocked MIME skip self-echo")
+    if failure is .Some(_) {
+        return failure
     }
     if w_rc != 0u8 {
         return .Some("blocked MIME skip writer exit ${w_rc}")
@@ -867,14 +914,17 @@ priv fn run_sway_cases(
     if w1_rc != 0u8 {
         return .Some("cancellation first writer exit ${w1_rc}")
     }
-    if !file_contains(w1_log, "source cancelled source=") {
-        return .Some("cancellation event missing")
+    let failure: Option<str> = log_contains_failure(w1_log, "source cancelled source=", "cancellation event missing")
+    if failure is .Some(_) {
+        return failure
     }
-    if !file_contains(w1_log, "restore summary self_echo=1 served=0 cancelled=1 failed=0") {
-        return .Some("cancellation summary mismatch")
+    let failure: Option<str> = log_contains_failure(w1_log, "restore summary self_echo=1 served=0 cancelled=1 failed=0", "cancellation summary mismatch")
+    if failure is .Some(_) {
+        return failure
     }
-    if !file_contains(w2_log, "self-echo suppressed") {
-        return .Some("cancellation second self-echo")
+    let failure: Option<str> = log_contains_failure(w2_log, "self-echo suppressed", "cancellation second self-echo")
+    if failure is .Some(_) {
+        return failure
     }
 
     say("--- capture bound\n")
@@ -917,8 +967,9 @@ priv fn run_sway_cases(
     if file_exists(out_path) {
         return .Some("capture bound wrote payload")
     }
-    if !file_contains(r_log, "CaptureError.CapExceeded") {
-        return .Some("capture bound reason")
+    let failure: Option<str> = log_contains_failure(r_log, "CaptureError.CapExceeded", "capture bound reason")
+    if failure is .Some(_) {
+        return failure
     }
     if w_rc != 0u8 {
         return .Some("capture bound writer exit ${w_rc}")
@@ -929,10 +980,14 @@ priv fn run_sway_cases(
 priv fn sway_fail(tmp: str, message: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     say_err("FAIL: ${message}")
     for name in ["sway.log", "w.log", "w1.log", "w2.log", "r.log", "paste.err"] {
-        let text: str = read_text_optional(std.path.join(tmp, name)) ?? ""
-        if !text.is_empty() {
-            say_err("--- ${name}")
-            say_err(text.trim_end().clone())
+        let path: str = std.path.join(tmp, name)
+        match read_text_optional_checked(path) {
+            .Ok(.Some(text)) => if !text.is_empty() {
+                say_err("--- ${name}")
+                say_err(text.trim_end().clone())
+            },
+            .Ok(.None) => (),
+            .Err(error) => say_err("cannot read log ${path}: ${text_read_error_message(error)}"),
         }
     }
     1u8

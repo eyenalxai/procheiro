@@ -188,3 +188,42 @@ test "terminate_child returns stop code after aborting child" {
         }
     }
 }
+
+test "process_alive reports unreaped zombie children as dead" {
+    provide { std.sys.Host } {
+        provide { std.sys.Signals.Test } {
+            let td = std.r#test.TempDir.with_prefix("proczombie")?
+            defer std.r#test.TempDir.close_quiet(move td)
+            let watcher = match open_stop_watcher() {
+                .Ok(value) => value,
+                .Err(_) => {
+                    assert false
+                    return
+                },
+            }
+            defer close_stop_watcher_quiet(move watcher)
+            let stop = StopState {}
+            let root: str = std.r#test.TempDir.path(td)
+            let log_a: str = std.path.join(root, "a.log")
+            let log_b: str = std.path.join(root, "b.log")
+            let cmd = make_command("/bin/sh", ["-c", "exit 0"])
+            let child = spawn_redirect(cmd, log_a, .Merged, log_b)?
+            let pid: u32 = child.pid()
+            let spins: u64 = 0u64
+            while process_alive(pid) && spins < 1000000u64 {
+                spins += 1u64
+            }
+            assert !process_alive(pid)
+            let visible_to_kill: bool = try {
+                let _ = std.sys.Process.kill(pid.to_u64(), 0i32)?
+                true
+            } catch {
+                std.os.Errno { code } => code != std.os.ESRCH,
+            }
+            assert visible_to_kill
+            let code: u8 = wait_child(move child, watcher, mut stop, 10_000_000_000u64)?
+            assert code == 0u8
+            assert !process_alive(pid)
+        }
+    }
+}

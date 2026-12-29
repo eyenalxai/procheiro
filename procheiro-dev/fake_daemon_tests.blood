@@ -143,7 +143,14 @@ test "fake daemon log append reports I/O errors and writes raw path logs" {
         let log_path: std.path.OsPath = std.path.OsPath.from_str(std.path.join(std.r#test.TempDir.path(td), "fake.log"))
         assert fake_log_append(log_path, "{\"a\": 1}\n") is .Ok(_)
         assert fake_log_append(log_path, "{\"b\": 2}\n") is .Ok(_)
-        let text: str = read_text_optional(std.path.OsPath.display_safe(log_path)) ?? ""
+        let text: str = match read_text_checked(std.path.OsPath.display_safe(log_path)) {
+            .Ok(value) => value,
+            .Err(error) => {
+                let _ = error
+                assert false
+                ""
+            },
+        }
         assert text == "{\"a\": 1}\n{\"b\": 2}\n"
         let missing: std.path.OsPath = std.path.OsPath.from_str(std.path.join(std.r#test.TempDir.path(td), "missing/fake.log"))
         assert fake_log_append(missing, "x\n") is .Err(_)
@@ -217,7 +224,14 @@ test "fake daemon handles a request line over a connected socket pair" {
         let got: u64 = std.sys.Net.recv_upto(client_fd, mut bytes, 4096u64)?
         assert got > 0u64
         assert bytes.to_str()?.contains("\"entries\"")
-        let log_text: str = read_text_optional(std.path.OsPath.display_safe(log_path)) ?? ""
+        let log_text: str = match read_text_checked(std.path.OsPath.display_safe(log_path)) {
+            .Ok(value) => value,
+            .Err(error) => {
+                let _ = error
+                assert false
+                ""
+            },
+        }
         assert log_text.contains("\"received\"")
         assert log_text.contains("\"sent_event\"")
     }
@@ -286,6 +300,95 @@ test "fake daemon binds raw non-UTF-8 socket paths" {
         assert (stat.mode.to_u64() & 0o170000u64) == 0o140000u64
         remove_path_os_best_effort(socket_path)
         assert stat_os_optional(socket_path)? is .None
+    }
+}
+
+test "fake daemon rejects malformed frames with error response, stderr, and log entry" {
+    provide { std.sys.Host } {
+        provide { std.sys.Stdio.Capture } {
+            let td = std.r#test.TempDir.with_prefix("prochbadframe")?
+            defer std.r#test.TempDir.close_quiet(move td)
+            let log_path: std.path.OsPath = std.path.OsPath.from_str(std.path.join(std.r#test.TempDir.path(td), "fake.log"))
+            let pair = std.sys.Unix.pair()?
+            let (server_fd, client_fd) = pair
+            defer std.sys.Net.close_quiet(move server_fd)
+            defer std.sys.Net.close_quiet(move client_fd)
+            let bad: Vec<u8> = std.bytes.of_str("{not json}\n")
+            let entries = fake_entries()
+            let outcome: FakeLineOutcome = match handle_fake_line(server_fd, bad.view_of(), log_path, false, entries.view_of()) {
+                .Ok(value) => value,
+                .Err(error) => {
+                    let _ = error
+                    assert false
+                    return
+                },
+            }
+            assert !outcome.keep_open
+            assert !outcome.event_sent
+            let bytes: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+            let got: u64 = std.sys.Net.recv_upto(client_fd, mut bytes, 4096u64)?
+            assert got > 0u64
+            let response = procheiro_core.decode_response_frame(bytes.view_of())?
+            match response.error {
+                .Some(error) => assert error.code == procheiro_core.ErrorCode.MalformedFrame,
+                .None => assert false,
+            }
+            let log_text: str = match read_text_checked(std.path.OsPath.display_safe(log_path)) {
+                .Ok(value) => value,
+                .Err(error) => {
+                    let _ = error
+                    assert false
+                    ""
+                },
+            }
+            assert log_text.contains("\"frame_error\"")
+            assert log_text.contains("request frame is not valid JSON")
+            let stderr: str = std.sys.Stdio.Capture.stderr_text()?
+            assert stderr.contains("fake-daemon: rejected request frame: request frame is not valid JSON")
+        }
+    }
+}
+
+test "fake daemon frame errors map every variant to protocol codes and details" {
+    assert frame_error_code(procheiro_core.FrameError.Empty) == procheiro_core.ErrorCode.MalformedFrame
+    assert frame_error_code(procheiro_core.FrameError.MissingNewline) == procheiro_core.ErrorCode.MalformedFrame
+    assert frame_error_code(procheiro_core.FrameError.EmbeddedNewline) == procheiro_core.ErrorCode.MalformedFrame
+    assert frame_error_code(procheiro_core.FrameError.TooLarge { limit: 7u64 }) == procheiro_core.ErrorCode.TooLarge
+    assert frame_error_code(procheiro_core.FrameError.MalformedJson) == procheiro_core.ErrorCode.MalformedFrame
+    assert frame_error_code(procheiro_core.FrameError.UnsupportedVersion { expected: 1u32, found: 2u32 }) == procheiro_core.ErrorCode.UnsupportedVersion
+    assert frame_error_code(procheiro_core.FrameError.InvalidResponse) == procheiro_core.ErrorCode.MalformedFrame
+    assert frame_error_code(procheiro_core.FrameError.ErrorMessageTooLong { limit: 9u64 }) == procheiro_core.ErrorCode.MalformedFrame
+    assert frame_error_detail(procheiro_core.FrameError.Empty) == "empty request frame"
+    assert frame_error_detail(procheiro_core.FrameError.MissingNewline).contains("missing trailing newline")
+    assert frame_error_detail(procheiro_core.FrameError.EmbeddedNewline).contains("embedded newline")
+    assert frame_error_detail(procheiro_core.FrameError.TooLarge { limit: 7u64 }).contains("exceeds 7 bytes")
+    assert frame_error_detail(procheiro_core.FrameError.MalformedJson) == "request frame is not valid JSON"
+    assert frame_error_detail(procheiro_core.FrameError.UnsupportedVersion { expected: 1u32, found: 2u32 }) == "unsupported protocol version 2 (expected 1)"
+    assert frame_error_detail(procheiro_core.FrameError.InvalidResponse) == "request frame is not a valid request"
+    assert frame_error_detail(procheiro_core.FrameError.ErrorMessageTooLong { limit: 9u64 }).contains("exceeds 9 bytes")
+}
+
+test "fake daemon accept reports fatal listener errors instead of continuing" {
+    provide { std.sys.Host } {
+        let pair = std.sys.Unix.pair()?
+        let (listener, peer) = pair
+        defer std.sys.Net.close_quiet(move listener)
+        defer std.sys.Net.close_quiet(move peer)
+        let poller = std.sys.Poll.open()?
+        defer fake_close_poller_quiet(mut poller)
+        let slots: Vec<Option<FakeConn>> = Vec.new_linear<Option<FakeConn>>()
+        let failed: bool = match accept_fake_connections(mut slots, mut poller, listener) {
+            .Ok(_) => false,
+            .Err(error) => !(error.kind is std.sys.IoKind.WouldBlock),
+        }
+        std.Vec.drain_with<Option<FakeConn>>(move slots) { move held =>
+            if move held is .Some(conn) {
+                let FakeConn { fd, buf } = move conn
+                let _ = buf
+                std.sys.Net.close_quiet(move fd)
+            }
+        }
+        assert failed
     }
 }
 

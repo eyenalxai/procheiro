@@ -136,6 +136,7 @@ test "json log polling counts matching search lines and reports timeout" {
                 std.sys.Process.pid(),
                 partial,
                 "git",
+                1u64,
                 30u64,
                 watcher,
                 mut stop,

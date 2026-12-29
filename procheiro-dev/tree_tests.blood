@@ -159,5 +159,19 @@ test "checked text reads and file probes preserve I/O and malformed diagnostics"
             .Ok(value) => !value,
             .Err(_) => false,
         }
+        assert match file_contains_checked(full, "pay") {
+            .Ok(value) => value,
+            .Err(_) => false,
+        }
+        assert match file_contains_checked(missing, "pay") {
+            .Err(TextReadError.Io { kind, .. }) => kind is std.sys.IoKind.NotFound,
+            .Ok(_) => false,
+            .Err(TextReadError.Malformed { .. }) => false,
+        }
+        assert match file_contains_checked(malformed, "pay") {
+            .Err(TextReadError.Malformed { path }) => path == malformed,
+            .Ok(_) => false,
+            .Err(TextReadError.Io { .. }) => false,
+        }
     }
 }

@@ -338,6 +338,32 @@ priv struct FakeLineOutcome {
     priv event_sent: bool
 }
 
+priv fn frame_error_detail(error: procheiro_core.FrameError) -> str {
+    match error {
+        procheiro_core.FrameError.Empty => "empty request frame",
+        procheiro_core.FrameError.MissingNewline => "request frame missing trailing newline",
+        procheiro_core.FrameError.EmbeddedNewline => "request frame contains an embedded newline",
+        procheiro_core.FrameError.TooLarge { limit } => "request frame exceeds ${limit} bytes",
+        procheiro_core.FrameError.MalformedJson => "request frame is not valid JSON",
+        procheiro_core.FrameError.UnsupportedVersion { expected, found } => "unsupported protocol version ${found} (expected ${expected})",
+        procheiro_core.FrameError.InvalidResponse => "request frame is not a valid request",
+        procheiro_core.FrameError.ErrorMessageTooLong { limit } => "error message exceeds ${limit} bytes",
+    }
+}
+
+priv fn frame_error_code(error: procheiro_core.FrameError) -> procheiro_core.ErrorCode {
+    match error {
+        procheiro_core.FrameError.TooLarge { .. } => procheiro_core.ErrorCode.TooLarge,
+        procheiro_core.FrameError.UnsupportedVersion { .. } => procheiro_core.ErrorCode.UnsupportedVersion,
+        procheiro_core.FrameError.Empty
+        | procheiro_core.FrameError.MissingNewline
+        | procheiro_core.FrameError.EmbeddedNewline
+        | procheiro_core.FrameError.MalformedJson
+        | procheiro_core.FrameError.InvalidResponse
+        | procheiro_core.FrameError.ErrorMessageTooLong { .. } => procheiro_core.ErrorCode.MalformedFrame,
+    }
+}
+
 priv fn handle_fake_line(
     fd: std.os.Fd,
     frame: [u8],
@@ -348,13 +374,44 @@ priv fn handle_fake_line(
     let decoded: Result<procheiro_core.Request, procheiro_core.FrameError> = try procheiro_core.decode_request_frame(frame)
     let request: procheiro_core.Request = match decoded {
         .Ok(value) => value,
-        .Err(_) => return .Ok(FakeLineOutcome { keep_open: true, event_sent }),
+        .Err(error) => {
+            let detail: str = frame_error_detail(error)
+            let code: procheiro_core.ErrorCode = frame_error_code(error)
+            say_err("fake-daemon: rejected request frame: ${detail}")
+            let detail_json: str = std.json.encode(detail.clone())
+            match fake_log_append(log_path, "{\"frame_error\": ${detail_json}}\n") {
+                .Ok(_) => (),
+                .Err(log_error) => {
+                    say_err("fake-daemon: cannot write log: ${std.sys.IoKind.message(log_error.kind)} (${log_error.path})")
+                    return .Ok(FakeLineOutcome { keep_open: false, event_sent })
+                },
+            }
+            let response: procheiro_core.Response = procheiro_core.Response.err(
+                0u64,
+                procheiro_core.ErrorObject.new(code, detail),
+            )
+            let encoded: Result<str, procheiro_core.FrameError> = try procheiro_core.encode_response_frame(response)
+            let frame_text: str = match encoded {
+                .Ok(value) => value,
+                .Err(encode_error) => {
+                    say_err("fake-daemon: error response encoding failed: ${std.text.show(encode_error)}")
+                    return .Err(encode_error)
+                },
+            }
+            match send_text(fd, frame_text) {
+                .Ok(_) => (),
+                .Err(send_error) => say_err(
+                    "fake-daemon: error response send failed: ${std.sys.IoKind.message(send_error.kind)} (${send_error.path})",
+                ),
+            }
+            return .Ok(FakeLineOutcome { keep_open: false, event_sent })
+        },
     }
     let line_text: str = std.text.from_utf8_lossy(frame[0u64..frame.len() - 1u64])
     match fake_log_append(log_path, "{\"received\": ${space_json(line_text)}}\n") {
         .Ok(_) => (),
         .Err(error) => {
-            say_err("fake-daemon: cannot write log: ${std.sys.IoKind.message(error.kind)}")
+            say_err("fake-daemon: cannot write log: ${std.sys.IoKind.message(error.kind)} (${error.path})")
             return .Ok(FakeLineOutcome { keep_open: false, event_sent })
         },
     }
@@ -384,7 +441,7 @@ priv fn handle_fake_line(
         match fake_log_append(log_path, "{\"sent_event\": ${space_json(event_json)}}\n") {
             .Ok(_) => (),
             .Err(error) => {
-                say_err("fake-daemon: cannot write log: ${std.sys.IoKind.message(error.kind)}")
+                say_err("fake-daemon: cannot write log: ${std.sys.IoKind.message(error.kind)} (${error.path})")
                 return .Ok(FakeLineOutcome { keep_open: false, event_sent: next_event_sent })
             },
         }
@@ -495,10 +552,11 @@ priv fn accept_fake_connections(
                 }
             },
             .Err(error) => {
-                if !(error.kind is std.sys.IoKind.WouldBlock) {
-                    say_err("fake-daemon: accept failed: ${std.sys.IoKind.message(error.kind)} (${error.path})")
+                if error.kind is std.sys.IoKind.WouldBlock {
+                    break
                 }
-                break
+                say_err("fake-daemon: accept failed: ${std.sys.IoKind.message(error.kind)} (${error.path})")
+                return .Err(error)
             },
         }
     }
@@ -807,7 +865,7 @@ priv fn run_fake_daemon(args: [std.bytes.Bytes]) -> u8 needs {
     match fake_log_append(log_path, "{\"event\": \"listening\", \"path\": ${socket_json}}\n") {
         .Ok(_) => (),
         .Err(error) => {
-            say_err("fake-daemon: cannot write log: ${std.sys.IoKind.message(error.kind)}")
+            say_err("fake-daemon: cannot write log: ${std.sys.IoKind.message(error.kind)} (${error.path})")
             return 1u8
         },
     }

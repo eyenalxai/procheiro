@@ -106,13 +106,46 @@ priv fn make_command(program: str, args: [str]) -> std.sys.Command {
     cmd
 }
 
-priv fn process_alive(pid: u32) -> bool needs { std.sys.Process } {
-    try {
+/// Whether a process is alive and not an exited unreaped zombie. Uses
+/// `/proc/<pid>/stat` so preview detects a picker child that exited but has not
+/// been reaped yet, without consuming ownership of the child handle.
+priv fn process_alive(pid: u32) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let kill_alive: bool = try {
         std.sys.Process.kill(pid.to_u64(), 0i32)?
         true
     } catch {
         std.os.Errno { code } => code != std.os.ESRCH,
     }
+    if !kill_alive {
+        return false
+    }
+    let stat_path: str = "/proc/${pid}/stat"
+    let stat_outcome: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(stat_path)
+    let stat_bytes: Vec<u8> = match move stat_outcome {
+        .Ok(value) => value,
+        .Err(error) => if error.kind is std.sys.IoKind.NotFound {
+            return false
+        } else {
+            return true
+        },
+    }
+    let close_opt: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < stat_bytes.len() {
+        if stat_bytes[i] == 41u8 {
+            close_opt = .Some(i)
+        }
+        i += 1u64
+    }
+    let .Some(close_at) = close_opt else {
+        return true
+    }
+    let state_index: u64 = close_at + 2u64
+    if state_index >= stat_bytes.len() {
+        return true
+    }
+    let state: u8 = stat_bytes[state_index]
+    !(state == 90u8 || state == 88u8 || state == 120u8)
 }
 
 priv fn wait_until_exit(

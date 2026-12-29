@@ -42,22 +42,32 @@ priv fn make_private_dir(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio, P
     }
 }
 
+priv enum PreviewTraceError {
+    StopSignal { priv error: std.sys.IoError }
+    LogRead { priv error: TextReadError }
+}
+
 priv fn wait_picker_trace(
     pid: u32,
     err_path: str,
     attempts: u64,
     watcher: std.sys.SignalWatcher,
     mut stop: StopState,
-) -> Result<bool, std.sys.IoError> needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Signals } {
+) -> Result<bool, PreviewTraceError> needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Signals } {
+    let needle: str = "picker: layer_shell=true"
     let i: u64 = 0u64
     while i < attempts {
-        if file_contains(err_path, "picker: layer_shell=true") {
-            return .Ok(true)
+        match read_text_optional_checked(err_path) {
+            .Ok(.Some(text)) => if text.contains(needle) {
+                return .Ok(true)
+            },
+            .Ok(.None) => (),
+            .Err(error) => return .Err(PreviewTraceError.LogRead { error }),
         }
         match stop_code(watcher, mut stop) {
             .Ok(.Some(_)) => return .Ok(false),
             .Ok(.None) => (),
-            .Err(error) => return .Err(error.clone()),
+            .Err(error) => return .Err(PreviewTraceError.StopSignal { error: error.clone() }),
         }
         if !process_alive(pid) {
             break
@@ -65,7 +75,11 @@ priv fn wait_picker_trace(
         std.time.sleep(std.time.millis(100i64))
         i += 1u64
     }
-    .Ok(file_contains(err_path, "picker: layer_shell=true"))
+    match read_text_optional_checked(err_path) {
+        .Ok(.Some(text)) => .Ok(text.contains(needle)),
+        .Ok(.None) => .Ok(false),
+        .Err(error) => .Err(PreviewTraceError.LogRead { error }),
+    }
 }
 
 priv enum SearchPoll {
@@ -92,11 +106,12 @@ priv fn preview_stop_failure(
     }
 }
 
-priv fn validate_fake_search(log_path: str, query: str) -> Result<(), JsonCheckError> needs { std.sys.Fs } {
+priv fn validate_fake_search(log_path: str, query: str, occurrence: u64) -> Result<(), JsonCheckError> needs { std.sys.Fs } {
     let text: str = match json_read_file(log_path) {
         .Ok(value) => value,
         .Err(error) => return .Err(error),
     }
+    let matched_index: u64 = 0u64
     for raw_line in text.lines() {
         let line: str = raw_line.trim()
         if line.is_empty() {
@@ -116,6 +131,10 @@ priv fn validate_fake_search(log_path: str, query: str) -> Result<(), JsonCheckE
             .Err(error) => return .Err(error),
         }
         if query_opt is .Some(found) && found == query {
+            if matched_index != occurrence {
+                matched_index += 1u64
+                continue
+            }
             match json_assert_u64_field(line, "received.version", 1u64) {
                 .Ok(_) => (),
                 .Err(error) => return .Err(error),
@@ -142,6 +161,7 @@ priv fn wait_fake_search(
     pid: u32,
     log_path: str,
     query: str,
+    minimum_count: u64,
     attempts: u64,
     watcher: std.sys.SignalWatcher,
     mut stop: StopState,
@@ -149,13 +169,23 @@ priv fn wait_fake_search(
     let last_error: Option<JsonCheckError> = .None
     let i: u64 = 0u64
     while i < attempts {
-        match json_log_poll_field_str(log_path, "received.command.search.query", query, 1u64, 0i64) {
-            .Ok(_) => return .Found,
+        match json_log_count_field_str(log_path, "received.command.search.query", query) {
+            .Ok(count) => if count >= minimum_count {
+                return .Found
+            } else {
+                last_error = .None
+            },
             .Err(error) => match error {
                 JsonCheckError.Io { kind, path } => last_error = .Some(JsonCheckError.Io { kind, path }),
                 JsonCheckError.Parse { message } => last_error = .Some(JsonCheckError.Parse { message }),
                 JsonCheckError.Timeout { .. } => last_error = .None,
-                other => return .Failed { error: other },
+                JsonCheckError.Missing { field } => return .Failed { error: JsonCheckError.Missing { field } },
+                JsonCheckError.Type { field, expected, found } => return .Failed {
+                    error: JsonCheckError.Type { field, expected, found }
+                },
+                JsonCheckError.Mismatch { field, expected, actual } => return .Failed {
+                    error: JsonCheckError.Mismatch { field, expected, actual }
+                },
             },
         }
         match stop_code(watcher, mut stop) {
@@ -202,6 +232,7 @@ priv struct PreviewSession {
     priv picker_err: str
     priv fake_log: str
     priv capture_path: str
+    priv out_display: str
     priv picker_w: u32
     priv picker_h: u32
     priv crop_x: u32
@@ -221,8 +252,13 @@ priv fn run_preview_session(
 ) -> Option<PreviewFailure> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Signals } {
     let trace_ready: bool = match wait_picker_trace(session.picker_pid, session.picker_err, 60u64, watcher, mut stop) {
         .Ok(value) => value,
-        .Err(error) => return .Some(PreviewFailure {
+        .Err(PreviewTraceError.StopSignal { error }) => return .Some(PreviewFailure {
             message: "cannot read stop signal: ${std.text.show(error)}"
+            show_picker_err: false
+            code: 1u8
+        }),
+        .Err(PreviewTraceError.LogRead { error }) => return .Some(PreviewFailure {
+            message: "cannot read picker trace ${session.picker_err}: ${text_read_error_message(error)}"
             show_picker_err: false
             code: 1u8
         }),
@@ -253,8 +289,8 @@ priv fn run_preview_session(
             code: 1u8
         })
     }
-    match wait_fake_search(session.picker_pid, session.fake_log, "", 50u64, watcher, mut stop) {
-        .Found => match validate_fake_search(session.fake_log, "") {
+    match wait_fake_search(session.picker_pid, session.fake_log, "", 1u64, 50u64, watcher, mut stop) {
+        .Found => match validate_fake_search(session.fake_log, "", 0u64) {
             .Ok(_) => (),
             .Err(error) => return .Some(PreviewFailure {
                 message: "fake daemon search log invalid: ${std.text.show(error)}"
@@ -300,6 +336,18 @@ priv fn run_preview_session(
         session.renderer_allow,
     )
     if session.type_text is .Some(text) {
+        let baseline_count: u64 = match json_log_count_field_str(
+            session.fake_log,
+            "received.command.search.query",
+            text,
+        ) {
+            .Ok(value) => value,
+            .Err(error) => return .Some(PreviewFailure {
+                message: "fake daemon search log invalid: ${std.text.show(error)}"
+                show_picker_err: true
+                code: 1u8
+            }),
+        }
         let args: [str; 2] = ["--", text.clone()]
         let typed_rc: u8 = match run_with_entries("wtype", args, env_entries, watcher, mut stop) {
             .Ok(value) => value,
@@ -320,8 +368,16 @@ priv fn run_preview_session(
                 code: typed_rc
             })
         }
-        match wait_fake_search(session.picker_pid, session.fake_log, text, 50u64, watcher, mut stop) {
-            .Found => match validate_fake_search(session.fake_log, text) {
+        match wait_fake_search(
+            session.picker_pid,
+            session.fake_log,
+            text,
+            baseline_count + 1u64,
+            50u64,
+            watcher,
+            mut stop,
+        ) {
+            .Found => match validate_fake_search(session.fake_log, text, baseline_count) {
                 .Ok(_) => (),
                 .Err(error) => return .Some(PreviewFailure {
                     message: "fake daemon search log invalid: ${std.text.show(error)}"
@@ -402,7 +458,7 @@ priv fn run_preview_session(
     }
     if grim_rc != 0u8 {
         return .Some(PreviewFailure {
-            message: "screenshot failed writing ${session.capture_path}"
+            message: "screenshot failed writing ${session.out_display}"
             show_picker_err: false
             code: grim_rc
         })
@@ -418,12 +474,12 @@ priv fn run_preview_session(
     match capture_nonempty {
         .Ok(true) => (),
         .Ok(false) => return .Some(PreviewFailure {
-            message: "screenshot file is empty: ${session.capture_path}"
+            message: "screenshot file is empty: ${session.out_display}"
             show_picker_err: false
             code: 1u8
         }),
         .Err(error) => return .Some(PreviewFailure {
-            message: "cannot read screenshot ${session.capture_path}: ${std.text.show(error)}"
+            message: "cannot read screenshot ${session.out_display}: ${std.text.show(error)}"
             show_picker_err: false
             code: 1u8
         }),
@@ -819,11 +875,13 @@ priv fn cmd_preview(args: [std.bytes.Bytes]) -> u8 needs {
         },
     }
     let capture_path: str = std.path.join(work, "picker-preview.png")
+    let out_display: str = std.path.OsPath.display_safe(out_path)
     let session: PreviewSession = PreviewSession {
         picker_pid: picker_child.pid()
         picker_err: picker_err.clone()
         fake_log: fake_log.clone()
         capture_path: capture_path.clone()
+        out_display
         picker_w
         picker_h
         crop_x

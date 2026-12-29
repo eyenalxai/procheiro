@@ -16,7 +16,21 @@ if ! command -v hyprctl >/dev/null 2>&1 || ! hyprctl version >/dev/null 2>&1; th
     echo "live smoke skipped: no reachable Hyprland session" >&2
     exit 0
 fi
-command -v wl-paste >/dev/null 2>&1 || { echo "wl-paste is required for the live smoke" >&2; exit 1; }
+command -v wl-paste >/dev/null 2>&1 || { echo "live smoke prerequisite missing: wl-paste unavailable" >&2; exit 2; }
+
+if [ -n "${HARNESS_BIN:-}" ]; then
+    [ -x "$HARNESS_BIN" ] || {
+        echo "live smoke prerequisite missing: HARNESS_BIN is not executable: $HARNESS_BIN" >&2
+        exit 2
+    }
+elif [ -n "${PROCHEIRO_BIN:-}" ]; then
+    [ -x "$PROCHEIRO_BIN" ] || {
+        echo "live smoke prerequisite missing: PROCHEIRO_BIN is not executable: $PROCHEIRO_BIN" >&2
+        exit 2
+    }
+else
+    live_require_build_prerequisites "live smoke"
+fi
 
 rm -rf "$TMP"
 mkdir -p "$TMP"

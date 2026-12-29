@@ -158,15 +158,6 @@ priv fn text_read_error_message(error: TextReadError) -> str {
     }
 }
 
-priv fn read_text_optional(path: str) -> Option<str> needs { std.sys.Fs } {
-    try {
-        .Some(std.sys.Fs.read_text(path)?)
-    } catch {
-        std.sys.IoError { .. } => .None,
-        std.Malformed { .. } => .None,
-    }
-}
-
 priv fn read_text_checked(path: str) -> Result<str, TextReadError> needs { std.sys.Fs } {
     try {
         .Ok(std.sys.Fs.read_text(path)?)
@@ -189,10 +180,10 @@ priv fn read_text_optional_checked(path: str) -> Result<Option<str>, TextReadErr
     }
 }
 
-priv fn file_contains(path: str, needle: str) -> bool needs { std.sys.Fs } {
-    match read_text_optional(path) {
-        .Some(text) => text.contains(needle),
-        .None => false,
+priv fn file_contains_checked(path: str, needle: str) -> Result<bool, TextReadError> needs { std.sys.Fs } {
+    match read_text_checked(path) {
+        .Ok(text) => .Ok(text.contains(needle)),
+        .Err(error) => .Err(error),
     }
 }
 

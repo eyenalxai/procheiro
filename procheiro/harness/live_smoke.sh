@@ -14,9 +14,11 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PROCHEIRO_REPO_ROOT="${PROCHEIRO_REPO_ROOT:-$(CDPATH= cd -- "$ROOT/../.." && pwd)}"
 export PROCHEIRO_REPO_ROOT
+. "$ROOT/live_smoke_common.sh"
 BLOOD_SRC="${BLOOD_SRC:-}"
 BLOOD_CC="${BLOOD_CC:-}"
 
+# live_smoke uses procheiro-dev for fake-daemon even when PROCHEIRO_BIN is supplied.
 if [ -z "${PROCHEIRO_DEV_BIN:-}" ]; then
     if command -v procheiro-dev >/dev/null 2>&1; then
         PROCHEIRO_DEV_BIN=$(command -v procheiro-dev)
@@ -33,6 +35,12 @@ fi
 command -v hyprctl >/dev/null 2>&1 || { echo "skip: hyprctl unavailable" >&2; exit 2; }
 command -v wtype >/dev/null 2>&1 || { echo "skip: wtype unavailable" >&2; exit 2; }
 [ -n "${WAYLAND_DISPLAY:-}" ] || { echo "skip: WAYLAND_DISPLAY unset" >&2; exit 2; }
+
+if [ -n "${PROCHEIRO_BIN:-}" ]; then
+    [ -x "$PROCHEIRO_BIN" ] || { echo "PROCHEIRO_BIN is not executable: $PROCHEIRO_BIN" >&2; exit 2; }
+else
+    live_require_build_prerequisites "live smoke"
+fi
 
 WORK_BASE="${PROCHEIRO_LIVE_TMP:-${TMPDIR:-/tmp}}"
 mkdir -p "$WORK_BASE"
@@ -62,9 +70,7 @@ trap 'exit 1' HUP INT TERM
 mkdir -p "$RUN/procheiro"
 chmod 700 "$RUN" "$RUN/procheiro"
 
-if [ -n "${PROCHEIRO_BIN:-}" ]; then
-    [ -x "$PROCHEIRO_BIN" ] || { echo "PROCHEIRO_BIN is not executable: $PROCHEIRO_BIN" >&2; exit 2; }
-else
+if [ -z "${PROCHEIRO_BIN:-}" ]; then
     PROCHEIRO_BIN="$WORK/procheiro"
     BLOOD_SRC="$BLOOD_SRC" BLOOD_CC="$BLOOD_CC" PROCHEIRO_BUILD_TMP="${PROCHEIRO_BUILD_TMP:-$WORK}" \
         "$PROCHEIRO_DEV_BIN" build -o "$PROCHEIRO_BIN" >/dev/null

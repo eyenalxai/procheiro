@@ -1,0 +1,132 @@
+namespace procheiro_dev
+
+priv fn empty_search_line(pattern_mode: str) -> str {
+    "{\"received\":{\"version\":1,\"command\":{\"search\":{\"query\":\"\",\"pattern_mode\":\"${pattern_mode}\",\"case_mode\":\"smart\"}}}}\n"
+}
+
+test "preview search validation targets the requested query occurrence" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("prochpreviewlog")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let log_path: str = std.path.join(std.r#test.TempDir.path(td), "fake.log")
+        let first: str = empty_search_line("fuzzy")
+        let second: str = empty_search_line("regex")
+        write_text_file(log_path, "${first}${second}")?
+        assert validate_fake_search(log_path, "", 0u64) is .Ok(_)
+        assert match validate_fake_search(log_path, "", 1u64) {
+            .Ok(_) => false,
+            .Err(JsonCheckError.Mismatch { field, .. }) => field == "received.command.search.pattern_mode",
+            .Err(_) => false,
+        }
+        assert match validate_fake_search(log_path, "", 2u64) {
+            .Ok(_) => false,
+            .Err(JsonCheckError.Missing { field }) => field == "received.command.search.query",
+            .Err(_) => false,
+        }
+    }
+}
+
+test "preview empty-query typing requires a new search beyond the baseline" {
+    provide { std.sys.Host } {
+        provide { std.sys.Signals.Test } {
+            let td = std.r#test.TempDir.with_prefix("prochpreviewbase")?
+            defer std.r#test.TempDir.close_quiet(move td)
+            let log_path: str = std.path.join(std.r#test.TempDir.path(td), "fake.log")
+            let first: str = empty_search_line("fuzzy")
+            write_text_file(log_path, first)?
+            let watcher = match open_stop_watcher() {
+                .Ok(value) => value,
+                .Err(_) => {
+                    assert false
+                    return
+                },
+            }
+            defer close_stop_watcher_quiet(move watcher)
+            let stop = StopState {}
+            let baseline: u64 = match json_log_count_field_str(log_path, "received.command.search.query", "") {
+                .Ok(value) => value,
+                .Err(_) => 0u64,
+            }
+            assert baseline == 1u64
+            assert match wait_fake_search(
+                std.sys.Process.pid(),
+                log_path,
+                "",
+                baseline + 1u64,
+                1u64,
+                watcher,
+                mut stop,
+            ) {
+                .TimedOut => true,
+                .Found => false,
+                .Stopped { .. } => false,
+                .Exited => false,
+                .Failed { .. } => false,
+                .StopError { .. } => false,
+            }
+            let second: str = empty_search_line("fuzzy")
+            write_text_file(log_path, "${first}${second}")?
+            assert match wait_fake_search(
+                std.sys.Process.pid(),
+                log_path,
+                "",
+                baseline + 1u64,
+                2u64,
+                watcher,
+                mut stop,
+            ) {
+                .Found => true,
+                .TimedOut => false,
+                .Stopped { .. } => false,
+                .Exited => false,
+                .Failed { .. } => false,
+                .StopError { .. } => false,
+            }
+            assert validate_fake_search(log_path, "", baseline) is .Ok(_)
+        }
+    }
+}
+
+test "preview polling detects an unreaped exited picker child" {
+    provide { std.sys.Host } {
+        provide { std.sys.Signals.Test } {
+            let td = std.r#test.TempDir.with_prefix("prochpreviewexit")?
+            defer std.r#test.TempDir.close_quiet(move td)
+            let root: str = std.r#test.TempDir.path(td)
+            let watcher = match open_stop_watcher() {
+                .Ok(value) => value,
+                .Err(_) => {
+                    assert false
+                    return
+                },
+            }
+            defer close_stop_watcher_quiet(move watcher)
+            let stop = StopState {}
+            let log_path: str = std.path.join(root, "fake.log")
+            write_text_file(log_path, "{\"event\":\"listening\"}\n")?
+            let cmd = make_command("/bin/sh", ["-c", "exit 0"])
+            let child = spawn_redirect(
+                cmd,
+                std.path.join(root, "out.log"),
+                .Merged,
+                std.path.join(root, "err.log"),
+            )?
+            let pid: u32 = child.pid()
+            let spins: u64 = 0u64
+            while process_alive(pid) && spins < 1000000u64 {
+                spins += 1u64
+            }
+            assert !process_alive(pid)
+            assert match wait_fake_search(pid, log_path, "git", 1u64, 3u64, watcher, mut stop) {
+                .Exited => true,
+                .Found => false,
+                .Stopped { .. } => false,
+                .TimedOut => false,
+                .Failed { .. } => false,
+                .StopError { .. } => false,
+            }
+            let code: u8 = wait_child(move child, watcher, mut stop, 10_000_000_000u64)?
+            assert code == 0u8
+        }
+    }
+}
