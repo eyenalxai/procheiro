@@ -35,7 +35,7 @@ test "host config snapshot tracks config files and procheiro state" {
             assert before.contains("blobs")
             let after: str = host_config_snapshot()
             assert after == before
-            assert live_assert_host_config_unchanged("snapshot test", before.clone())
+            assert live_assert_host_config_unchanged("snapshot test", before)
             write_text_file(std.path.join(hypr, "hyprland.conf"), "changed\n")?
             assert host_config_snapshot() != before
             provide { std.sys.Stdio.Capture } {
@@ -115,6 +115,14 @@ test "live nonce is twelve hex characters and changes between calls" {
         for c: u32 in first.chars() {
             assert (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
         }
+        assert live_nonce_fallback(0i64, 0u32) == "000000000000"
+        assert live_nonce_fallback(1i64, 0u32) == "000000000001"
+        let fallback: str = live_nonce_fallback(123456789i64, 42u32)
+        assert fallback.len() == 12u64
+        assert fallback != live_nonce_fallback(123456790i64, 42u32)
+        for c: u32 in fallback.chars() {
+            assert (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+        }
     }
 }
 
@@ -125,8 +133,8 @@ test "proc scanning matches serve command, runtime, state, binary, and numeric p
         let root: str = std.r#test.TempDir.path(td)
         let proc_root: str = std.path.join(root, "proc")
         let binary: str = std.path.join(root, "procheiro")
-        write_text_file(binary.clone(), "bin")?
-        let binary_real: str = live_real_path(binary.clone())
+        write_text_file(binary, "bin")?
+        let binary_real: str = live_real_path(binary)
         make_dir_all_os(std.path.OsPath.from_str(std.path.join(proc_root, "notapid")), 0o755u32)?
         for pid in [7u64, 100u64, 42u64, 9u64] {
             make_dir_all_os(std.path.OsPath.from_str(std.path.join(proc_root, "${pid}")), 0o755u32)?
@@ -143,7 +151,7 @@ test "proc scanning matches serve command, runtime, state, binary, and numeric p
             std.path.join(proc_root, "100/environ"),
             test_nul_join(["XDG_RUNTIME_DIR=/run/a", "XDG_STATE_HOME=/state/a"]),
         )?
-        let target_bytes: Vec<u8> = std.bytes.of_str(binary.clone())
+        let target_bytes: Vec<u8> = std.bytes.of_str(binary)
         symlink_os(target_bytes.view_of(), std.path.OsPath.from_str(std.path.join(proc_root, "100/exe")))?
         // pid 42: wrong runtime directory.
         write_bytes_file(std.path.join(proc_root, "42/cmdline"), test_nul_join([binary.clone(), "serve"]))?
@@ -159,14 +167,164 @@ test "proc scanning matches serve command, runtime, state, binary, and numeric p
         )?
 
         let matches: Vec<u64> = proc_server_pids_in(
-            proc_root.clone(),
-            binary_real.clone(),
+            proc_root,
+            binary_real,
             "/run/a",
             .Some("/state/a"),
         )
         assert matches == [7u64, 100u64]
         let run_only: Vec<u64> = proc_server_pids_in(proc_root, binary_real, "/run/a", .None)
         assert run_only == [7u64, 100u64]
+    }
+}
+
+test "cleanup discovery finds untracked serve processes under workspace run dirs" {
+    provide { std.sys.Host, std.os.Libc, PosixFs } {
+        let td = std.r#test.TempDir.with_prefix("prochcleanup")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let proc_root: str = std.path.join(root, "proc")
+        let binary: str = std.path.join(root, "procheiro")
+        write_text_file(binary, "bin")?
+        let binary_real: str = live_real_path(binary)
+        let work_dir: str = "/tmp/proch-workspace"
+        for pid in [5u64, 6u64, 7u64, 8u64, 9u64, 10u64] {
+            make_dir_all_os(std.path.OsPath.from_str(std.path.join(proc_root, "${pid}")), 0o755u32)?
+        }
+        // pid 5: serve under primary workspace runtime dir.
+        write_bytes_file(std.path.join(proc_root, "5/cmdline"), test_nul_join([binary.clone(), "serve"]))?
+        write_bytes_file(
+            std.path.join(proc_root, "5/environ"),
+            test_nul_join(["XDG_RUNTIME_DIR=${work_dir}/run", "XDG_STATE_HOME=${work_dir}/state"]),
+        )?
+        // pid 6: serve under concurrent workspace runtime dir.
+        write_bytes_file(std.path.join(proc_root, "6/cmdline"), test_nul_join([binary.clone(), "serve"]))?
+        write_bytes_file(
+            std.path.join(proc_root, "6/environ"),
+            test_nul_join(["XDG_RUNTIME_DIR=${work_dir}/concurrent/run"]),
+        )?
+        // pid 7: sibling directory sharing a name prefix is not inside the workspace.
+        write_bytes_file(std.path.join(proc_root, "7/cmdline"), test_nul_join([binary.clone(), "serve"]))?
+        write_bytes_file(
+            std.path.join(proc_root, "7/environ"),
+            test_nul_join(["XDG_RUNTIME_DIR=${work_dir}-sibling/run"]),
+        )?
+        // pid 8: non-serve subcommand.
+        write_bytes_file(std.path.join(proc_root, "8/cmdline"), test_nul_join([binary.clone(), "status"]))?
+        write_bytes_file(
+            std.path.join(proc_root, "8/environ"),
+            test_nul_join(["XDG_RUNTIME_DIR=${work_dir}/run"]),
+        )?
+        // pid 9: different binary.
+        write_bytes_file(std.path.join(proc_root, "9/cmdline"), test_nul_join(["/other/procheiro", "serve"]))?
+        write_bytes_file(
+            std.path.join(proc_root, "9/environ"),
+            test_nul_join(["XDG_RUNTIME_DIR=${work_dir}/run"]),
+        )?
+        // pid 10: workspace root itself as runtime dir.
+        write_bytes_file(std.path.join(proc_root, "10/cmdline"), test_nul_join([binary.clone(), "serve"]))?
+        write_bytes_file(
+            std.path.join(proc_root, "10/environ"),
+            test_nul_join(["XDG_RUNTIME_DIR=${work_dir}"]),
+        )?
+
+        assert proc_server_pids_under(proc_root, binary_real, work_dir) == [5u64, 6u64, 10u64]
+        let tracker: LiveServerTracker = LiveServerTracker { binary: binary.clone() }
+        assert tracker.server_pid == 0u64
+        assert tracker.extra_server_pid == 0u64
+        assert live_discover_server_pids_in(proc_root, binary, work_dir) == [5u64, 6u64, 10u64]
+        assert live_discover_server_pids_in(proc_root, "", work_dir).is_empty()
+    }
+}
+
+test "host Omarchy theme tokens copy read-only into isolated state" {
+    provide { std.sys.Host, std.os.Libc, PosixFs } {
+        let td = std.r#test.TempDir.with_prefix("prochtheme")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let host_state: str = std.path.join(root, "host-state")
+        let theme_dir: str = std.path.join(host_state, "omarchy/current/theme")
+        make_dir_all_os(std.path.OsPath.from_str(theme_dir), 0o755u32)?
+        write_text_file(std.path.join(theme_dir, "colors.toml"), "background = \"#000000\"\n")?
+        write_text_file(std.path.join(theme_dir, "shell.toml"), "background = \"#000000\"\n")?
+        let dest_state: str = std.path.join(root, "private-state")
+        std.sys.Fs.create_dir_mode(dest_state, 0o700u32)?
+        let map: std.sys.EnvMap = test_env_map([
+            ("XDG_STATE_HOME", host_state.clone()),
+            ("HOME", std.path.join(root, "home")),
+        ])
+        provide { std.sys.Env.Fixed(move map) } {
+            let copied: bool = match copy_host_omarchy_theme(dest_state) {
+                .Ok(value) => value,
+                .Err(_) => false,
+            }
+            assert copied
+            let dest_colors: str = std.path.join(dest_state, "omarchy/current/theme/colors.toml")
+            let dest_shell: str = std.path.join(dest_state, "omarchy/current/theme/shell.toml")
+            assert file_exists(dest_colors)
+            assert file_exists(dest_shell)
+            assert path_mode_bits(dest_colors) == .Some(0o444u64)
+            assert path_mode_bits(dest_shell) == .Some(0o444u64)
+        }
+        let empty_dest: str = std.path.join(root, "empty-state")
+        std.sys.Fs.create_dir_mode(empty_dest, 0o700u32)?
+        let missing_map: std.sys.EnvMap = test_env_map([
+            ("XDG_STATE_HOME", std.path.join(root, "missing-host-state")),
+            ("HOME", std.path.join(root, "home")),
+        ])
+        provide { std.sys.Env.Fixed(move missing_map) } {
+            assert match copy_host_omarchy_theme(empty_dest) {
+                .Ok(value) => !value,
+                .Err(_) => false,
+            }
+        }
+    }
+}
+
+test "live search polling retries empty entries and fails malformed JSON" {
+    provide { std.sys.Host, std.os.Libc, PosixFs } {
+        let td = std.r#test.TempDir.with_prefix("prochsearchpoll")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        provide { std.sys.Signals.Test } {
+            let watcher = match open_stop_watcher() {
+                .Ok(value) => value,
+                .Err(_) => {
+                    assert false
+                    return
+                },
+            }
+            defer close_stop_watcher_quiet(move watcher)
+            let stop = StopState {}
+            let counter: str = std.path.join(root, "count")
+            let retry_script: str = std.path.join(root, "retry-search")
+            let retry_body: str = "#!/bin/sh\nn=0\nif [ -f '${counter}' ]; then read n < '${counter}'; fi\nn=$$((n + 1))\nprintf '%s' \"$$n\" > '${counter}'\nif [ \"$$n\" -eq 1 ]; then printf '{\"entries\":[]}\\n'; else printf '{\"entries\":[{\"id\":9}]}\\n'; fi\n"
+            write_text_file(retry_script, retry_body)?
+            chmod_path(retry_script, 0o700u32)?
+            let no_env: Vec<str> = Vec.new<str>()
+            assert match live_wait_search_id(retry_script, no_env, "needle", 5u64, 1i64, watcher, mut stop) {
+                .Ok(.Some(id)) => id == 9u64,
+                _ => false,
+            }
+            assert match read_text_checked(counter) {
+                .Ok(text) => text == "2",
+                .Err(_) => false,
+            }
+            let bad_script: str = std.path.join(root, "bad-search")
+            write_text_file(bad_script, "#!/bin/sh\nn=0\nif [ -f '${counter}' ]; then read n < '${counter}'; fi\nn=$$((n + 1))\nprintf '%s' \"$$n\" > '${counter}'\nprintf '{bad\\n'\n")?
+            chmod_path(bad_script, 0o700u32)?
+            assert match live_wait_search_id(bad_script, no_env, "needle", 5u64, 1i64, watcher, mut stop) {
+                .Err(LiveSearchWaitError.Json { error }) => match error {
+                    JsonCheckError.Parse { .. } => true,
+                    _ => false,
+                },
+                _ => false,
+            }
+            assert match read_text_checked(counter) {
+                .Ok(text) => text == "3",
+                .Err(_) => false,
+            }
+        }
     }
 }
 
@@ -203,6 +361,10 @@ test "picker startup and exit trace parsers validate fields structurally" {
     let omarchy = "picker: layer_shell=true theme=omarchy contrast_ok=true font_set=builtin motion=reduced rendered_pairs=ok logical_w=320 logical_h=280 physical_w=640 physical_h=560"
     assert text_has_any_picker_trace("noise\n${startup}\nmore")
     assert text_has_any_picker_trace(omarchy)
+    assert text_has_picker_trace_theme("noise\n${startup}\nmore", "fallback")
+    assert !text_has_picker_trace_theme(startup, "omarchy")
+    assert text_has_picker_trace_theme(omarchy, "omarchy")
+    assert !text_has_picker_trace_theme(omarchy, "fallback")
     assert !text_has_any_picker_trace("picker: layer_shell=true theme=other contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480")
     assert !text_has_any_picker_trace("random")
 
@@ -251,8 +413,8 @@ test "octal mode text and labeled mode checks match stat output" {
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)
         let private: str = std.path.join(root, "private")
-        std.sys.Fs.create_dir_mode(private.clone(), 0o700u32)?
-        assert live_check_mode(private.clone(), 0o700u64, "700", "runtime directory") is .None
+        std.sys.Fs.create_dir_mode(private, 0o700u32)?
+        assert live_check_mode(private, 0o700u64, "700", "runtime directory") is .None
         let missing: Option<str> = live_check_mode(
             std.path.join(root, "absent"),
             0o700u64,

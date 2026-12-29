@@ -151,7 +151,7 @@ priv fn auto_start_serve_reply(
     reply: Reply,
 ) needs { std.sys.Net } fails { AutoStartServeError } {
     match reply {
-        .Frame(response) => auto_start_send_response(server, response.clone())?,
+        .Frame(response) => auto_start_send_response(server, response)?,
         .Raw(text) => send_raw(server, text)?,
         .Close => (),
     }

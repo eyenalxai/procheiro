@@ -224,7 +224,7 @@ priv fn fake_response_with_flag(
                 procheiro_core.PreviewInfo {
                     entry
                     text: .None
-                    thumbnail_base64: .Some(procheiro_core.TINY_PNG_BASE64.clone())
+                    thumbnail_base64: .Some(TINY_PNG_BASE64.clone())
                     thumbnail_mime: .Some("image/png")
                 }
             } else {

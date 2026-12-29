@@ -60,9 +60,9 @@ priv fn live_wait_selection_cleared(
             .Ok(result) => {
                 last_output = result.stdout.clone()
                 if !result.stderr.is_empty() {
-                    last_output.push(result.stderr.clone())
+                    last_output.push(result.stderr)
                 }
-                if clipboard_types_cleared(result.code, last_output.clone(), accept_nothing_text) {
+                if clipboard_types_cleared(result.code, last_output, accept_nothing_text) {
                     return .Ok((true, last_output))
                 }
             },

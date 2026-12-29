@@ -1,5 +1,21 @@
 namespace procheiro_dev
 
+priv fn json_assert_entries_at_least(text: str, minimum: u64) -> Result<(), JsonCheckError> {
+    let count: u64 = match json_entries_len(text) {
+        .Ok(value) => value,
+        .Err(error) => return .Err(error),
+    }
+    if count >= minimum {
+        .Ok(())
+    } else {
+        .Err(JsonCheckError.Mismatch {
+            field: "entries"
+            expected: ">= ${minimum}"
+            actual: "${count}"
+        })
+    }
+}
+
 priv fn json_error_name(error: JsonCheckError) -> str {
     match error {
         JsonCheckError.Io { .. } => "io",
@@ -53,8 +69,19 @@ test "json entry helpers and bool/string assertions cover live status shapes" {
     let search = "{\"entries\":[{\"id\":7,\"pinned\":true},{\"id\":9,\"pinned\":false}]}"
     assert match json_entries_len(search) { .Ok(count) => count == 2u64, .Err(_) => false }
     assert match json_entries_first_id(search) { .Ok(.Some(id)) => id == 7u64, _ => false }
-    assert match json_entries_first_id_opt("{\"entries\":[]}") { .None => true, .Some(_) => false }
-    assert match json_entries_first_id_opt("{\"entries\":[{\"pinned\":true}]}") { .None => true, .Some(_) => false }
+    assert match json_entries_first_id("{\"entries\":[]}") { .Ok(.None) => true, _ => false }
+    assert match json_entries_first_id("{\"entries\":[{\"pinned\":true}]}") {
+        .Err(error) => json_error_name(error) == "missing",
+        _ => false,
+    }
+    assert match json_entries_first_id("{bad") {
+        .Err(error) => json_error_name(error) == "parse",
+        _ => false,
+    }
+    assert match json_entries_first_id("{\"entries\":{}}") {
+        .Err(error) => json_error_name(error) == "type",
+        _ => false,
+    }
     assert match json_entries_contains_id(search, 9u64) { .Ok(found) => found, .Err(_) => false }
     assert match json_entries_contains_id(search, 8u64) { .Ok(found) => !found, .Err(_) => false }
     assert match json_assert_bool_field(search, "entries[0].pinned", true) { .Ok(_) => true, .Err(_) => false }

@@ -483,7 +483,7 @@ priv fn make_sandbox_dirs(base: str) -> Result<SandboxDirs, std.sys.IoError> nee
     let config: str = std.path.join(base, "config")
     let home: str = std.path.join(base, "home")
     let cache: str = std.path.join(base, "cache")
-    for dir in [run.clone(), state.clone(), config.clone(), home.clone(), cache.clone(), std.path.join(run, "procheiro")] {
+    for dir in [run.clone(), state.clone(), config.clone(), home.clone(), cache.clone()] {
         let created: Result<(), std.sys.IoError> = try {
             std.sys.Fs.create_dir_mode(dir, 0o700u32)?
             .Ok(())
@@ -1030,7 +1030,7 @@ priv fn run_sway_harness(
         },
     }
     let sway_conf: str = "output HEADLESS-1 {\n  bg #000000 solid_color\n}\n"
-    let tiny_bytes: Vec<u8> = procheiro_core.tiny_png_bytes()
+    let tiny_bytes: Vec<u8> = tiny_png_bytes()
     let long_text: str = std.text.repeat("0123456789", 10u64)
     let fixtures: Result<(), std.sys.IoError> = try {
         write_text_file(std.path.join(tmp, "sway.conf"), sway_conf)?

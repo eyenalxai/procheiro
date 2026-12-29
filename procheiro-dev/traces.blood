@@ -82,6 +82,18 @@ priv fn text_has_any_picker_trace(text: str) -> bool {
     false
 }
 
+/// True when `text` contains a valid picker startup trace line with `theme`.
+priv fn text_has_picker_trace_theme(text: str, theme: str) -> bool {
+    for line in text.lines() {
+        if parse_picker_trace_line(line) is .Some(trace) {
+            if trace.theme == theme {
+                return true
+            }
+        }
+    }
+    false
+}
+
 /// True when `text` contains a picker exit trace line with `action`.
 priv fn text_has_picker_action(text: str, action: str) -> bool {
     for line in text.lines() {

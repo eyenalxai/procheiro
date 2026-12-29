@@ -122,7 +122,7 @@ let
       runHook postInstall
     '';
     meta = {
-      description = "Blood developer tool for Procheiro build, gallery, harness, preview, and fake daemon workflows";
+      description = "Blood developer tool for Procheiro build, gallery, headless harness, preview, live smoke, acceptance, and fake daemon workflows";
       mainProgram = "procheiro-dev";
     };
   };

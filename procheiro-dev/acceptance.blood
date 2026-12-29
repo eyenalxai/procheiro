@@ -9,9 +9,6 @@ priv fn cmd_acceptance() -> u8 needs {
     std.sys.Process,
     std.sys.Clock,
     std.sys.Random,
-    std.sys.Net,
-    std.sys.Unix,
-    std.sys.Poll,
     std.sys.Signals,
     std.os.Libc,
     PosixFs,
@@ -64,14 +61,15 @@ priv fn cmd_acceptance() -> u8 needs {
     }
     let (work, dirs, config_before) = created
     let tracker: LiveServerTracker = LiveServerTracker {}
-    defer live_cleanup(tracker, work.clone())
+    defer live_cleanup(tracker, work)
 
-    let bin: str = match live_prepare_procheiro_binary(prereqs, work.clone(), watcher, mut stop) {
+    let bin: str = match live_prepare_procheiro_binary(prereqs, work, watcher, mut stop) {
         .Ok(value) => value,
         .Err(code) => return code,
     }
-    let cli_env: Vec<str> = live_cli_env(dirs, wayland_abs.clone())
-    let picker_env: Vec<str> = live_picker_trace_env(dirs, wayland_abs.clone())
+    tracker.binary = bin.clone()
+    let cli_env: Vec<str> = live_cli_env(dirs, wayland_abs)
+    let picker_env: Vec<str> = live_picker_trace_env(dirs, wayland_abs)
     let socket_path: str = std.path.join(std.path.join(dirs.run, "procheiro"), "procheiro.sock")
 
     // First use: doctor auto-starts the server with one stderr notice.
@@ -81,7 +79,7 @@ priv fn cmd_acceptance() -> u8 needs {
         return code
     }
     let doctor_result: RunResult = match live_run_captured_env(
-        bin.clone(), ["doctor"], cli_env.clone(), watcher, mut stop,
+        bin, ["doctor"], cli_env, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
@@ -100,7 +98,7 @@ priv fn cmd_acceptance() -> u8 needs {
         say_err("first-use doctor did not print exactly one startup notice")
         return 1u8
     }
-    match live_wait_socket(socket_path.clone(), 100u64, 50i64, watcher, mut stop) {
+    match live_wait_socket(socket_path, 100u64, 50i64, watcher, mut stop) {
         .Ok(.Ready) => (),
         .Ok(.Stopped) => return live_stop_code_or(watcher, mut stop, 1u8),
         .Ok(.TimedOut) | .Ok(.Exited) => {
@@ -113,7 +111,7 @@ priv fn cmd_acceptance() -> u8 needs {
         },
     }
     let server_pid_opt: Option<u64> = live_find_server_pid(
-        bin.clone(), dirs.run.clone(), .Some(dirs.state.clone()),
+        bin, dirs.run, .Some(dirs.state.clone()),
     )
     let .Some(server_pid) = server_pid_opt else {
         say_err("auto-started server process not found")
@@ -122,9 +120,10 @@ priv fn cmd_acceptance() -> u8 needs {
     tracker.server_pid = server_pid
 
     let state_dir: str = std.path.join(dirs.state, "procheiro")
-    let mode_checks: [(str, u64, str, str); 3] = [
+    let mode_checks: [(str, u64, str, str); 4] = [
         (std.path.join(dirs.run, "procheiro"), 0o700u64, "700", "runtime directory")
         (state_dir.clone(), 0o700u64, "700", "state directory")
+        (socket_path.clone(), 0o600u64, "600", "server socket")
         (std.path.join(state_dir, "history.db"), 0o600u64, "600", "history database")
     ]
     for check in mode_checks {
@@ -141,7 +140,7 @@ priv fn cmd_acceptance() -> u8 needs {
     }
 
     let status_initial: RunResult = match live_run_captured_env(
-        bin.clone(), ["status", "--json"], cli_env.clone(), watcher, mut stop,
+        bin, ["status", "--json"], cli_env, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
@@ -160,13 +159,13 @@ priv fn cmd_acceptance() -> u8 needs {
     }
     if !live_json_report(
         "fresh state directory is not empty",
-        json_assert_u64_field(status_initial.stdout.clone(), "entries", 0u64),
+        json_assert_u64_field(status_initial.stdout, "entries", 0u64),
     ) {
         return 1u8
     }
     if !live_json_report(
         "unexpected daemon version",
-        json_assert_str_field(status_initial.stdout.clone(), "daemon_version", "0.3.0"),
+        json_assert_str_field(status_initial.stdout, "daemon_version", "0.3.0"),
     ) {
         return 1u8
     }
@@ -197,14 +196,14 @@ priv fn cmd_acceptance() -> u8 needs {
     let decoy: str = "proch22decoy${nonce}"
     let target_path: str = std.path.join(work, "target.txt")
     let decoy_path: str = std.path.join(work, "decoy.txt")
-    if !live_write_text_checked(target_path.clone(), target.clone(), "target fixture") {
+    if !live_write_text_checked(target_path, target, "target fixture") {
         return 1u8
     }
-    if !live_write_text_checked(decoy_path.clone(), decoy.clone(), "decoy fixture") {
+    if !live_write_text_checked(decoy_path, decoy, "decoy fixture") {
         return 1u8
     }
-    let target_bytes: Vec<u8> = std.bytes.of_str(target.clone());
-    let decoy_bytes: Vec<u8> = std.bytes.of_str(decoy.clone());
+    let target_bytes: Vec<u8> = std.bytes.of_str(target);
+    let decoy_bytes: Vec<u8> = std.bytes.of_str(decoy);
 
     tracker.touched = true
     let target_copy: RunResult = match live_wl_copy_bytes(
@@ -221,11 +220,11 @@ priv fn cmd_acceptance() -> u8 needs {
         return 1u8
     }
     let target_id_opt: Option<u64> = match live_wait_search_id(
-        bin.clone(), cli_env.clone(), target.clone(), 120u64, 50i64, watcher, mut stop,
+        bin, cli_env, target, 120u64, 50i64, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
-            report_process_error("cannot poll CLI search", error)
+            live_report_search_poll_error(error)
             return 1u8
         },
     }
@@ -251,7 +250,7 @@ priv fn cmd_acceptance() -> u8 needs {
         return 1u8
     }
     let captured_two: (bool, u64) = match live_wait_status_minimum(
-        bin.clone(), cli_env.clone(), 2u64, 120u64, 50i64, watcher, mut stop,
+        bin, cli_env, 2u64, 120u64, 50i64, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
@@ -267,11 +266,11 @@ priv fn cmd_acceptance() -> u8 needs {
         return 1u8
     }
     let decoy_id_opt: Option<u64> = match live_wait_search_id(
-        bin.clone(), cli_env.clone(), decoy.clone(), 120u64, 50i64, watcher, mut stop,
+        bin, cli_env, decoy, 120u64, 50i64, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
-            report_process_error("cannot poll CLI search", error)
+            live_report_search_poll_error(error)
             return 1u8
         },
     }
@@ -283,11 +282,11 @@ priv fn cmd_acceptance() -> u8 needs {
         return 1u8
     }
     let target_id_again_opt: Option<u64> = match live_wait_search_id(
-        bin.clone(), cli_env.clone(), target.clone(), 120u64, 50i64, watcher, mut stop,
+        bin, cli_env, target, 120u64, 50i64, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
-            report_process_error("cannot poll CLI search", error)
+            live_report_search_poll_error(error)
             return 1u8
         },
     }
@@ -306,7 +305,7 @@ priv fn cmd_acceptance() -> u8 needs {
     let picker_out: str = std.path.join(work, "picker.out")
     let picker_err: str = std.path.join(work, "picker.err")
     let picker_spawn: Result<std.sys.IoChild, std.sys.IoError> = live_spawn_picker(
-        bin.clone(), picker_env, picker_out, picker_err.clone(),
+        bin, picker_env, picker_out, picker_err,
     )
     let picker_child: std.sys.IoChild = match picker_spawn {
         .Ok(value) => value,
@@ -322,7 +321,7 @@ priv fn cmd_acceptance() -> u8 needs {
         .Ok(.Ready) => (),
         .Ok(.Stopped) => return live_stop_code_or(watcher, mut stop, 1u8),
         .Ok(.Exited) | .Ok(.TimedOut) => {
-            print_log_file(picker_err.clone())
+            print_log_file(picker_err)
             say_err("picker layer did not appear on Hyprland")
             return 1u8
         },
@@ -332,7 +331,7 @@ priv fn cmd_acceptance() -> u8 needs {
         },
     }
     let layer_trace: LiveWait = match live_wait_file_contains(
-        picker_err.clone(), "picker: layer_shell=true", 80u64, 50i64, watcher, mut stop,
+        picker_err, "picker: layer_shell=true", 80u64, 50i64, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
@@ -344,14 +343,14 @@ priv fn cmd_acceptance() -> u8 needs {
         return live_stop_code_or(watcher, mut stop, 1u8)
     }
     if !(layer_trace is .Ready) {
-        print_log_file(picker_err.clone())
+        print_log_file(picker_err)
         say_err("picker trace missing: picker: layer_shell=true")
         say_err("picker did not use layer-shell")
         return 1u8
     }
-    let picker_text: str = live_read_text_or_empty(picker_err.clone())
-    if !text_has_any_picker_trace(picker_text.clone()) {
-        print_log_file(picker_err.clone())
+    let picker_text: str = live_read_text_or_empty(picker_err)
+    if !text_has_any_picker_trace(picker_text) {
+        print_log_file(picker_err)
         say_err("picker theme/contrast/font/motion/size trace was not valid")
         return 1u8
     }
@@ -377,14 +376,14 @@ priv fn cmd_acceptance() -> u8 needs {
         },
     }
     let finish_picker: u8 = live_finish_picker(
-        picker_pid, picker_err.clone(), "picker did not close after Return", watcher, mut stop,
+        picker_pid, picker_err, "picker did not close after Return", watcher, mut stop,
     )
     if finish_picker != 0u8 {
         return finish_picker
     }
-    let final_picker_text: str = live_read_text_or_empty(picker_err.clone())
+    let final_picker_text: str = live_read_text_or_empty(picker_err)
     if !text_has_focused_copy_trace(final_picker_text) {
-        print_log_file(picker_err.clone())
+        print_log_file(picker_err)
         say_err("picker did not report focused search and copy action")
         return 1u8
     }
@@ -412,7 +411,7 @@ priv fn cmd_acceptance() -> u8 needs {
     }
 
     let status_after_copy: RunResult = match live_run_captured_env(
-        bin.clone(), ["status", "--json"], cli_env.clone(), watcher, mut stop,
+        bin, ["status", "--json"], cli_env, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
@@ -426,13 +425,13 @@ priv fn cmd_acceptance() -> u8 needs {
     }
     if !live_json_report(
         "history was not intact after picker copy",
-        json_assert_status_entries_at_least(status_after_copy.stdout.clone(), 2u64),
+        json_assert_status_entries_at_least(status_after_copy.stdout, 2u64),
     ) {
         return 1u8
     }
     if !live_json_report(
         "unexpected daemon version",
-        json_assert_str_field(status_after_copy.stdout.clone(), "daemon_version", "0.3.0"),
+        json_assert_str_field(status_after_copy.stdout, "daemon_version", "0.3.0"),
     ) {
         return 1u8
     }
@@ -444,7 +443,7 @@ priv fn cmd_acceptance() -> u8 needs {
     }
 
     let clear_result: RunResult = match live_run_captured_env(
-        bin.clone(), ["clear", "--json"], cli_env.clone(), watcher, mut stop,
+        bin, ["clear", "--json"], cli_env, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
@@ -458,13 +457,13 @@ priv fn cmd_acceptance() -> u8 needs {
     }
     if !live_json_report(
         "entries remain after clear",
-        json_assert_u64_field(clear_result.stdout.clone(), "entries_remaining", 0u64),
+        json_assert_u64_field(clear_result.stdout, "entries_remaining", 0u64),
     ) {
         return 1u8
     }
     if !live_json_report(
         "bytes remain after clear",
-        json_assert_u64_field(clear_result.stdout.clone(), "bytes_remaining", 0u64),
+        json_assert_u64_field(clear_result.stdout, "bytes_remaining", 0u64),
     ) {
         return 1u8
     }
@@ -494,7 +493,7 @@ priv fn cmd_acceptance() -> u8 needs {
         return 1u8
     }
 
-    if !live_stop_server(tracker.server_pid, dirs.run.clone()) {
+    if !live_stop_server(tracker.server_pid, dirs.run) {
         return 1u8
     }
     tracker.server_pid = 0u64

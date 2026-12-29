@@ -244,14 +244,6 @@ priv fn json_entries_first_id(text: str) -> Result<Option<u64>, JsonCheckError> 
     }
 }
 
-priv fn json_entries_first_id_opt(text: str) -> Option<u64> {
-    match json_entries_first_id(text) {
-        .Ok(.Some(id)) => .Some(id),
-        .Ok(.None) => .None,
-        .Err(_) => .None,
-    }
-}
-
 priv fn json_entries_ids(text: str) -> Result<Vec<u64>, JsonCheckError> {
     let value: std.json.Value = match json_field(text, "entries") {
         .Ok(found) => found,
@@ -290,22 +282,6 @@ priv fn json_entries_contains_id(text: str, target: u64) -> Result<bool, JsonChe
         .Err(error) => return .Err(error),
     }
     .Ok(ids.contains(target))
-}
-
-priv fn json_assert_entries_at_least(text: str, minimum: u64) -> Result<(), JsonCheckError> {
-    let count: u64 = match json_entries_len(text) {
-        .Ok(value) => value,
-        .Err(error) => return .Err(error),
-    }
-    if count >= minimum {
-        .Ok(())
-    } else {
-        .Err(JsonCheckError.Mismatch {
-            field: "entries"
-            expected: ">= ${minimum}"
-            actual: "${count}"
-        })
-    }
 }
 
 priv fn json_assert_entries_empty(text: str) -> Result<(), JsonCheckError> {

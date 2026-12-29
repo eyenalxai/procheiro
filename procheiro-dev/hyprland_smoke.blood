@@ -8,10 +8,6 @@ priv fn cmd_live_hyprland_smoke() -> u8 needs {
     std.sys.Fs,
     std.sys.Process,
     std.sys.Clock,
-    std.sys.Random,
-    std.sys.Net,
-    std.sys.Unix,
-    std.sys.Poll,
     std.sys.Signals,
     std.os.Libc,
     PosixFs,
@@ -98,7 +94,7 @@ priv fn cmd_live_hyprland_smoke() -> u8 needs {
         say_err("live smoke skipped: host clipboard has no readable selection")
         return 0u8
     }
-    let mime_opt: Option<str> = clipboard_supported_mime(before_types.clone())
+    let mime_opt: Option<str> = clipboard_supported_mime(before_types)
     let .Some(mime) = mime_opt else {
         say_err("live smoke skipped: host selection has no supported MIME offer")
         return 0u8
@@ -106,7 +102,7 @@ priv fn cmd_live_hyprland_smoke() -> u8 needs {
     let before_bin: str = std.path.join(tmp, "before.bin")
     let paste_err: str = std.path.join(tmp, "paste.err")
     let before_rc: u8 = match live_wl_paste_to_file(
-        .Some(mime.clone()), before_bin.clone(), paste_err.clone(), 10_000_000_000u64, watcher, mut stop,
+        .Some(mime.clone()), before_bin, paste_err, 10_000_000_000u64, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
@@ -121,7 +117,7 @@ priv fn cmd_live_hyprland_smoke() -> u8 needs {
         say_err("live smoke skipped: host clipboard is not readable as ${mime}")
         return 0u8
     }
-    let before_size: u64 = match stat_follow_os_optional(std.path.OsPath.from_str(before_bin.clone())) {
+    let before_size: u64 = match stat_follow_os_optional(std.path.OsPath.from_str(before_bin)) {
         .Ok(.Some(stat)) => stat.len,
         .Ok(.None) => 0u64,
         .Err(_) => 0u64,
@@ -135,7 +131,7 @@ priv fn cmd_live_hyprland_smoke() -> u8 needs {
     let capture_log: str = std.path.join(tmp, "capture.log")
     let harness_env: Vec<str> = host_env_with_overrides([("PROCHEIRO_HARNESS_MODE", "1")])
     let capture_cmd: std.sys.Command = make_command(
-        bin.clone(),
+        bin,
         [
             "capture",
             "--protocol",
@@ -150,7 +146,7 @@ priv fn cmd_live_hyprland_smoke() -> u8 needs {
     )
     capture_cmd.env = .Some(harness_env)
     let capture_rc: u8 = match live_run_merged(
-        capture_cmd, capture_log.clone(), 30_000_000_000u64, watcher, mut stop,
+        capture_cmd, capture_log, 30_000_000_000u64, watcher, mut stop,
     ) {
         .Ok(code) => code,
         .Err(error) => {
@@ -167,12 +163,12 @@ priv fn cmd_live_hyprland_smoke() -> u8 needs {
         return 1u8
     }
     let capture_text: str = live_read_text_or_empty(capture_log);
-    say(capture_text.clone())
+    say(capture_text)
     if !capture_text.contains("connected protocol=ext-data-control-v1") {
         say_err("live smoke did not prefer ext-data-control-v1")
         return 1u8
     }
-    match files_equal(before_bin.clone(), captured_bin) {
+    match files_equal(before_bin, captured_bin) {
         .Ok(true) => (),
         .Ok(false) => {
             say_err("live smoke captured bytes differ from the host selection")
@@ -186,7 +182,7 @@ priv fn cmd_live_hyprland_smoke() -> u8 needs {
 
     let after_bin: str = std.path.join(tmp, "after.bin")
     let after_rc: u8 = match live_wl_paste_to_file(
-        .Some(mime.clone()), after_bin.clone(), paste_err, 10_000_000_000u64, watcher, mut stop,
+        .Some(mime.clone()), after_bin, paste_err, 10_000_000_000u64, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {

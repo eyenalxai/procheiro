@@ -63,9 +63,6 @@ priv fn cmd_live() -> u8 needs {
     std.sys.Process,
     std.sys.Clock,
     std.sys.Random,
-    std.sys.Net,
-    std.sys.Unix,
-    std.sys.Poll,
     std.sys.Signals,
     std.os.Libc,
     PosixFs,
@@ -107,18 +104,34 @@ priv fn cmd_live() -> u8 needs {
         },
     }
     let (work, dirs, config_before) = created
-    defer live_cleanup(LiveServerTracker {}, work.clone())
+    defer live_cleanup(LiveServerTracker {}, work)
 
-    let bin: str = match live_prepare_procheiro_binary(prereqs.clone(), work.clone(), watcher, mut stop) {
+    let bin: str = match live_prepare_procheiro_binary(prereqs, work, watcher, mut stop) {
         .Ok(value) => value,
         .Err(code) => return code,
     }
 
-    let socket_path: str = std.path.join(std.path.join(dirs.run, "procheiro"), "procheiro.sock")
+    let fake_runtime_dir: str = std.path.join(dirs.run, "procheiro")
+    match try live_make_private_dir(fake_runtime_dir) {
+        .Ok(_) => (),
+        .Err(error) => {
+            say_err("cannot create fake daemon runtime directory: ${std.sys.IoKind.message(error.kind)}")
+            return 1u8
+        },
+    }
+    match copy_host_omarchy_theme(dirs.state) {
+        .Ok(_) => (),
+        .Err(message) => {
+            say_err(message)
+            return 1u8
+        },
+    }
+
+    let socket_path: str = std.path.join(fake_runtime_dir, "procheiro.sock")
     let fake_log: str = std.path.join(work, "fake.log")
     let fake_out: str = std.path.join(work, "fake.out")
     let fake_spawn: Result<std.sys.IoChild, std.sys.IoError> = live_spawn_redirect_host(
-        prereqs.dev_bin.clone(),
+        prereqs.dev_bin,
         ["fake-daemon", socket_path.clone(), fake_log.clone()],
         fake_out,
         true,
@@ -148,13 +161,13 @@ priv fn cmd_live() -> u8 needs {
         },
     }
 
-    let picker_env: Vec<str> = live_picker_trace_env(dirs, wayland_abs.clone())
+    let picker_env: Vec<str> = live_picker_trace_env(dirs, wayland_abs)
 
     // Session 1: type a query, refresh on the Changed event, copy selected entry.
     let copy_out: str = std.path.join(work, "copy.out")
     let copy_err: str = std.path.join(work, "copy.err")
     let copy_spawn: Result<std.sys.IoChild, std.sys.IoError> = live_spawn_picker(
-        bin.clone(), picker_env.clone(), copy_out, copy_err.clone(),
+        bin, picker_env, copy_out, copy_err,
     )
     let copy_child: std.sys.IoChild = match copy_spawn {
         .Ok(child) => child,
@@ -170,7 +183,7 @@ priv fn cmd_live() -> u8 needs {
         .Ok(.Ready) => (),
         .Ok(.Stopped) => return live_stop_code_or(watcher, mut stop, 1u8),
         .Ok(.Exited) | .Ok(.TimedOut) => {
-            print_log_file(copy_err.clone())
+            print_log_file(copy_err)
             say_err("picker layer did not appear")
             return 1u8
         },
@@ -181,7 +194,7 @@ priv fn cmd_live() -> u8 needs {
     }
     std.time.sleep(std.time.millis(400i64))
     if !process_alive(copy_pid) {
-        print_log_file(copy_err.clone())
+        print_log_file(copy_err)
         say_err("picker exited before typing")
         return 1u8
     }
@@ -208,7 +221,7 @@ priv fn cmd_live() -> u8 needs {
         },
     }
     let first_count: Option<u64> = match live_wait_json_field_count(
-        fake_log.clone(),
+        fake_log,
         "received.command.search.query",
         "git",
         1u64,
@@ -227,12 +240,12 @@ priv fn cmd_live() -> u8 needs {
         if live_check_stop_before(watcher, mut stop) is .Some(code) {
             return code
         }
-        print_log_file(fake_log.clone())
+        print_log_file(fake_log)
         say_err("typed query did not reach search")
         return 1u8
     }
     let second_count: Option<u64> = match live_wait_json_field_count(
-        fake_log.clone(),
+        fake_log,
         "received.command.search.query",
         "git",
         2u64,
@@ -251,12 +264,12 @@ priv fn cmd_live() -> u8 needs {
         if live_check_stop_before(watcher, mut stop) is .Some(code) {
             return code
         }
-        print_log_file(fake_log.clone())
+        print_log_file(fake_log)
         say_err("Changed event did not refresh search")
         return 1u8
     }
     if !process_alive(copy_pid) {
-        print_log_file(copy_err.clone())
+        print_log_file(copy_err)
         say_err("picker exited before copy")
         return 1u8
     }
@@ -283,7 +296,7 @@ priv fn cmd_live() -> u8 needs {
         .Ok(.Ready) => (),
         .Ok(.Stopped) => return live_stop_code_or(watcher, mut stop, 1u8),
         .Ok(.Exited) | .Ok(.TimedOut) => {
-            print_log_file(copy_err.clone())
+            print_log_file(copy_err)
             say_err("picker did not close")
             return 1u8
         },
@@ -292,20 +305,20 @@ priv fn cmd_live() -> u8 needs {
             return 1u8
         },
     }
-    let log_text: str = live_read_text_or_empty(fake_log.clone())
-    let copy_text: str = live_read_text_or_empty(copy_err.clone())
+    let log_text: str = live_read_text_or_empty(fake_log)
+    let copy_text: str = live_read_text_or_empty(copy_err)
     if !log_text.contains("\"copy\": {\"id\": 1") {
-        print_log_file(fake_log.clone())
+        print_log_file(fake_log)
         say_err("Copy command did not target the selected entry")
         return 1u8
     }
-    if !text_has_any_picker_trace(copy_text.clone()) {
-        print_log_file(copy_err.clone())
+    if !text_has_picker_trace_theme(copy_text, "omarchy") {
+        print_log_file(copy_err)
         say_err("layer-shell, Omarchy theme, contrast, font, motion, or logical/physical size trace not active")
         return 1u8
     }
     if !text_has_picker_action(copy_text, "copied") {
-        print_log_file(copy_err.clone())
+        print_log_file(copy_err)
         say_err("picker did not finish copy action")
         return 1u8
     }
@@ -325,7 +338,7 @@ priv fn cmd_live() -> u8 needs {
     let image_out: str = std.path.join(work, "image.out")
     let image_err: str = std.path.join(work, "image.err")
     let image_spawn: Result<std.sys.IoChild, std.sys.IoError> = live_spawn_picker(
-        bin.clone(), picker_env, image_out, image_err.clone(),
+        bin, picker_env, image_out, image_err,
     )
     let image_child: std.sys.IoChild = match image_spawn {
         .Ok(child) => child,
@@ -341,7 +354,7 @@ priv fn cmd_live() -> u8 needs {
         .Ok(.Ready) => (),
         .Ok(.Stopped) => return live_stop_code_or(watcher, mut stop, 1u8),
         .Ok(.Exited) | .Ok(.TimedOut) => {
-            print_log_file(image_err.clone())
+            print_log_file(image_err)
             say_err("picker layer did not appear on image session")
             return 1u8
         },
@@ -369,7 +382,7 @@ priv fn cmd_live() -> u8 needs {
         },
     }
     let ready_wait: LiveWait = match live_wait_file_contains(
-        image_err.clone(), "picker: image ready", 60u64, 100i64, watcher, mut stop,
+        image_err, "picker: image ready", 60u64, 100i64, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
@@ -381,8 +394,8 @@ priv fn cmd_live() -> u8 needs {
         if ready_wait is .Stopped {
             return live_stop_code_or(watcher, mut stop, 1u8)
         }
-        print_log_file(image_err.clone())
-        print_log_file(fake_log.clone())
+        print_log_file(image_err)
+        print_log_file(fake_log)
         say_err("image preview was not decoded and uploaded")
         return 1u8
     }
@@ -401,7 +414,7 @@ priv fn cmd_live() -> u8 needs {
         .Ok(.Ready) => (),
         .Ok(.Stopped) => return live_stop_code_or(watcher, mut stop, 1u8),
         .Ok(.Exited) | .Ok(.TimedOut) => {
-            print_log_file(image_err.clone())
+            print_log_file(image_err)
             say_err("picker did not close")
             return 1u8
         },
@@ -410,9 +423,9 @@ priv fn cmd_live() -> u8 needs {
             return 1u8
         },
     }
-    let image_text: str = live_read_text_or_empty(image_err.clone())
+    let image_text: str = live_read_text_or_empty(image_err)
     if !image_text.contains("image=true") {
-        print_log_file(image_err.clone())
+        print_log_file(image_err)
         say_err("picker did not retain the uploaded image preview")
         return 1u8
     }

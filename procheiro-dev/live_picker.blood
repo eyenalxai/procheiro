@@ -18,8 +18,8 @@ priv fn live_finish_picker(
         .Ok(.Ready) => (),
         .Ok(.Stopped) => return live_stop_code_or(watcher, mut stop, 1u8),
         .Ok(.Exited) | .Ok(.TimedOut) => {
-            print_log_file(err_path.clone())
-            say_err(timeout_message.clone())
+            print_log_file(err_path)
+            say_err(timeout_message)
             return 1u8
         },
         .Err(error) => {
@@ -58,7 +58,7 @@ priv fn live_picker_session_start(
     let out_path: str = std.path.join(work, "${label}.out")
     let err_path: str = std.path.join(work, "${label}.err")
     let spawned: Result<std.sys.IoChild, std.sys.IoError> = live_spawn_picker(
-        bin, env_entries, out_path, err_path.clone(),
+        bin, env_entries, out_path, err_path,
     )
     let child: std.sys.IoChild = match spawned {
         .Ok(value) => value,
@@ -76,7 +76,7 @@ priv fn live_picker_session_start(
             return .Err(stop_code_value)
         },
         .Ok(.Exited) | .Ok(.TimedOut) => {
-            print_log_file(err_path.clone())
+            print_log_file(err_path)
             say_err("picker layer did not appear (${label})")
             live_terminate_child("picker", move child, watcher)
             return .Err(1u8)
@@ -98,9 +98,6 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
     std.sys.Process,
     std.sys.Clock,
     std.sys.Random,
-    std.sys.Net,
-    std.sys.Unix,
-    std.sys.Poll,
     std.sys.Signals,
     std.os.Libc,
     PosixFs,
@@ -153,26 +150,27 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
     }
     let (work, dirs, config_before) = created
     let tracker: LiveServerTracker = LiveServerTracker {}
-    defer live_cleanup(tracker, work.clone())
+    defer live_cleanup(tracker, work)
 
-    let bin: str = match live_prepare_procheiro_binary(prereqs, work.clone(), watcher, mut stop) {
+    let bin: str = match live_prepare_procheiro_binary(prereqs, work, watcher, mut stop) {
         .Ok(value) => value,
         .Err(code) => return code,
     }
+    tracker.binary = bin.clone()
     tracker.touched = true
     live_clear_selection(watcher, mut stop)
     if live_check_stop_before(watcher, mut stop) is .Some(code) {
         return code
     }
-    let cli_env: Vec<str> = live_cli_env(dirs, wayland_abs.clone())
-    let picker_env: Vec<str> = live_picker_trace_env(dirs, wayland_abs.clone())
+    let cli_env: Vec<str> = live_cli_env(dirs, wayland_abs)
+    let picker_env: Vec<str> = live_picker_trace_env(dirs, wayland_abs)
     let socket_path: str = std.path.join(std.path.join(dirs.run, "procheiro"), "procheiro.sock")
 
     // Bootstrap: picker auto-starts the server silently and persists after close.
     let session = match live_picker_session_start(
-        bin.clone(),
-        picker_env.clone(),
-        work.clone(),
+        bin,
+        picker_env,
+        work,
         "bootstrap",
         watcher,
         mut stop,
@@ -183,11 +181,11 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
     let (bootstrap_child, bootstrap_pid, bootstrap_err) = session;
     defer live_terminate_child("picker", move bootstrap_child, watcher)
 
-    match live_wait_socket(socket_path.clone(), 100u64, 50i64, watcher, mut stop) {
+    match live_wait_socket(socket_path, 100u64, 50i64, watcher, mut stop) {
         .Ok(.Ready) => (),
         .Ok(.Stopped) => return live_stop_code_or(watcher, mut stop, 1u8),
         .Ok(.TimedOut) | .Ok(.Exited) => {
-            print_log_file(bootstrap_err.clone())
+            print_log_file(bootstrap_err)
             say_err("picker auto-start did not create the server socket")
             return 1u8
         },
@@ -197,7 +195,7 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
         },
     }
     let server_pid_opt: Option<u64> = live_find_server_pid(
-        bin.clone(), dirs.run.clone(), .Some(dirs.state.clone()),
+        bin, dirs.run, .Some(dirs.state.clone()),
     )
     let .Some(server_pid) = server_pid_opt else {
         say_err("picker auto-start server process not found")
@@ -208,8 +206,8 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
         say_err("picker auto-started socket is not 0600")
         return 1u8
     }
-    if live_read_text_or_empty(bootstrap_err.clone()).contains("Starting background server...") {
-        print_log_file(bootstrap_err.clone())
+    if live_read_text_or_empty(bootstrap_err).contains("Starting background server...") {
+        print_log_file(bootstrap_err)
         say_err("picker printed a CLI startup notice")
         return 1u8
     }
@@ -236,14 +234,14 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
     // Seed unique text and image payloads.
     let text_payload: str = "p21picker${live_nonce()}"
     let text_path: str = std.path.join(work, "text.txt")
-    if !live_write_text_checked(text_path.clone(), text_payload.clone(), "text fixture") {
+    if !live_write_text_checked(text_path, text_payload, "text fixture") {
         return 1u8
     }
     let tiny_path: str = std.path.join(work, "tiny.png")
-    if !live_write_bytes_checked(tiny_path.clone(), procheiro_core.tiny_png_bytes(), "image fixture") {
+    if !live_write_bytes_checked(tiny_path, tiny_png_bytes(), "image fixture") {
         return 1u8
     }
-    let text_bytes: Vec<u8> = std.bytes.of_str(text_payload.clone())
+    let text_bytes: Vec<u8> = std.bytes.of_str(text_payload)
     let text_copy: RunResult = match live_wl_copy_bytes(
         "text/plain;charset=utf-8", false, text_bytes.view_of(), watcher, mut stop,
     ) {
@@ -273,7 +271,7 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
         return 1u8
     }
     let captured: (bool, u64) = match live_wait_status_minimum(
-        bin.clone(), cli_env.clone(), 2u64, 100u64, 50i64, watcher, mut stop,
+        bin, cli_env, 2u64, 100u64, 50i64, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
@@ -291,9 +289,9 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
 
     // Session 1: find the image, fetch its preview, decode/upload, close.
     let session = match live_picker_session_start(
-        bin.clone(),
-        picker_env.clone(),
-        work.clone(),
+        bin,
+        picker_env,
+        work,
         "preview",
         watcher,
         mut stop,
@@ -313,7 +311,7 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
         },
     }
     let image_ready: LiveWait = match live_wait_file_contains(
-        preview_err.clone(), "picker: image ready", 80u64, 50i64, watcher, mut stop,
+        preview_err, "picker: image ready", 80u64, 50i64, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
@@ -325,12 +323,12 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
         return live_stop_code_or(watcher, mut stop, 1u8)
     }
     if !(image_ready is .Ready) || !process_alive(preview_pid) {
-        print_log_file(preview_err.clone())
+        print_log_file(preview_err)
         say_err("picker trace missing: picker: image ready")
         return 1u8
     }
-    if !text_has_any_picker_trace(live_read_text_or_empty(preview_err.clone())) {
-        print_log_file(preview_err.clone())
+    if !text_has_any_picker_trace(live_read_text_or_empty(preview_err)) {
+        print_log_file(preview_err)
         say_err("layer-shell, theme, contrast, font, motion, or logical/physical size trace not active")
         return 1u8
     }
@@ -360,9 +358,9 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
 
     // Session 2: search unique text payload, copy with Enter, verify clipboard.
     let session = match live_picker_session_start(
-        bin.clone(),
-        picker_env.clone(),
-        work.clone(),
+        bin,
+        picker_env,
+        work,
         "search",
         watcher,
         mut stop,
@@ -391,12 +389,12 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
         },
     }
     let finish_search: u8 = live_finish_picker(
-        search_pid, search_err.clone(), "picker did not close", watcher, mut stop,
+        search_pid, search_err, "picker did not close", watcher, mut stop,
     )
     if finish_search != 0u8 {
         return finish_search
     }
-    if !text_has_picker_action(live_read_text_or_empty(search_err.clone()), "copied") {
+    if !text_has_picker_action(live_read_text_or_empty(search_err), "copied") {
         print_log_file(search_err)
         say_err("picker did not report copy action")
         return 1u8
@@ -424,13 +422,18 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
         return 1u8
     }
     let after_copy: RunResult = match live_run_captured_env(
-        bin.clone(), ["status", "--json"], cli_env.clone(), watcher, mut stop,
+        bin, ["status", "--json"], cli_env, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
             report_process_error("cannot run status", error)
             return 1u8
         },
+    }
+    if after_copy.code != 0u8 {
+        live_report_stderr_if_any(after_copy.stderr)
+        say_err("status failed after picker copy: exit ${after_copy.code}")
+        return 1u8
     }
     if !live_json_report(
         "history changed after picker copy",
@@ -441,9 +444,9 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
 
     // Session 3: pin selected text entry with Ctrl+P.
     let session = match live_picker_session_start(
-        bin.clone(),
-        picker_env.clone(),
-        work.clone(),
+        bin,
+        picker_env,
+        work,
         "pin",
         watcher,
         mut stop,
@@ -473,14 +476,14 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
     }
     std.time.sleep(std.time.millis(500i64))
     if !process_alive(pin_pid) {
-        print_log_file(pin_err.clone())
+        print_log_file(pin_err)
         say_err("picker did not close")
         return 1u8
     }
     let pin_search: RunResult = match live_run_captured_env(
-        bin.clone(),
+        bin,
         ["search", text_payload.clone(), "--json"],
-        cli_env.clone(),
+        cli_env,
         watcher,
         mut stop,
     ) {
@@ -490,9 +493,17 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
             return 1u8
         },
     }
-    let pin_count: u64 = match json_entries_len(pin_search.stdout.clone()) {
+    if pin_search.code != 0u8 {
+        live_report_stderr_if_any(pin_search.stderr)
+        say_err("pinned search failed: exit ${pin_search.code}")
+        return 1u8
+    }
+    let pin_count: u64 = match json_entries_len(pin_search.stdout) {
         .Ok(value) => value,
-        .Err(_) => 0u64,
+        .Err(error) => {
+            say_err("pinned search JSON invalid: ${json_check_error_cause(error)}")
+            return 1u8
+        },
     }
     if pin_count == 0u64 {
         say_err("pinned search returned no entries")
@@ -530,9 +541,9 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
 
     // Session 4: delete pinned entry with Delete.
     let session = match live_picker_session_start(
-        bin.clone(),
-        picker_env.clone(),
-        work.clone(),
+        bin,
+        picker_env,
+        work,
         "delete",
         watcher,
         mut stop,
@@ -562,14 +573,14 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
     }
     std.time.sleep(std.time.millis(500i64))
     if !process_alive(delete_pid) {
-        print_log_file(delete_err.clone())
+        print_log_file(delete_err)
         say_err("picker did not close")
         return 1u8
     }
     let delete_search: RunResult = match live_run_captured_env(
-        bin.clone(),
+        bin,
         ["search", text_payload.clone(), "--json"],
-        cli_env.clone(),
+        cli_env,
         watcher,
         mut stop,
     ) {
@@ -578,6 +589,11 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
             report_process_error("cannot run search", error)
             return 1u8
         },
+    }
+    if delete_search.code != 0u8 {
+        live_report_stderr_if_any(delete_search.stderr)
+        say_err("delete search failed: exit ${delete_search.code}")
+        return 1u8
     }
     if !live_json_report(
         "picker Delete did not delete the selected entry",
@@ -609,7 +625,7 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
         return finish_delete
     }
 
-    if !live_stop_server(tracker.server_pid, dirs.run.clone()) {
+    if !live_stop_server(tracker.server_pid, dirs.run) {
         return 1u8
     }
     tracker.server_pid = 0u64
@@ -631,7 +647,7 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
         }
     }
     let blocked_state: str = std.path.join(fail_state, "procheiro")
-    if !live_write_text_checked(blocked_state.clone(), "not a directory", "blocked state fixture") {
+    if !live_write_text_checked(blocked_state, "not a directory", "blocked state fixture") {
         return 1u8
     }
     if !live_chmod_checked(blocked_state, 0o200u32, "blocked state fixture") {
@@ -644,11 +660,11 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
         home: fail_home.clone(),
         cache: fail_cache.clone(),
     }
-    let fail_env: Vec<str> = live_picker_trace_env(fail_dirs, wayland_abs.clone())
+    let fail_env: Vec<str> = live_picker_trace_env(fail_dirs, wayland_abs)
     let fail_out: str = std.path.join(work, "fail.out")
     let fail_err: str = std.path.join(work, "fail.err")
     let fail_spawn: Result<std.sys.IoChild, std.sys.IoError> = live_spawn_picker(
-        bin.clone(), fail_env, fail_out, fail_err.clone(),
+        bin, fail_env, fail_out, fail_err,
     )
     let fail_child: std.sys.IoChild = match fail_spawn {
         .Ok(child) => child,
@@ -663,7 +679,7 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
         .Ok(.Ready) => (),
         .Ok(.Stopped) => return live_stop_code_or(watcher, mut stop, 1u8),
         .Ok(.Exited) | .Ok(.TimedOut) => {
-            print_log_file(fail_err.clone())
+            print_log_file(fail_err)
             say_err("picker layer did not appear on startup failure")
             return 1u8
         },
@@ -673,7 +689,7 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
         },
     }
     let unavailable_wait: LiveWait = match live_wait_file_contains(
-        fail_err.clone(), "picker: daemon unavailable reason=", 80u64, 50i64, watcher, mut stop,
+        fail_err, "picker: daemon unavailable reason=", 80u64, 50i64, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
@@ -684,19 +700,19 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
     if unavailable_wait is .Stopped {
         return live_stop_code_or(watcher, mut stop, 1u8)
     }
-    let fail_text: str = live_read_text_or_empty(fail_err.clone())
+    let fail_text: str = live_read_text_or_empty(fail_err)
     if !fail_text.contains("picker: daemon unavailable reason=background server failed to start:") {
-        print_log_file(fail_err.clone())
+        print_log_file(fail_err)
         say_err("picker did not surface the startup failure reason")
         return 1u8
     }
     if !fail_text.contains("state directory is unavailable") {
-        print_log_file(fail_err.clone())
+        print_log_file(fail_err)
         say_err("picker startup failure reason missing server detail")
         return 1u8
     }
     if fail_text.contains("Starting background server...") {
-        print_log_file(fail_err.clone())
+        print_log_file(fail_err)
         say_err("picker startup failure printed a CLI startup notice")
         return 1u8
     }
@@ -715,7 +731,7 @@ priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
     if finish_fail != 0u8 {
         return finish_fail
     }
-    if live_server_pids(bin.clone(), fail_run.clone(), .Some(fail_state.clone())).len() != 0u64 {
+    if live_server_pids(bin, fail_run, .Some(fail_state.clone())).len() != 0u64 {
         say_err("picker failure left a server process")
         return 1u8
     }

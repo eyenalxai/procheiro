@@ -32,7 +32,7 @@ test "fake daemon fixtures keep ids, kinds, previews, and pinned state" {
     assert entries[3u64].id == 4u64
     assert entries[3u64].preview == "git rebase -i origin/main"
     assert entries[3u64].app_id == .Some("foot")
-    assert procheiro_core.TINY_PNG_BASE64.starts_with("iVBORw0KGgo")
+    assert TINY_PNG_BASE64.starts_with("iVBORw0KGgo")
 }
 
 test "fake daemon search applies typed filters, negation, and fixture order" {

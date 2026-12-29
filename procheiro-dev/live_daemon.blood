@@ -15,9 +15,6 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
     std.sys.Process,
     std.sys.Clock,
     std.sys.Random,
-    std.sys.Net,
-    std.sys.Unix,
-    std.sys.Poll,
     std.sys.Signals,
     std.os.Libc,
     PosixFs,
@@ -70,13 +67,14 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
     }
     let (work, dirs, config_before) = created
     let tracker: LiveServerTracker = LiveServerTracker {}
-    defer live_cleanup(tracker, work.clone())
+    defer live_cleanup(tracker, work)
 
-    let bin: str = match live_prepare_procheiro_binary(prereqs, work.clone(), watcher, mut stop) {
+    let bin: str = match live_prepare_procheiro_binary(prereqs, work, watcher, mut stop) {
         .Ok(value) => value,
         .Err(code) => return code,
     }
-    let cli_env: Vec<str> = live_cli_env(dirs, wayland_abs.clone())
+    tracker.binary = bin.clone()
+    let cli_env: Vec<str> = live_cli_env(dirs, wayland_abs)
     let socket_path: str = std.path.join(std.path.join(dirs.run, "procheiro"), "procheiro.sock")
 
     // First use with no server: human status auto-starts and prints one notice.
@@ -86,7 +84,7 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
         return code
     }
     let status_human: RunResult = match live_run_captured_env(
-        bin.clone(), ["status"], cli_env.clone(), watcher, mut stop,
+        bin, ["status"], cli_env, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
@@ -100,7 +98,7 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
         return 1u8
     }
     if !status_human.stdout.contains("daemon_version: 0.3.0") {
-        say(status_human.stdout.clone())
+        say(status_human.stdout)
         say_err("first-use status output missing daemon version")
         return 1u8
     }
@@ -109,7 +107,7 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
         say_err("first-use human status did not print exactly one startup notice")
         return 1u8
     }
-    match live_wait_socket(socket_path.clone(), 100u64, 50i64, watcher, mut stop) {
+    match live_wait_socket(socket_path, 100u64, 50i64, watcher, mut stop) {
         .Ok(.Ready) => (),
         .Ok(.Stopped) => return live_stop_code_or(watcher, mut stop, 1u8),
         .Ok(.TimedOut) | .Ok(.Exited) => {
@@ -122,7 +120,7 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
         },
     }
     let server_pid_opt: Option<u64> = live_find_server_pid(
-        bin.clone(), dirs.run.clone(), .Some(dirs.state.clone()),
+        bin, dirs.run, .Some(dirs.state.clone()),
     )
     let .Some(server_pid) = server_pid_opt else {
         say_err("auto-started server process not found")
@@ -140,7 +138,7 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
 
     // Reuse: JSON status stays silent, valid, and targets the same server.
     let status_json: RunResult = match live_run_captured_env(
-        bin.clone(), ["status", "--json"], cli_env.clone(), watcher, mut stop,
+        bin, ["status", "--json"], cli_env, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
@@ -176,19 +174,19 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
         return 1u8
     }
     let reused_pid: Option<u64> = live_find_server_pid(
-        bin.clone(), dirs.run.clone(), .Some(dirs.state.clone()),
+        bin, dirs.run, .Some(dirs.state.clone()),
     )
     if reused_pid != .Some(server_pid) {
         say_err("reuse started a different server")
         return 1u8
     }
-    if live_server_pids(bin.clone(), dirs.run.clone(), .Some(dirs.state.clone())).len() != 1u64 {
+    if live_server_pids(bin, dirs.run, .Some(dirs.state.clone())).len() != 1u64 {
         say_err("expected exactly one server after reuse")
         return 1u8
     }
 
     let doctor_result: RunResult = match live_run_captured_env(
-        bin.clone(), ["doctor"], cli_env.clone(), watcher, mut stop,
+        bin, ["doctor"], cli_env, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
@@ -201,25 +199,29 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
         say_err("doctor printed unexpected stderr while reusing the server")
         return 1u8
     }
+    if doctor_result.code != 0u8 {
+        say_err("doctor failed while reusing the server: exit ${doctor_result.code}")
+        return 1u8
+    }
     if !doctor_result.stdout.contains("PASS database:") {
-        say_err(doctor_result.stdout.clone())
+        say_err(doctor_result.stdout)
         say_err("doctor database check failed")
         return 1u8
     }
     if !doctor_result.stdout.contains("PASS wayland:") {
-        say_err(doctor_result.stdout.clone())
+        say_err(doctor_result.stdout)
         say_err("doctor wayland check failed")
         return 1u8
     }
     if !doctor_result.stdout.contains("doctor: all checks passed") {
-        say_err(doctor_result.stdout.clone())
+        say_err(doctor_result.stdout)
         say_err("doctor failed")
         return 1u8
     }
 
     // A second foreground serve fails against the lock and leaves the server intact.
     let second_serve: RunResult = match live_run_captured_env(
-        bin.clone(), ["serve"], cli_env.clone(), watcher, mut stop,
+        bin, ["serve"], cli_env, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
@@ -236,16 +238,16 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
         say_err("second serve did not report the lock holder")
         return 1u8
     }
-    if live_find_server_pid(bin.clone(), dirs.run.clone(), .Some(dirs.state.clone())) != .Some(server_pid) {
+    if live_find_server_pid(bin, dirs.run, .Some(dirs.state.clone())) != .Some(server_pid) {
         say_err("second serve replaced the running server")
         return 1u8
     }
-    if live_server_pids(bin.clone(), dirs.run.clone(), .Some(dirs.state.clone())).len() != 1u64 {
+    if live_server_pids(bin, dirs.run, .Some(dirs.state.clone())).len() != 1u64 {
         say_err("serve spawned another server")
         return 1u8
     }
     let after_serve: RunResult = match live_run_captured_env(
-        bin.clone(), ["status", "--json"], cli_env.clone(), watcher, mut stop,
+        bin, ["status", "--json"], cli_env, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
@@ -265,14 +267,14 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
 
     let payload: str = "procheiro-live-${live_nonce()}"
     let payload_path: str = std.path.join(work, "payload.txt")
-    match try write_text_file(payload_path.clone(), payload.clone()) {
+    match try write_text_file(payload_path, payload) {
         .Ok(_) => (),
         .Err(error) => {
             say_err("cannot write payload fixture: ${std.text.show(error)}")
             return 1u8
         },
     }
-    let payload_bytes: Vec<u8> = std.bytes.of_str(payload.clone())
+    let payload_bytes: Vec<u8> = std.bytes.of_str(payload)
     tracker.touched = true
     let copy_text: RunResult = match live_wl_copy_bytes(
         "text/plain;charset=utf-8",
@@ -293,11 +295,11 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
     }
 
     let found_id_opt: Option<u64> = match live_wait_search_id(
-        bin.clone(), cli_env.clone(), payload.clone(), 100u64, 50i64, watcher, mut stop,
+        bin, cli_env, payload, 100u64, 50i64, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
-            report_process_error("cannot poll CLI search", error)
+            live_report_search_poll_error(error)
             return 1u8
         },
     }
@@ -310,7 +312,7 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
     }
 
     let list_result: RunResult = match live_run_captured_env(
-        bin.clone(), ["list", "--json"], cli_env.clone(), watcher, mut stop,
+        bin, ["list", "--json"], cli_env, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
@@ -338,9 +340,9 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
     }
 
     let copy_result: RunResult = match live_run_captured_env(
-        bin.clone(),
+        bin,
         ["copy", "${found_id}", "--json"],
-        cli_env.clone(),
+        cli_env,
         watcher,
         mut stop,
     ) {
@@ -393,7 +395,7 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
     }
 
     let status_after_copy: RunResult = match live_run_captured_env(
-        bin.clone(), ["status", "--json"], cli_env.clone(), watcher, mut stop,
+        bin, ["status", "--json"], cli_env, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
@@ -407,13 +409,13 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
     }
     if !live_json_report(
         "history was not intact after copy",
-        json_assert_status_entries_at_least(status_after_copy.stdout.clone(), 1u64),
+        json_assert_status_entries_at_least(status_after_copy.stdout, 1u64),
     ) {
         return 1u8
     }
     if !live_json_report(
         "unexpected daemon version",
-        json_assert_str_field(status_after_copy.stdout.clone(), "daemon_version", "0.3.0"),
+        json_assert_str_field(status_after_copy.stdout, "daemon_version", "0.3.0"),
     ) {
         return 1u8
     }
@@ -425,7 +427,7 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
     }
 
     let clear_result: RunResult = match live_run_captured_env(
-        bin.clone(), ["clear", "--json"], cli_env.clone(), watcher, mut stop,
+        bin, ["clear", "--json"], cli_env, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
@@ -439,13 +441,13 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
     }
     if !live_json_report(
         "entries remain after clear",
-        json_assert_u64_field(clear_result.stdout.clone(), "entries_remaining", 0u64),
+        json_assert_u64_field(clear_result.stdout, "entries_remaining", 0u64),
     ) {
         return 1u8
     }
     if !live_json_report(
         "bytes remain after clear",
-        json_assert_u64_field(clear_result.stdout.clone(), "bytes_remaining", 0u64),
+        json_assert_u64_field(clear_result.stdout, "bytes_remaining", 0u64),
     ) {
         return 1u8
     }
@@ -477,7 +479,7 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
 
     // Sensitive offers must not be persisted.
     let secret_payload: str = "p21secret${live_nonce()}"
-    let secret_bytes: Vec<u8> = std.bytes.of_str(secret_payload.clone())
+    let secret_bytes: Vec<u8> = std.bytes.of_str(secret_payload)
     let sensitive_copy: RunResult = match live_wl_copy_bytes(
         "text/plain;charset=utf-8",
         true,
@@ -500,9 +502,9 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
         return code
     }
     let secret_search: RunResult = match live_run_captured_env(
-        bin.clone(),
+        bin,
         ["search", secret_payload.clone(), "--json"],
-        cli_env.clone(),
+        cli_env,
         watcher,
         mut stop,
     ) {
@@ -523,7 +525,7 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
         return 1u8
     }
     let status_after_secret: RunResult = match live_run_captured_env(
-        bin.clone(), ["status", "--json"], cli_env.clone(), watcher, mut stop,
+        bin, ["status", "--json"], cli_env, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
@@ -543,7 +545,7 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
     }
 
     // Graceful SIGTERM shutdown: state remains, socket/lock removed.
-    if !live_stop_server(tracker.server_pid, dirs.run.clone()) {
+    if !live_stop_server(tracker.server_pid, dirs.run) {
         return 1u8
     }
     tracker.server_pid = 0u64
@@ -552,7 +554,9 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
         return 1u8
     }
 
-    // Concurrent fresh JSON starts converge on one server.
+    // Concurrent fresh JSON starts converge on one server. Cleanup scans every
+    // run directory under the workspace, so failure before PID discovery still
+    // stops any auto-started server.
     let crun: str = std.path.join(work, "concurrent/run")
     let cstate: str = std.path.join(work, "concurrent/state")
     let cconfig: str = std.path.join(work, "concurrent/config")
@@ -575,15 +579,15 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
         home: chome.clone(),
         cache: ccache.clone(),
     }
-    let cenv: Vec<str> = live_cli_env(concurrent_dirs, wayland_abs.clone())
+    let cenv: Vec<str> = live_cli_env(concurrent_dirs, wayland_abs)
     let c1_out: str = std.path.join(work, "c1.json")
     let c1_err: str = std.path.join(work, "c1.err")
     let c2_out: str = std.path.join(work, "c2.json")
     let c2_err: str = std.path.join(work, "c2.err")
-    let c1_cmd: std.sys.Command = make_command(bin.clone(), ["status", "--json"])
+    let c1_cmd: std.sys.Command = make_command(bin, ["status", "--json"])
     c1_cmd.env = .Some(cenv.clone())
     let c1_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_redirect(
-        c1_cmd, c1_out.clone(), .Separate, c1_err.clone(),
+        c1_cmd, c1_out, .Separate, c1_err,
     )
     let c1_child: std.sys.IoChild = match c1_spawn {
         .Ok(child) => child,
@@ -592,10 +596,10 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
             return 1u8
         },
     }
-    let c2_cmd: std.sys.Command = make_command(bin.clone(), ["status", "--json"])
+    let c2_cmd: std.sys.Command = make_command(bin, ["status", "--json"])
     c2_cmd.env = .Some(cenv.clone())
     let c2_spawn: Result<std.sys.IoChild, std.sys.IoError> = spawn_redirect(
-        c2_cmd, c2_out.clone(), .Separate, c2_err.clone(),
+        c2_cmd, c2_out, .Separate, c2_err,
     )
     let c2_child: std.sys.IoChild = match c2_spawn {
         .Ok(child) => child,
@@ -633,11 +637,11 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
         say_err("second concurrent client failed: ${rc2}")
         return 1u8
     }
-    let c1_err_text: str = live_read_text_or_empty(c1_err.clone())
-    let c2_err_text: str = live_read_text_or_empty(c2_err.clone())
+    let c1_err_text: str = live_read_text_or_empty(c1_err)
+    let c2_err_text: str = live_read_text_or_empty(c2_err)
     if !c1_err_text.is_empty() || !c2_err_text.is_empty() {
-        live_report_stderr_if_any(c1_err_text.clone())
-        live_report_stderr_if_any(c2_err_text.clone())
+        live_report_stderr_if_any(c1_err_text)
+        live_report_stderr_if_any(c2_err_text)
         say_err("JSON auto-start printed a human notice")
         return 1u8
     }
@@ -645,7 +649,7 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
         let text: str = live_read_text_or_empty(path)
         if !live_json_report(
             "concurrent client got wrong daemon",
-            json_assert_str_field(text.clone(), "daemon_version", "0.3.0"),
+            json_assert_str_field(text, "daemon_version", "0.3.0"),
         ) {
             return 1u8
         }
@@ -657,14 +661,14 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
         }
     }
     let extra_pid_opt: Option<u64> = live_find_server_pid(
-        bin.clone(), crun.clone(), .Some(cstate.clone()),
+        bin, crun, .Some(cstate.clone()),
     )
     let .Some(extra_pid) = extra_pid_opt else {
         say_err("concurrent auto-start did not leave a server")
         return 1u8
     }
     tracker.extra_server_pid = extra_pid
-    if live_server_pids(bin.clone(), crun.clone(), .Some(cstate.clone())).len() != 1u64 {
+    if live_server_pids(bin, crun, .Some(cstate.clone())).len() != 1u64 {
         say_err("concurrent fresh starts left duplicate servers")
         return 1u8
     }
@@ -686,7 +690,7 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
         }
     }
     let blocked_state: str = std.path.join(fstate, "procheiro")
-    match try write_text_file(blocked_state.clone(), "not a directory") {
+    match try write_text_file(blocked_state, "not a directory") {
         .Ok(_) => (),
         .Err(error) => {
             say_err("cannot write blocked state fixture: ${std.text.show(error)}")
@@ -707,10 +711,10 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
         home: fhome.clone(),
         cache: fcache.clone(),
     }
-    let fenv: Vec<str> = live_cli_env(fail_dirs, wayland_abs.clone())
+    let fenv: Vec<str> = live_cli_env(fail_dirs, wayland_abs)
     let fail_started: u64 = std.sys.Clock.now()
     let fail_json: RunResult = match live_run_captured_env(
-        bin.clone(), ["status", "--json"], fenv.clone(), watcher, mut stop,
+        bin, ["status", "--json"], fenv, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
@@ -741,7 +745,7 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
     }
     if !live_json_report(
         "startup failure JSON request failed",
-        json_assert_str_field(fail_raw.clone(), "code", "daemon_unavailable"),
+        json_assert_str_field(fail_raw, "code", "daemon_unavailable"),
     ) {
         return 1u8
     }
@@ -765,7 +769,7 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
         return 1u8
     }
     let fail_human: RunResult = match live_run_captured_env(
-        bin.clone(), ["status"], fenv.clone(), watcher, mut stop,
+        bin, ["status"], fenv, watcher, mut stop,
     ) {
         .Ok(value) => value,
         .Err(error) => {
@@ -794,12 +798,12 @@ priv fn cmd_live_daemon_smoke() -> u8 needs {
         say_err("human startup failure missing bounded reason")
         return 1u8
     }
-    if live_server_pids(bin.clone(), frun.clone(), .Some(fstate.clone())).len() != 0u64 {
+    if live_server_pids(bin, frun, .Some(fstate.clone())).len() != 0u64 {
         say_err("failed startup left a server process")
         return 1u8
     }
 
-    if !live_stop_server(tracker.extra_server_pid, crun.clone()) {
+    if !live_stop_server(tracker.extra_server_pid, crun) {
         return 1u8
     }
     tracker.extra_server_pid = 0u64

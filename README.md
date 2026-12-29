@@ -58,7 +58,7 @@ host's nixpkgs 26.11 revision and Blood v0.0.24 source commit
   package, apps, or dev shell.
 - `nix build`: the single `procheiro` binary at `result/bin/procheiro`.
 - `nix flake check`: safe headless checks: the root workspace (`procheiro-core`,
-  `procheiro-wayland`, `procheiro-compositor`, `procheiro-dev`; 160 tests)
+  `procheiro-wayland`, `procheiro-compositor`, `procheiro-dev`; 163 tests)
   through `blood check`, `blood test`, and `blood lint`, plus isolated
   `procheiro` and `procheiro-compositor` package checks (256 + 6 tests) via
   `procheiro-dev build --check`, never the live Hyprland or clipboard smokes.
@@ -157,9 +157,12 @@ Blood FFI Wayland data-control client.
 
 `procheiro-dev` subcommands are `check`, `build`, `gallery`, `headless`,
 `preview`, `live`, `live-daemon-smoke`, `live-picker-daemon-smoke`,
-`live-hyprland-smoke`, `acceptance`, and `fake-daemon`. Only the live and
-acceptance subcommands open a visible layer on Hyprland or take keyboard focus;
-`acceptance` also uses the real clipboard and clears it on exit. `procheiro-dev`
+`live-hyprland-smoke`, `acceptance`, and `fake-daemon`. `live`,
+`live-picker-daemon-smoke`, and `acceptance` open a visible picker layer on
+Hyprland and take keyboard focus; `acceptance` and `live-picker-daemon-smoke`
+use the real clipboard and clear the test payload on exit. `live-daemon-smoke`
+opens no layer but uses and clears the real clipboard;
+`live-hyprland-smoke` only reads the host selection for comparison. `procheiro-dev`
 removes its temporary workspaces on exit or signal. A fresh copy of this
 repository builds with the same flake and tool commands.
 
@@ -575,9 +578,11 @@ On success it prints one line starting with `acceptance ok:`.
 
 ### Live smoke subcommands
 
-These subcommands intentionally open the picker layer on the live Hyprland
-output and take keyboard focus; use the windowless previews below for visual
-inspection.
+`procheiro-dev live`, `live-picker-daemon-smoke`, and `acceptance` intentionally
+open the picker layer on the live Hyprland output and take keyboard focus;
+`live-daemon-smoke` opens no layer but uses and clears the real clipboard;
+`live-hyprland-smoke` is read-only host selection capture and writes nothing.
+Use the windowless previews below for visual inspection.
 
 ```sh
 procheiro-dev live-daemon-smoke
@@ -587,35 +592,41 @@ procheiro-dev live-hyprland-smoke
 ```
 
 - `procheiro-dev live-daemon-smoke` requires `hyprctl`, `wl-copy`, `wl-paste`,
-  `WAYLAND_DISPLAY`, and `XDG_RUNTIME_DIR`; builds `procheiro` unless
-  `PROCHEIRO_BIN` is supplied (the build needs `blood`, `BLOOD_SRC`, `BLOOD_CC`,
-  and `procheiro-dev` on `PATH` or `PROCHEIRO_DEV_BIN`). With no pre-started
-  server it exercises first-use human auto-start and its one-line notice, JSON
-  reuse silence, doctor reuse, a second foreground `serve` rejected by the lock
-  without spawning or replacing the server, concurrent fresh JSON starts
-  converging on one server, bounded startup-failure exit `3` with reason (human
-  and JSON), and live capture, CLI search/list/copy/restore, clear, sensitive
-  hint skip, graceful auto-started server shutdown, and host config unchanged.
+  `WAYLAND_DISPLAY`, and `XDG_RUNTIME_DIR`; it opens no picker layer or window
+  but uses the real clipboard and clears the test payload on exit. It builds
+  `procheiro` unless `PROCHEIRO_BIN` is supplied (the build needs `blood`,
+  `BLOOD_SRC`, `BLOOD_CC`, and `procheiro-dev` on `PATH` or
+  `PROCHEIRO_DEV_BIN`). With no pre-started server it exercises first-use human
+  auto-start and its one-line notice, JSON reuse silence, doctor reuse, a second
+  foreground `serve` rejected by the lock without spawning or replacing the
+  server, concurrent fresh JSON starts converging on one server, bounded
+  startup-failure exit `3` with reason (human and JSON), and live capture, CLI
+  search/list/copy/restore, clear, sensitive hint skip, graceful auto-started
+  server shutdown, and host config unchanged.
 - `procheiro-dev live-picker-daemon-smoke` requires `hyprctl`, `wtype`,
   `wl-copy`, `wl-paste`, and `procheiro` build prerequisites (`blood`,
   `BLOOD_SRC`, `BLOOD_CC`, and `procheiro-dev` or `PROCHEIRO_DEV_BIN`) unless
-  `PROCHEIRO_BIN` is supplied. It launches the picker as `procheiro` with no
-  arguments and no pre-started server: verifies the picker auto-starts the
-  server without a CLI notice and the server persists after the picker closes,
-  then covers real server + picker image preview, search+copy, pin, delete,
-  layer cleanup, a startup failure that still opens the picker with a bounded
-  unavailable reason, graceful server shutdown, and host config unchanged.
-- `procheiro-dev live` never touches the real clipboard. It requires
-  `WAYLAND_DISPLAY`, `hyprctl`, `wtype`, and `procheiro-dev` (or
+  `PROCHEIRO_BIN` is supplied. It opens the picker layer and takes keyboard
+  focus, launching the picker as `procheiro` with no arguments and no
+  pre-started server: verifies the picker auto-starts the server without a CLI
+  notice and the server persists after the picker closes, then covers real
+  server + picker image preview, search+copy, pin, delete, layer cleanup, a
+  startup failure that still opens the picker with a bounded unavailable
+  reason, graceful server shutdown, and host config unchanged.
+- `procheiro-dev live` never touches the real clipboard and never writes host
+  configuration. It opens the picker layer and takes keyboard focus. It
+  requires `WAYLAND_DISPLAY`, `hyprctl`, `wtype`, and `procheiro-dev` (or
   `PROCHEIRO_DEV_BIN`) for `fake-daemon`, plus `blood`/`BLOOD_SRC`/`BLOOD_CC`
   unless `PROCHEIRO_BIN` is supplied; a supplied `PROCHEIRO_BIN` must be
-  executable and is preflighted before temporary state is created. It launches
-  `procheiro` with no arguments against a fake server over a temporary Unix
-  socket: typed query, Changed-event refresh, copy, image preview upload, and
-  layer cleanup.
-- `procheiro-dev live-hyprland-smoke` reads the current host selection without
-  writing it, compares captured bytes and offer types, and skips cleanly when
-  the host clipboard has no supported readable selection.
+  executable and is preflighted before temporary state is created. It copies
+  host Omarchy theme tokens into the private state tree and requires the
+  `theme=omarchy` startup trace, then launches `procheiro` with no arguments
+  against a fake server over a temporary Unix socket: typed query, Changed-event
+  refresh, copy, image preview upload, and layer cleanup.
+- `procheiro-dev live-hyprland-smoke` opens no layer or window and is a
+  read-only capture: it reads the current host selection without writing it,
+  compares captured bytes and offer types, and skips cleanly when the host
+  clipboard has no supported readable selection.
 - `procheiro-dev check` (also the default when no subcommand is given) runs
   safe headless checks only and needs `blood`, `BLOOD_SRC`, and `BLOOD_CC`
   (provided by `nix develop`); there is no prebuilt-binary override for

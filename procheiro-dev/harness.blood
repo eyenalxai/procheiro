@@ -11,10 +11,16 @@ priv enum LiveWait {
     Stopped
 }
 
+/// Typed error from polling CLI search results during live harnesses.
+priv enum LiveSearchWaitError {
+    Io { priv error: std.sys.IoError }
+    Json { priv error: JsonCheckError }
+}
+
 /// Per-run process cleanup state for detached servers (auto-started by the CLI).
-@derive(Copy)
 priv struct LiveServerTracker {
     priv touched: bool = false
+    priv binary: str = ""
     priv server_pid: u64 = 0u64
     priv extra_server_pid: u64 = 0u64
 }
@@ -107,6 +113,18 @@ priv fn live_wayland_abs(require_runtime_env: bool) -> Option<str> needs { std.s
     .Some(std.path.join(base, display))
 }
 
+/// Formats a 12-lowercase-hex nonce fallback from wall-clock nanoseconds and pid.
+priv fn live_nonce_fallback(wall_ns: i64, pid: u32) -> str {
+    let wall_bits: u64 = wall_ns.to_u64()
+    let mixed: u64 = (wall_bits & 281474976710655u64) ^ (pid.to_u64() << 32u64)
+    let digits: str = "0123456789abcdef"
+    let out: str = ""
+    for shift in [44u64, 40u64, 36u64, 32u64, 28u64, 24u64, 20u64, 16u64, 12u64, 8u64, 4u64, 0u64] {
+        out.push_byte(digits.byte((mixed >> shift) & 15u64) & 127u8)
+    }
+    out
+}
+
 /// Random 12-hex-character payload suffix equivalent to six random bytes.
 priv fn live_nonce() -> str needs { std.sys.Random, std.sys.Clock, std.sys.Process } {
     let bytes_opt: Option<Vec<u8>> = try {
@@ -119,7 +137,7 @@ priv fn live_nonce() -> str needs { std.sys.Random, std.sys.Clock, std.sys.Proce
         .None => {
             let wall: i64 = std.sys.Clock.wall().ns
             let pid: u32 = std.sys.Process.pid()
-            "p${pid}x${wall}"
+            live_nonce_fallback(wall, pid)
         },
     }
 }
@@ -153,7 +171,7 @@ priv fn snapshot_files_only(mut lines: Vec<str>, path: str) needs { std.sys.Fs }
     let stat_opt: Option<std.sys.Stat> = snapshot_optional_lstat(path)
     let .Some(stat) = stat_opt else { return }
     if stat.kind is std.sys.FileKind.File {
-        snapshot_push(mut lines, path.clone(), stat)
+        snapshot_push(mut lines, path, stat)
         return
     }
     if !(stat.kind is std.sys.FileKind.Dir) {
@@ -179,7 +197,7 @@ priv fn snapshot_all_entries(mut lines: Vec<str>, path: str, include_self: bool)
     let stat_opt: Option<std.sys.Stat> = snapshot_optional_lstat(path)
     let .Some(stat) = stat_opt else { return }
     if include_self {
-        snapshot_push(mut lines, path.clone(), stat)
+        snapshot_push(mut lines, path, stat)
     }
     if !(stat.kind is std.sys.FileKind.Dir) {
         return
@@ -205,10 +223,70 @@ priv fn host_config_snapshot() -> str needs { std.sys.Env, std.sys.Fs } {
     lines.sort()
     let out: str = ""
     for line in lines {
-        out.push(line.clone())
+        out.push(line)
         out.push_byte(10u8)
     }
     out
+}
+
+/// Copies the host Omarchy `colors.toml` and `shell.toml` theme tokens (when
+/// present) into `dest_state_base/omarchy/current/theme` as read-only files so
+/// an isolated picker keeps the host palette. Returns true when a host theme
+/// directory existed.
+priv fn copy_host_omarchy_theme(dest_state_base: str) -> Result<bool, str> needs {
+    std.sys.Env,
+    std.sys.Fs,
+    PosixFs,
+} {
+    let host_home: str = std.sys.Env.var_non_empty("HOME") ?? ""
+    let host_state: str = std.sys.Env.var_non_empty("XDG_STATE_HOME") ?? std.path.join(host_home, ".local/state")
+    let theme_dir: str = std.path.join(host_state, "omarchy/current/theme")
+    if !dir_exists(theme_dir) {
+        return .Ok(false)
+    }
+    let dest_dir: str = std.path.join(dest_state_base, "omarchy/current/theme")
+    let made: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.make_dir_all(dest_dir)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
+    }
+    match made {
+        .Ok(_) => (),
+        .Err(error) => return .Err("cannot create theme state directory: ${std.sys.IoKind.message(error.kind)}"),
+    }
+    for token in ["colors.toml", "shell.toml"] {
+        let source: str = std.path.join(theme_dir, token)
+        if file_exists(source) {
+            let dest: str = std.path.join(dest_dir, token)
+            let copied: Result<u64, std.sys.IoError> = try {
+                .Ok(std.sys.Fs.copy_file(source, dest)?)
+            } catch {
+                std.sys.IoError { kind, path } => if kind is std.sys.IoKind.NotFound {
+                    .Ok(0u64)
+                } else {
+                    .Err(std.sys.io(kind, path))
+                },
+            }
+            match copied {
+                .Ok(_) => (),
+                .Err(error) => return .Err("cannot copy theme token ${token}: ${std.sys.IoKind.message(error.kind)}"),
+            }
+            if file_exists(dest) {
+                let chmod_result: Result<(), std.sys.IoError> = try {
+                    chmod_path(dest, 0o444u32)?
+                    .Ok(())
+                } catch {
+                    std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
+                }
+                match chmod_result {
+                    .Ok(_) => (),
+                    .Err(error) => return .Err("cannot secure theme token ${token}: ${std.sys.IoKind.message(error.kind)}"),
+                }
+            }
+        }
+    }
+    .Ok(true)
 }
 
 priv fn report_snapshot_diff(before: str, after: str) needs { std.sys.Stdio } {
@@ -398,6 +476,62 @@ priv fn proc_server_pids_in(
 priv fn live_server_pids(binary: str, run_dir: str, state_dir: Option<str>) -> Vec<u64> needs { std.sys.Fs } {
     let binary_real: str = live_real_path(binary)
     proc_server_pids_in("/proc", binary_real, run_dir, state_dir)
+}
+
+/// Scans an arbitrary proc root for `serve` processes matching `binary_real`
+/// whose `XDG_RUNTIME_DIR` is `work_dir` or a descendant run directory.
+priv fn proc_server_pids_under(
+    proc_root: str,
+    binary_real: str,
+    work_dir: str,
+) -> Vec<u64> needs { std.sys.Fs } {
+    let matches: Vec<u64> = Vec.new<u64>()
+    let exact: str = "XDG_RUNTIME_DIR=${work_dir}"
+    let prefix: str = "${exact}/"
+    for pid in proc_numeric_pids(proc_root) {
+        let pid_dir: str = std.path.join(proc_root, "${pid}")
+        let cmd_raw_opt: Option<Vec<u8>> = read_bytes_optional(std.path.join(pid_dir, "cmdline"))
+        let .Some(cmd_raw) = cmd_raw_opt else { continue }
+        let env_raw_opt: Option<Vec<u8>> = read_bytes_optional(std.path.join(pid_dir, "environ"))
+        let .Some(env_raw) = env_raw_opt else { continue }
+        let args: Vec<str> = split_nul_text(cmd_raw.view_of())
+        if args.len() == 0u64 {
+            continue
+        }
+        let serves: bool = for i in 1..args.len() {
+            if args[i] == "serve" {
+                break true
+            }
+        } else {
+            false
+        }
+        if !serves {
+            continue
+        }
+        let env_entries: Vec<str> = split_nul_text(env_raw.view_of())
+        let run_matches: bool = for entry in env_entries {
+            if entry == exact || entry.starts_with(prefix) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !run_matches {
+            continue
+        }
+        if !proc_binary_matches(proc_root, pid, args.view_of(), binary_real) {
+            continue
+        }
+        matches.push(pid)
+    }
+    matches
+}
+
+priv fn live_discover_server_pids_in(proc_root: str, binary: str, work_dir: str) -> Vec<u64> needs { std.sys.Fs } {
+    if binary.is_empty() || work_dir.is_empty() {
+        return Vec.new<u64>()
+    }
+    proc_server_pids_under(proc_root, live_real_path(binary), work_dir)
 }
 
 priv fn live_find_server_pid(binary: str, run_dir: str, state_dir: Option<str>) -> Option<u64> needs { std.sys.Fs } {
@@ -640,8 +774,8 @@ priv fn terminate_detached_pid(pid: u64) needs { std.sys.Fs, std.sys.Process, st
     }
 }
 
-/// Clears the clipboard when touched, stops detached servers, and removes the
-/// private live workspace.
+/// Clears the clipboard when touched, stops tracked and discovered detached
+/// servers for the private live workspace, and removes that workspace.
 priv fn live_cleanup(tracker: LiveServerTracker, work: str) needs {
     std.sys.Process,
     std.sys.Clock,
@@ -656,6 +790,9 @@ priv fn live_cleanup(tracker: LiveServerTracker, work: str) needs {
     terminate_detached_pid(tracker.server_pid)
     terminate_detached_pid(tracker.extra_server_pid)
     if !work.is_empty() {
+        for pid in live_discover_server_pids_in("/proc", tracker.binary, work) {
+            terminate_detached_pid(pid)
+        }
         remove_tree_force_labeled(std.path.OsPath.from_str(work), "<live workspace>")
     }
 }
@@ -850,7 +987,7 @@ priv fn live_prepare_procheiro_binary(
     let bin: str = std.path.join(work, "procheiro")
     let configured_tmp: Option<str> = std.sys.Env.var_non_empty("PROCHEIRO_BUILD_TMP")
     let build_tmp: str = configured_tmp ?? work.clone()
-    let rc: u8 = live_build_binary(prereqs.dev_bin, bin.clone(), build_tmp, watcher, mut stop)
+    let rc: u8 = live_build_binary(prereqs.dev_bin, bin, build_tmp, watcher, mut stop)
     if rc != 0u8 {
         return .Err(rc)
     }
@@ -888,14 +1025,15 @@ priv fn live_prepare_harness_binary(
         return .Err(2u8)
     }
     let build_tmp: str = build_temp_base()
-    let rc: u8 = live_build_binary(prereqs.dev_bin, fallback.clone(), build_tmp, watcher, mut stop)
+    let rc: u8 = live_build_binary(prereqs.dev_bin, fallback, build_tmp, watcher, mut stop)
     if rc != 0u8 {
         return .Err(rc)
     }
     .Ok(fallback.clone())
 }
 
-/// Creates a private live workspace and optionally asserts the host config snapshot.
+/// Creates a private live workspace and returns its sandbox dirs plus the host
+/// config snapshot taken before the run.
 priv fn live_create_work(
     prefix: str,
 ) -> Result<(str, SandboxDirs, str), std.sys.IoError> needs {
@@ -924,7 +1062,7 @@ priv fn live_create_work(
     .Ok((work, dirs, before))
 }
 
-/// Parses `/proc` server matches for the given `PROCHEIRO_BIN` path.
+/// Asserts `pid` holds no sockets whose inodes appear in the process INET tables.
 priv fn live_assert_no_inet(pid: u32, label: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
     match assert_no_inet_sockets(pid, label) {
         .Ok(_) => true,
@@ -1123,7 +1261,17 @@ priv fn live_wait_status_minimum(
     .Ok((false, last))
 }
 
-/// Polls CLI `search <query> --json` until the first result id appears.
+/// Reports a CLI search polling error from its typed I/O or JSON cause.
+priv fn live_report_search_poll_error(wait_error: LiveSearchWaitError) needs { std.sys.Stdio } {
+    match wait_error {
+        LiveSearchWaitError.Io { error } => report_process_error("cannot poll CLI search", error),
+        LiveSearchWaitError.Json { error } => say_err("cannot poll CLI search: ${json_check_error_cause(error)}"),
+    }
+}
+
+/// Polls CLI `search <query> --json` until the first result id appears. Valid
+/// empty results and transient command failures with no stdout are retried;
+/// malformed, missing, or ill-typed JSON fails immediately.
 priv fn live_wait_search_id(
     bin: str,
     env_entries: Vec<str>,
@@ -1132,7 +1280,7 @@ priv fn live_wait_search_id(
     sleep_ms: i64,
     watcher: std.sys.SignalWatcher,
     mut stop: StopState,
-) -> Result<Option<u64>, std.sys.IoError> needs {
+) -> Result<Option<u64>, LiveSearchWaitError> needs {
     std.sys.Process,
     std.sys.Signals,
     std.sys.Clock,
@@ -1142,16 +1290,25 @@ priv fn live_wait_search_id(
         let search_args: [str; 3] = ["search", query.clone(), "--json"]
         match live_run_captured_env(bin, search_args, env_entries, watcher, mut stop) {
             .Ok(result) => {
-                if json_entries_first_id_opt(result.stdout) is .Some(id) {
-                    return .Ok(.Some(id))
+                match json_entries_first_id(result.stdout) {
+                    .Ok(.Some(id)) => return .Ok(.Some(id)),
+                    .Ok(.None) => (),
+                    .Err(JsonCheckError.Parse { message }) => {
+                        if !(result.code != 0u8 && result.stdout.trim().is_empty()) {
+                            return .Err(LiveSearchWaitError.Json {
+                                error: JsonCheckError.Parse { message }
+                            })
+                        }
+                    },
+                    .Err(error) => return .Err(LiveSearchWaitError.Json { error }),
                 }
             },
-            .Err(error) => return .Err(error),
+            .Err(error) => return .Err(LiveSearchWaitError.Io { error }),
         }
         match stop_code(watcher, mut stop) {
             .Ok(.Some(_)) => return .Ok(.None),
             .Ok(.None) => (),
-            .Err(error) => return .Err(error.clone()),
+            .Err(error) => return .Err(LiveSearchWaitError.Io { error: error.clone() }),
         }
         if i + 1u64 < attempts {
             std.time.sleep(std.time.millis(sleep_ms))

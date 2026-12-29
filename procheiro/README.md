@@ -27,8 +27,8 @@ reuses a running server or auto-starts `procheiro serve` detached in the backgro
   measured filter metrics (`filter_metrics.blood`), text fitting (`text_fit.blood`),
   Omarchy theme tokens and OKLCH rendered-pair validation (`theme.blood`), base64 PNG
   preview decode/resampling (`preview.blood`, `preview_worker.blood`), gallery manifest
-  and fixtures (`gallery_manifest.tsv`, `gallery_fixtures.blood`), and the persistent
-  Unix-socket client (`client.blood`).
+  and test fixtures (`gallery_manifest.tsv`, `gallery_fixtures_tests.blood`), and the
+  persistent Unix-socket client (`client.blood`).
 The fake server, live Hyprland smokes, acceptance, headless
 scripted-compositor/harness paths, and picker preview capture live in the
 sibling `procheiro-dev` Blood package, driven by the repository Nix flake
@@ -170,12 +170,14 @@ paths are assumed.
 Root workspace commands (`blood check`, `blood test`, `blood lint`) cover
 `procheiro-core`, `procheiro-wayland`, `procheiro-compositor`, and
 `procheiro-dev`; `procheiro-dev check` runs those and the package checks.
-`procheiro-dev acceptance` and the live smoke subcommands
-(`live`, `live-daemon-smoke`, `live-picker-daemon-smoke`,
-`live-hyprland-smoke`) intentionally open the picker layer on live Hyprland and
-take keyboard focus; acceptance uses and clears the real clipboard.
+`procheiro-dev live`, `live-picker-daemon-smoke`, and `acceptance` open the
+picker layer on live Hyprland and take keyboard focus; `acceptance` and
+`live-picker-daemon-smoke` use and clear the real clipboard.
+`live-daemon-smoke` opens no layer but uses and clears the real clipboard;
+`live-hyprland-smoke` only reads the host selection for comparison.
 `procheiro-dev live` uses a fake server over a temporary Unix socket and a
-temporary `XDG_RUNTIME_DIR`, never touches the clipboard, launches `procheiro`
+temporary `XDG_RUNTIME_DIR`, copies host Omarchy theme tokens into private state
+and requires `theme=omarchy`, never touches the clipboard, launches `procheiro`
 with no arguments, verifies the Overlay layer, types `git` with `wtype`,
 verifies search and `Changed`-event refresh, presses Enter to copy id 1, checks
 the image preview decode/upload trace, and verifies layer cleanup. The fake
