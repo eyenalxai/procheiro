@@ -1,0 +1,168 @@
+/// Live Hyprland session checks, layer-JSON parsing, and `wtype` input helpers.
+namespace procheiro_dev
+
+priv fn json_value_has_layer(function_value: std.json.Value, layer_ns: str) -> bool {
+    match function_value {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] == "namespace" {
+                    if values[i].as_str() is .Some(found) {
+                        if found == layer_ns {
+                            return true
+                        }
+                    }
+                }
+            }
+            for i in 0..values.len() {
+                if json_value_has_layer(values[i].clone(), layer_ns) {
+                    return true
+                }
+            }
+            false
+        },
+        .List { items } => {
+            let list: [std.json.Value] = items.view_of()
+            for i in 0..list.len() {
+                if json_value_has_layer(list[i].clone(), layer_ns) {
+                    return true
+                }
+            }
+            false
+        },
+        _ => false,
+    }
+}
+
+/// Parses `hyprctl layers -j` JSON and reports whether it contains the namespace.
+priv fn hyprland_layer_present_json(text: str, layer_ns: str) -> Result<bool, JsonCheckError> {
+    let root: std.json.Value = match parse_json(text) {
+        .Ok(value) => value,
+        .Err(error) => return .Err(error),
+    }
+    .Ok(json_value_has_layer(root, layer_ns))
+}
+
+/// Runs `hyprctl version` and reports whether the live session is reachable.
+priv fn hyprland_reachable(
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> bool needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
+    match live_run_captured_host("hyprctl", ["version"], watcher, mut stop) {
+        .Ok(result) => if result.interrupted {
+            match stop_code(watcher, mut stop) {
+                .Ok(_) => false,
+                .Err(_) => false,
+            }
+        } else {
+            result.code == 0u8
+        },
+        .Err(_) => false,
+    }
+}
+
+/// Queries `hyprctl layers -j` and checks for the namespace.
+priv fn hyprland_has_layer(
+    layer_ns: str,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<bool, std.sys.IoError> needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
+    match live_run_captured_host("hyprctl", ["layers", "-j"], watcher, mut stop) {
+        .Ok(result) => if result.interrupted {
+            let code: u8 = match stop_code(watcher, mut stop) {
+                .Ok(.Some(value)) => value,
+                .Ok(.None) => 1u8,
+                .Err(_) => 1u8,
+            }
+            .Err(std.sys.io(std.sys.IoKind.Other { code: code.to_i32() }, "hyprctl layers -j"))
+        } else if result.code != 0u8 {
+            .Err(std.sys.io(std.sys.IoKind.Other { code: result.code.to_i32() }, "hyprctl layers -j"))
+        } else {
+            match hyprland_layer_present_json(result.stdout, layer_ns) {
+                .Ok(present) => .Ok(present),
+                .Err(_) => .Err(std.sys.io(std.sys.IoKind.Invalid, "hyprctl layers -j")),
+            }
+        },
+        .Err(error) => .Err(error.clone()),
+    }
+}
+
+/// Polls for the layer while the owning picker process is running.
+priv fn live_wait_layer_for_pid(
+    pid: u32,
+    layer_ns: str,
+    attempts: u64,
+    sleep_ms: i64,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<LiveWait, std.sys.IoError> needs {
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Signals,
+    std.sys.Clock,
+    std.sys.Stdio,
+} {
+    let i: u64 = 0u64
+    while i < attempts {
+        match hyprland_has_layer(layer_ns, watcher, mut stop) {
+            .Ok(true) => return .Ok(LiveWait.Ready),
+            .Ok(false) => (),
+            .Err(error) => {
+                if live_check_stop_before(watcher, mut stop) is .Some(_) {
+                    return .Ok(LiveWait.Stopped)
+                }
+                return .Err(error.clone())
+            },
+        }
+        match stop_code(watcher, mut stop) {
+            .Ok(.Some(_)) => return .Ok(LiveWait.Stopped),
+            .Ok(.None) => (),
+            .Err(error) => return .Err(error.clone()),
+        }
+        if !process_alive(pid) {
+            return .Ok(LiveWait.Exited)
+        }
+        if i + 1u64 < attempts {
+            std.time.sleep(std.time.millis(sleep_ms))
+        }
+        i += 1u64
+    }
+    match hyprland_has_layer(layer_ns, watcher, mut stop) {
+        .Ok(true) => .Ok(LiveWait.Ready),
+        .Ok(false) => if process_alive(pid) {
+            .Ok(LiveWait.TimedOut)
+        } else {
+            .Ok(LiveWait.Exited)
+        },
+        .Err(error) => {
+            if live_check_stop_before(watcher, mut stop) is .Some(_) {
+                .Ok(LiveWait.Stopped)
+            } else {
+                .Err(error.clone())
+            }
+        },
+    }
+}
+
+/// True when the `procheiro` layer namespace is gone.
+priv fn hyprland_layer_gone(
+    layer_ns: str,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<bool, std.sys.IoError> needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
+    match hyprland_has_layer(layer_ns, watcher, mut stop) {
+        .Ok(present) => .Ok(!present),
+        .Err(error) => .Err(error),
+    }
+}
+
+/// Runs a `wtype` invocation with host environment, returning its exit code.
+priv fn wtype_run(
+    args: [str],
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<u8, std.sys.IoError> needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
+    match live_run_captured_host("wtype", args, watcher, mut stop) {
+        .Ok(result) => .Ok(result.code),
+        .Err(error) => .Err(error.clone()),
+    }
+}

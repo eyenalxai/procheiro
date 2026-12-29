@@ -1,0 +1,224 @@
+/// Shared picker test node IDs, fixture entries, and scene text helpers.
+namespace procheiro
+
+priv fn picker_window_id() -> ui.Id { ui.key("window") }
+priv fn picker_root_id() -> ui.Id { ui.key("window").child("root") }
+priv fn picker_searchbar_id() -> ui.Id { picker_root_id().child("searchbar") }
+priv fn picker_search_count_id() -> ui.Id { picker_searchbar_id().child("count") }
+priv fn picker_search_mode_id() -> ui.Id { picker_searchbar_id().child("mode") }
+priv fn picker_filters_id() -> ui.Id { picker_root_id().child("filters") }
+priv fn picker_filter_mode_id() -> ui.Id { picker_filters_id().child("mode") }
+priv fn picker_trigger_id() -> ui.Id { picker_filters_id().child("filter_trigger") }
+priv fn picker_trigger_label_id() -> ui.Id { picker_trigger_id().child("label_row").child("label") }
+priv fn picker_chip_id(filter: FilterKind) -> ui.Id {
+    picker_filters_id().child(FilterKind.key(filter))
+}
+priv fn picker_chip_label_id(filter: FilterKind) -> ui.Id {
+    picker_chip_id(filter).child("label_row").child("label")
+}
+priv fn picker_chip_ids() -> [ui.Id; 6] {
+    [
+        picker_chip_id(.All),
+        picker_chip_id(.Pinned),
+        picker_chip_id(.Text),
+        picker_chip_id(.Url),
+        picker_chip_id(.Image),
+        picker_chip_id(.File),
+    ]
+}
+priv fn picker_body_id() -> ui.Id { picker_root_id().child("body") }
+priv fn picker_listpane_id() -> ui.Id { picker_body_id().child("listpane") }
+priv fn picker_row_slot_id(entry_id: u64) -> ui.Id {
+    ui.Id.index(picker_listpane_id().child("rows"), entry_id)
+}
+priv fn picker_row_id(entry_id: u64) -> ui.Id {
+    picker_row_slot_id(entry_id).child("surface")
+}
+priv fn picker_row_title_id(entry_id: u64) -> ui.Id {
+    picker_row_id(entry_id).child("content").child("title")
+}
+priv fn picker_row_pin_id(entry_id: u64) -> ui.Id {
+    picker_row_id(entry_id).child("content").child("pin")
+}
+priv fn picker_row_check_id(entry_id: u64) -> ui.Id {
+    picker_row_id(entry_id).child("selected_check_layer").child("selected_check")
+}
+priv fn picker_row_ghost_layer_id() -> ui.Id {
+    picker_listpane_id().child("row_ghost_layer")
+}
+priv fn picker_preview_id() -> ui.Id { picker_body_id().child("preview") }
+priv fn picker_preview_pmeta_id() -> ui.Id {
+    picker_preview_id().child("pmeta")
+}
+priv fn picker_preview_stage_id() -> ui.Id {
+    picker_preview_id().child("preview_stage")
+}
+priv fn picker_preview_scroll_id() -> ui.Id {
+    picker_preview_stage_id().child("preview_scroll")
+}
+priv fn picker_preview_text_id() -> ui.Id {
+    picker_preview_scroll_id().child("preview_text")
+}
+priv fn picker_preview_thumb_id(entry_id: u64) -> ui.Id {
+    picker_preview_stage_id().child("image_reveal").index(entry_id).child("thumb")
+}
+priv fn picker_preview_ghost_id() -> ui.Id {
+    picker_preview_stage_id().child("preview_ghost")
+}
+priv fn picker_preview_sheet_id() -> ui.Id { picker_root_id().child("preview_sheet") }
+priv fn picker_preview_sheet_scroll_id() -> ui.Id {
+    picker_preview_sheet_id().child("preview_stage").child("preview_scroll")
+}
+priv fn picker_preview_sheet_text_id() -> ui.Id {
+    picker_preview_sheet_scroll_id().child("preview_text")
+}
+priv fn picker_help_sheet_id() -> ui.Id { picker_root_id().child("help_sheet") }
+priv fn picker_help_scroll_id() -> ui.Id {
+    picker_help_sheet_id().child("help_scroll")
+}
+priv fn picker_help_title_id() -> ui.Id {
+    picker_help_sheet_id().child("help_header").child("help_title")
+}
+priv fn picker_help_close_id() -> ui.Id {
+    picker_help_sheet_id().child("help_header").child("help_close")
+}
+priv fn picker_help_binding_key_id(index: u64) -> ui.Id {
+    picker_help_scroll_id().child("help_entries").child("help_entry_${index}").child("help_key")
+}
+priv fn picker_footer_id() -> ui.Id { picker_root_id().child("footer") }
+priv fn picker_footer_status_id() -> ui.Id { picker_footer_id().child("status") }
+priv fn picker_footer_hints_id() -> ui.Id { picker_footer_id().child("hints") }
+priv fn picker_filter_sheet_id() -> ui.Id {
+    picker_body_id().child("filter_sheet")
+}
+priv fn picker_sheet_chip_id(name: str) -> ui.Id {
+    picker_filter_sheet_id().child(name)
+}
+
+priv fn picker_fixture_entry(
+    id: u64,
+    kind: procheiro_core.EntryKind,
+    mime: str,
+    preview: str,
+    pinned: bool,
+    app_id: Option<str>,
+    image: Option<procheiro_core.ImageInfo>,
+    byte_size: u64,
+    use_count: u64,
+) -> procheiro_core.Entry {
+    procheiro_core.Entry {
+        id
+        kind
+        mime: mime.clone()
+        preview: preview.clone()
+        fingerprint: "fp-${id}"
+        byte_size
+        created_at: 10u64
+        last_seen_at: 20u64
+        last_used_at: 0u64
+        seen_count: 1u64
+        use_count
+        pinned
+        app_id: app_id.clone()
+        image: image.clone()
+    }
+}
+
+priv fn sample_entry(id: u64, kind: procheiro_core.EntryKind, preview: str, pinned: bool) -> procheiro_core.Entry {
+    picker_fixture_entry(
+        id,
+        kind,
+        "text/plain;charset=utf-8",
+        preview,
+        pinned,
+        .None,
+        .None,
+        preview.len(),
+        0u64,
+    )
+}
+
+priv fn sample_entries() -> Vec<procheiro_core.Entry> {
+    let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(6u64)
+    entries.push(sample_entry(1u64, .Text, "git status", false))
+    entries.push(sample_entry(2u64, .Url, "https://example.com/docs", false))
+    entries.push(sample_entry(3u64, .Image, "screenshot.png", true))
+    entries.push(sample_entry(4u64, .File, "notes.md", false))
+    entries.push(sample_entry(5u64, .Text, "pinned note", true))
+    entries.push(sample_entry(6u64, .Text, "git rebase -i", false))
+    entries
+}
+
+priv fn picker_meta_entry(
+    id: u64,
+    kind: procheiro_core.EntryKind,
+    preview: str,
+    pinned: bool,
+    app_id: Option<str>,
+    image: Option<procheiro_core.ImageInfo>,
+    byte_size: u64,
+) -> procheiro_core.Entry {
+    picker_fixture_entry(
+        id,
+        kind,
+        "image/png",
+        preview,
+        pinned,
+        app_id,
+        image,
+        byte_size,
+        7u64,
+    )
+}
+
+priv fn entry_with_metadata(
+    id: u64,
+    kind: procheiro_core.EntryKind,
+    preview: str,
+    pinned: bool,
+    app_id: Option<str>,
+    image: Option<procheiro_core.ImageInfo>,
+    byte_size: u64,
+) -> procheiro_core.Entry {
+    picker_meta_entry(id, kind, preview, pinned, app_id, image, byte_size)
+}
+
+priv fn picker_image_info() -> procheiro_core.ImageInfo {
+    procheiro_core.ImageInfo {
+        format: "png"
+        mime: "image/png"
+        width: 160u64
+        height: 100u64
+        has_alpha: false
+        animated: false
+        thumbnail_width: 160u64
+        thumbnail_height: 100u64
+    }
+}
+
+priv fn picker_boot(move entries: Vec<procheiro_core.Entry>) -> PickerState {
+    let s = PickerState.new(Palette.fallback())
+    let results = procheiro_core.SearchResults { entries: move entries, regex_error: .None }
+    s.apply_search(move results, .First)
+    s.pending_search = .None
+    s
+}
+
+priv fn picker_node_text(w: ui.Scene<Msg>, id: ui.Id) -> Option<str> {
+    let .Some(node) = w.slab.v.decl.find(id) else { return .None }
+    picker_node_text_at(w, node.to_u64())
+}
+
+priv fn picker_node_text_at(w: ui.Scene<Msg>, ix: u64) -> Option<str> {
+    let len = w.slab.v.decl.text_len[ix].to_u64()
+    if len == 0u64 { return .None }
+    let at = w.slab.v.decl.text_at[ix].to_u64()
+    let bytes: [u8] = w.slab.v.decl.bytes.view_of()
+    let slice: [u8] = bytes[at..at + len]
+    let text: str = try {
+        std.text.from_utf8_slice(slice)?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    .Some(text)
+}

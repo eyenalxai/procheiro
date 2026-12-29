@@ -13,19 +13,10 @@ priv const TINY_PNG: [u8; 67] = [
 ]
 
 priv fn test_paths(root: str) -> procheiro_core.Paths {
-    let state_dir: str = std.path.join(root, "state")
-    let runtime_dir: str = std.path.join(root, "run")
-    let blobs_dir: str = std.path.join(state_dir, "blobs")
-    let thumbs_dir: str = std.path.join(state_dir, "thumbs")
-    procheiro_core.Paths {
-        state_dir,
-        runtime_dir,
-        db_path: std.path.join(state_dir, "history.db"),
-        blobs_dir,
-        thumbs_dir,
-        socket_path: std.path.join(runtime_dir, "procheiro.sock"),
-        lock_path: std.path.join(runtime_dir, "procheiro.lock"),
-    }
+    procheiro_core.Paths.from_dirs(
+        std.path.join(root, "state"),
+        std.path.join(root, "run"),
+    )
 }
 
 priv fn call_command(id: u64, move command: procheiro_core.Command) -> procheiro_core.Response needs { procheiro_core.Router } {
@@ -762,6 +753,175 @@ priv layer Store.Fake: procheiro_core.Store needs { std.sys.Clock } {
     }
 }
 
+priv fn daemon_seed_and_assert_status(
+    content: str,
+    app_id: Option<str>,
+    query: str,
+    request_id: u64,
+) -> procheiro_core.Entry needs { procheiro_core.Router, procheiro.Control, FakeClipboardCtl } fails { BadResult } {
+    FakeClipboardCtl.push_capture(text_offer(content, app_id))
+    assert procheiro.Control.tick()
+    assert procheiro.Control.take_changed() == .Some(1u64)
+    let status = call_command(request_id, procheiro_core.Command.Status)
+    assert status.error is .None
+    let info = expect_status(status)?
+    assert info.entries == 1u64
+    assert info.pinned == 0u64
+    assert info.bytes > 0u64
+    assert !info.paused
+    assert info.daemon_version == "0.3.0"
+    assert info.protocol_version == procheiro_core.PROTOCOL_VERSION
+    let search = call_command(request_id + 1u64, procheiro_core.Command.Search { query: query.clone(), limit: 10u64 })
+    assert search.error is .None
+    let results = expect_search(search)?
+    assert results.regex_error is .None
+    assert results.entries.len() == 1u64
+    assert results.entries[0].id == 1u64
+    assert results.entries[0].preview == content
+    results.entries[0u64].clone()
+}
+
+priv fn daemon_assert_preview(
+    entry: procheiro_core.Entry,
+    expected_text: str,
+    request_id: u64,
+) needs { procheiro_core.Router } fails { BadResult } {
+    let preview = call_command(request_id, procheiro_core.Command.Preview { id: entry.id })
+    assert preview.error is .None
+    let preview_info = expect_preview(preview)?
+    assert preview_info.entry.id == entry.id
+    assert preview_info.text == .Some(expected_text.clone())
+    assert preview_info.thumbnail_base64 is .None
+    assert preview_info.thumbnail_mime is .None
+}
+
+priv fn daemon_assert_pin(
+    entry_id: u64,
+    request_id: u64,
+) needs { procheiro_core.Router, procheiro.Control } fails { BadResult } {
+    let pin = call_command(request_id, procheiro_core.Command.Pin { id: entry_id, pinned: true })
+    assert pin.error is .None
+    let pin_result = expect_pin(pin)?
+    assert pin_result.entry.id == entry_id
+    assert pin_result.entry.pinned
+    assert procheiro.Control.take_changed() == .Some(2u64)
+    let pinned_search = call_command(request_id + 1u64, procheiro_core.Command.Search { query: "is:pinned", limit: 10u64 })
+    let pinned_results = expect_search(pinned_search)?
+    assert pinned_results.entries.len() == 1u64
+    assert pinned_results.entries[0].pinned
+}
+
+priv fn daemon_assert_copy(
+    entry_id: u64,
+    expected_content: Option<str>,
+    copy_request_id: u64,
+    search_request_id: u64,
+) needs { procheiro_core.Router, procheiro.Control, FakeClipboardCtl } fails { BadResult } {
+    let copy = call_command(copy_request_id, procheiro_core.Command.Copy { id: entry_id })
+    assert copy.error is .None
+    let copy_result = expect_copy(copy)?
+    assert copy_result.copied
+    assert copy_result.id == entry_id
+    assert FakeClipboardCtl.restore_calls() == 1u64
+    let offers = FakeClipboardCtl.last_restore()
+    assert offers.len() == 5u64
+    assert procheiro.Control.take_changed() == .Some(3u64)
+    if expected_content is .Some(content) {
+        assert offers[0u64].mime == "text/plain;charset=utf-8"
+        assert offers[0u64].bytes == std.bytes.of_str(content)
+        let after_copy = call_command(search_request_id, procheiro_core.Command.Search { query: content.clone(), limit: 10u64 })
+        let after_copy_results = expect_search(after_copy)?
+        assert after_copy_results.entries.len() == 1u64
+        assert after_copy_results.entries[0].use_count == 1u64
+        assert after_copy_results.entries[0].id == entry_id
+    }
+}
+
+priv fn daemon_assert_pause_resume(
+    paused_capture: str,
+    resumed_capture: str,
+    request_id: u64,
+) needs { procheiro_core.Router, procheiro.Control, FakeClipboardCtl } fails { BadResult } {
+    let pause = call_command(request_id, procheiro_core.Command.Pause)
+    let pause_result = expect_pause(pause)?
+    assert pause_result.paused
+    assert FakeClipboardCtl.paused()
+    assert FakeClipboardCtl.set_paused_calls() == 1u64
+    assert procheiro.Control.take_changed() is .None
+    FakeClipboardCtl.push_capture(text_offer(paused_capture, .None))
+    assert procheiro.Control.tick()
+    assert procheiro.Control.take_changed() is .None
+    let paused_status = call_command(request_id + 1u64, procheiro_core.Command.Status)
+    let paused_info = expect_status(paused_status)?
+    assert paused_info.paused
+    assert paused_info.entries == 1u64
+    let resume = call_command(request_id + 2u64, procheiro_core.Command.Resume)
+    let resume_result = expect_pause(resume)?
+    assert !resume_result.paused
+    assert !FakeClipboardCtl.paused()
+    assert FakeClipboardCtl.set_paused_calls() == 2u64
+    FakeClipboardCtl.push_capture(text_offer(resumed_capture, .None))
+    assert procheiro.Control.tick()
+    assert procheiro.Control.take_changed() == .Some(4u64)
+    let resumed_status = call_command(request_id + 3u64, procheiro_core.Command.Status)
+    let resumed_info = expect_status(resumed_status)?
+    assert !resumed_info.paused
+    assert resumed_info.entries == 2u64
+}
+
+priv fn daemon_assert_doctor_passes(
+    request_id: u64,
+) -> procheiro_core.DoctorReport needs { procheiro_core.Router } fails { BadResult } {
+    let doctor = call_command(request_id, procheiro_core.Command.Doctor)
+    assert doctor.error is .None
+    let report = expect_doctor(doctor)?
+    assert report.checks.len() == 2u64
+    assert report.checks[0u64].passed
+    assert report.checks[1u64].passed
+    report
+}
+
+priv fn daemon_assert_delete_and_clear(
+    entry_id: u64,
+    delete_request_id: u64,
+    delete_twice: bool,
+) needs { procheiro_core.Router, procheiro.Control, FakeClipboardCtl } fails { BadResult } {
+    let delete = call_command(delete_request_id, procheiro_core.Command.Delete { id: entry_id })
+    assert delete.error is .None
+    let delete_result = expect_delete(delete)?
+    assert delete_result.id == entry_id
+    assert delete_result.deleted
+    assert procheiro.Control.take_changed() == .Some(5u64)
+    let clear_request_id: u64 = if delete_twice {
+        let delete_again = call_command(delete_request_id + 1u64, procheiro_core.Command.Delete { id: entry_id })
+        let delete_again_result = expect_delete(delete_again)?
+        assert !delete_again_result.deleted
+        assert procheiro.Control.take_changed() is .None
+        delete_request_id + 2u64
+    } else {
+        delete_request_id + 1u64
+    }
+    let clear = call_command(clear_request_id, procheiro_core.Command.Clear)
+    assert clear.error is .None
+    let clear_result = expect_clear(clear)?
+    assert clear_result.entries_removed == 1u64
+    assert clear_result.entries_remaining == 0u64
+    assert clear_result.bytes_remaining == 0u64
+    assert clear_result.selection_cleared
+    assert FakeClipboardCtl.clear_calls() == 1u64
+    assert procheiro.Control.take_changed() == .Some(6u64)
+}
+
+priv fn daemon_assert_final_empty_status(
+    request_id: u64,
+) needs { procheiro_core.Router } fails { BadResult } {
+    let final_status = call_command(request_id, procheiro_core.Command.Status)
+    let final_info = expect_status(final_status)?
+    assert final_info.entries == 0u64
+    assert final_info.pinned == 0u64
+    assert final_info.bytes == 0u64
+}
+
 test "daemon capture policy config uses policy allowlists, bounds, and blocked sensitive MIME" {
     let config = procheiro_core.Config.defaults()
     let clip = procheiro.capture_config(config)
@@ -816,28 +976,10 @@ test "daemon integration covers capture, search, preview, copy, pin, delete, pau
             procheiro.Policy.Core,
             procheiro.Control.Daemon(procheiro_core.Config.defaults()),
         } {
-            FakeClipboardCtl.push_capture(text_offer("needle alpha beta", .Some("foot")))
-            assert procheiro.Control.tick()
-            assert procheiro.Control.take_changed() == .Some(1u64)
-
-            let status = call_command(1u64, procheiro_core.Command.Status)
-            assert status.error is .None
-            let status_info = expect_status(status)?
-            assert status_info.entries == 1u64
-            assert status_info.pinned == 0u64
-            assert status_info.bytes > 0u64
-            assert !status_info.paused
-            assert status_info.daemon_version == "0.3.0"
-            assert status_info.protocol_version == procheiro_core.PROTOCOL_VERSION
-
-            let search = call_command(2u64, procheiro_core.Command.Search { query: "needle", limit: 10u64 })
-            assert search.error is .None
-            let results = expect_search(search)?
-            assert results.regex_error is .None
-            assert results.entries.len() == 1u64
-            assert results.entries[0].id == 1u64
-            assert results.entries[0].preview == "needle alpha beta"
-            let entry_id = 1u64
+            let seeded = daemon_seed_and_assert_status(
+                "needle alpha beta", .Some("foot"), "needle", 1u64,
+            )?
+            let entry_id = seeded.id
 
             let regex_match = call_command(20u64, procheiro_core.Command.Search {
                 query: "^needle",
@@ -880,102 +1022,17 @@ test "daemon integration covers capture, search, preview, copy, pin, delete, pau
             let empty_results = expect_search(pinned_search_empty)?
             assert empty_results.entries.len() == 0u64
 
-            let preview = call_command(5u64, procheiro_core.Command.Preview { id: entry_id })
-            assert preview.error is .None
-            let preview_info = expect_preview(preview)?
-            assert preview_info.entry.id == entry_id
-            assert preview_info.text == .Some("needle alpha beta")
-            assert preview_info.thumbnail_base64 is .None
-            assert preview_info.thumbnail_mime is .None
-
-            let pin = call_command(6u64, procheiro_core.Command.Pin { id: entry_id, pinned: true })
-            assert pin.error is .None
-            let pin_result = expect_pin(pin)?
-            assert pin_result.entry.id == entry_id
-            assert pin_result.entry.pinned
-            assert procheiro.Control.take_changed() == .Some(2u64)
-            let pinned_search = call_command(7u64, procheiro_core.Command.Search { query: "is:pinned", limit: 10u64 })
-            let pinned_results = expect_search(pinned_search)?
-            assert pinned_results.entries.len() == 1u64
-            assert pinned_results.entries[0].pinned
-
-            let copy = call_command(8u64, procheiro_core.Command.Copy { id: entry_id })
-            assert copy.error is .None
-            let copy_result = expect_copy(copy)?
-            assert copy_result.id == entry_id
-            assert copy_result.copied
-            assert FakeClipboardCtl.restore_calls() == 1u64
-            let offers = FakeClipboardCtl.last_restore()
-            assert offers.len() == 5u64
-            assert offers[0].mime == "text/plain;charset=utf-8"
-            assert offers[0].bytes == std.bytes.of_str("needle alpha beta")
-            assert procheiro.Control.take_changed() == .Some(3u64)
-            let after_copy = call_command(9u64, procheiro_core.Command.Search { query: "needle", limit: 10u64 })
-            let after_copy_results = expect_search(after_copy)?
-            assert after_copy_results.entries.len() == 1u64
-            assert after_copy_results.entries[0].use_count == 1u64
-            assert after_copy_results.entries[0].id == entry_id
-
-            let pause = call_command(10u64, procheiro_core.Command.Pause)
-            let pause_result = expect_pause(pause)?
-            assert pause_result.paused
-            assert FakeClipboardCtl.paused()
-            assert FakeClipboardCtl.set_paused_calls() == 1u64
-            assert procheiro.Control.take_changed() is .None
-            FakeClipboardCtl.push_capture(text_offer("while paused", .None))
-            assert procheiro.Control.tick()
-            assert procheiro.Control.take_changed() is .None
-            let paused_status = call_command(11u64, procheiro_core.Command.Status)
-            let paused_info = expect_status(paused_status)?
-            assert paused_info.paused
-            assert paused_info.entries == 1u64
-            let resume = call_command(12u64, procheiro_core.Command.Resume)
-            let resume_result = expect_pause(resume)?
-            assert !resume_result.paused
-            assert !FakeClipboardCtl.paused()
-            assert FakeClipboardCtl.set_paused_calls() == 2u64
-            FakeClipboardCtl.push_capture(text_offer("after resume", .None))
-            assert procheiro.Control.tick()
-            assert procheiro.Control.take_changed() == .Some(4u64)
-            let resumed_status = call_command(13u64, procheiro_core.Command.Status)
-            let resumed_info = expect_status(resumed_status)?
-            assert !resumed_info.paused
-            assert resumed_info.entries == 2u64
-
-            let doctor = call_command(14u64, procheiro_core.Command.Doctor)
-            assert doctor.error is .None
-            let report = expect_doctor(doctor)?
-            assert report.checks.len() == 2u64
-            assert report.checks[0].name == "database"
-            assert report.checks[0].passed
-            assert report.checks[1].name == "wayland"
-            assert report.checks[1].passed
-
-            let delete = call_command(15u64, procheiro_core.Command.Delete { id: entry_id })
-            assert delete.error is .None
-            let delete_result = expect_delete(delete)?
-            assert delete_result.id == entry_id
-            assert delete_result.deleted
-            assert procheiro.Control.take_changed() == .Some(5u64)
-            let delete_again = call_command(16u64, procheiro_core.Command.Delete { id: entry_id })
-            let delete_again_result = expect_delete(delete_again)?
-            assert !delete_again_result.deleted
-            assert procheiro.Control.take_changed() is .None
-
-            let clear = call_command(17u64, procheiro_core.Command.Clear)
-            assert clear.error is .None
-            let clear_result = expect_clear(clear)?
-            assert clear_result.entries_removed == 1u64
-            assert clear_result.entries_remaining == 0u64
-            assert clear_result.bytes_remaining == 0u64
-            assert clear_result.selection_cleared
-            assert FakeClipboardCtl.clear_calls() == 1u64
-            assert procheiro.Control.take_changed() == .Some(6u64)
-            let final_status = call_command(18u64, procheiro_core.Command.Status)
-            let final_info = expect_status(final_status)?
-            assert final_info.entries == 0u64
-            assert final_info.pinned == 0u64
-            assert final_info.bytes == 0u64
+            daemon_assert_preview(seeded, "needle alpha beta", 5u64)?
+            daemon_assert_pin(entry_id, 6u64)?
+            daemon_assert_copy(entry_id, .Some("needle alpha beta"), 8u64, 9u64)?
+            daemon_assert_pause_resume("while paused", "after resume", 10u64)?
+            let report = daemon_assert_doctor_passes(14u64)?
+            assert report.checks[0u64].name == "database"
+            assert report.checks[0u64].passed
+            assert report.checks[1u64].name == "wayland"
+            assert report.checks[1u64].passed
+            daemon_assert_delete_and_clear(entry_id, 15u64, true)?
+            daemon_assert_final_empty_status(18u64)?
             procheiro.Control.shutdown()
             assert FakeClipboardCtl.shutdowns() == 1u64
         }
@@ -992,81 +1049,19 @@ test "daemon fake store integration covers capture, restore, pause, clear, and c
             procheiro.Control.Daemon(procheiro_core.Config.defaults()),
         } {
             SourceAppIdCtl.set(.None)
-            FakeClipboardCtl.push_capture(text_offer("fake store needle", .None))
-            assert procheiro.Control.tick()
-            assert procheiro.Control.take_changed() == .Some(1u64)
-
-            let status = call_command(1u64, procheiro_core.Command.Status)
-            let status_info = expect_status(status)?
-            assert status_info.entries == 1u64
-            assert status_info.daemon_version == "0.3.0"
-            assert status_info.protocol_version == procheiro_core.PROTOCOL_VERSION
-
-            let search = call_command(2u64, procheiro_core.Command.Search { query: "needle", limit: 10u64 })
-            let results = expect_search(search)?
-            assert results.entries.len() == 1u64
-            let entry_id = results.entries[0].id
-            assert results.entries[0].preview == "fake store needle"
-
-            let preview = call_command(3u64, procheiro_core.Command.Preview { id: entry_id })
-            let preview_info = expect_preview(preview)?
-            assert preview_info.entry.id == entry_id
-            assert preview_info.text == .Some("fake store needle")
-
-            let pin = call_command(4u64, procheiro_core.Command.Pin { id: entry_id, pinned: true })
-            let pin_result = expect_pin(pin)?
-            assert pin_result.entry.pinned
-            assert procheiro.Control.take_changed() == .Some(2u64)
-            let pinned_search = call_command(5u64, procheiro_core.Command.Search { query: "is:pinned", limit: 10u64 })
-            let pinned_results = expect_search(pinned_search)?
-            assert pinned_results.entries.len() == 1u64
-
-            let copy = call_command(6u64, procheiro_core.Command.Copy { id: entry_id })
-            let copy_result = expect_copy(copy)?
-            assert copy_result.copied
-            assert FakeClipboardCtl.restore_calls() == 1u64
-            let offers = FakeClipboardCtl.last_restore()
-            assert offers.len() == 5u64
-            assert procheiro.Control.take_changed() == .Some(3u64)
-
-            let pause = call_command(7u64, procheiro_core.Command.Pause)
-            let pause_result = expect_pause(pause)?
-            assert pause_result.paused
-            assert FakeClipboardCtl.paused()
-            assert FakeClipboardCtl.set_paused_calls() == 1u64
-            FakeClipboardCtl.push_capture(text_offer("paused fake store", .None))
-            assert procheiro.Control.tick()
-            assert procheiro.Control.take_changed() is .None
-            let resume = call_command(8u64, procheiro_core.Command.Resume)
-            let resume_result = expect_pause(resume)?
-            assert !resume_result.paused
-            assert !FakeClipboardCtl.paused()
-            assert FakeClipboardCtl.set_paused_calls() == 2u64
-            FakeClipboardCtl.push_capture(text_offer("after fake pause", .None))
-            assert procheiro.Control.tick()
-            assert procheiro.Control.take_changed() == .Some(4u64)
-
-            let doctor = call_command(9u64, procheiro_core.Command.Doctor)
-            let report = expect_doctor(doctor)?
-            assert report.checks.len() == 2u64
-            assert report.checks[0].passed
-            assert report.checks[1].passed
-
-            let delete = call_command(10u64, procheiro_core.Command.Delete { id: entry_id })
-            let delete_result = expect_delete(delete)?
-            assert delete_result.deleted
-            assert procheiro.Control.take_changed() == .Some(5u64)
-            let clear = call_command(11u64, procheiro_core.Command.Clear)
-            let clear_result = expect_clear(clear)?
-            assert clear_result.entries_removed == 1u64
-            assert clear_result.entries_remaining == 0u64
-            assert clear_result.bytes_remaining == 0u64
-            assert clear_result.selection_cleared
-            assert FakeClipboardCtl.clear_calls() == 1u64
-            assert procheiro.Control.take_changed() == .Some(6u64)
-            let final_status = call_command(12u64, procheiro_core.Command.Status)
-            let final_info = expect_status(final_status)?
-            assert final_info.entries == 0u64
+            let seeded = daemon_seed_and_assert_status(
+                "fake store needle", .None, "needle", 1u64,
+            )?
+            let entry_id = seeded.id
+            daemon_assert_preview(seeded, "fake store needle", 3u64)?
+            daemon_assert_pin(entry_id, 4u64)?
+            daemon_assert_copy(entry_id, .None, 6u64, 0u64)?
+            daemon_assert_pause_resume("paused fake store", "after fake pause", 7u64)?
+            let report = daemon_assert_doctor_passes(14u64)?
+            assert report.checks[0u64].name == "database"
+            assert report.checks[1u64].name == "wayland"
+            daemon_assert_delete_and_clear(entry_id, 10u64, false)?
+            daemon_assert_final_empty_status(13u64)?
         }
     }
 }

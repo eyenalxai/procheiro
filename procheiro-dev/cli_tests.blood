@@ -222,7 +222,8 @@ test "picker trace parser validates fields structurally without regex" {
     assert text_has_picker_trace("noise\n${preview_line}\nmore", 720u32, 480u32)
     assert !text_has_picker_trace(preview_line, 720u32, 481u32)
     assert parse_picker_trace_line("picker: layer_shell=false theme=fallback contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480") is .None
-    assert parse_picker_trace_line("picker: layer_shell=true theme=other contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480") is .None
+    assert parse_picker_trace_line("picker: layer_shell=true theme=other contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480") is .Some(_)
+    assert parse_picker_trace_line("picker: layer_shell=true theme= contrast_ok=true font_set=geist motion=full rendered_pairs=ok logical_w=720 logical_h=480 physical_w=720 physical_h=480") is .None
     assert parse_picker_trace_line("picker: layer_shell=true theme=omarchy contrast_ok=false font_set=builtin motion=reduced rendered_pairs=ok logical_w=320 logical_h=280 physical_w=320 physical_h=280") is .None
     assert parse_picker_trace_line("picker: layer_shell=true theme=omarchy contrast_ok=true font_set=other motion=instant rendered_pairs=ok logical_w=320 logical_h=280 physical_w=320 physical_h=280") is .None
     assert parse_picker_trace_line("picker: layer_shell=true theme=omarchy contrast_ok=true font_set=builtin motion=other rendered_pairs=ok logical_w=320 logical_h=280 physical_w=320 physical_h=280") is .None

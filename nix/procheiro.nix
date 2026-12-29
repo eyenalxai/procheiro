@@ -122,7 +122,7 @@ let
       runHook postInstall
     '';
     meta = {
-      description = "Blood developer tool for Procheiro build, gallery, harness, preview, and fake daemon workflows";
+      description = "Blood developer tool for Procheiro build, gallery, headless harness, preview, live smoke, acceptance, and fake daemon workflows";
       mainProgram = "procheiro-dev";
     };
   };
@@ -212,8 +212,7 @@ let
         deps
       ]
       ++ uiPackages
-      ++ headlessTools
-      ++ [ pkgs.python3 ]; # legacy live smoke scripts only; packages/apps stay python-free until PROCH-58
+      ++ headlessTools;
     shellHook = ''
       ${exportToolEnv}
       defaultCache="''${XDG_CACHE_HOME:-$HOME/.cache}/procheiro/blood-pkgs-${depsKey}"

@@ -27,13 +27,12 @@ reuses a running server or auto-starts `procheiro serve` detached in the backgro
   measured filter metrics (`filter_metrics.blood`), text fitting (`text_fit.blood`),
   Omarchy theme tokens and OKLCH rendered-pair validation (`theme.blood`), base64 PNG
   preview decode/resampling (`preview.blood`, `preview_worker.blood`), gallery manifest
-  and fixtures (`gallery_manifest.tsv`, `gallery_fixtures.blood`), and the persistent
-  Unix-socket client (`client.blood`).
-- `harness/` – live Hyprland smokes (including the picker fake-server smoke).
-  The fake server, headless scripted-compositor/harness paths, and picker
-  preview capture live in the sibling `procheiro-dev` Blood package, driven by
-  the repository Nix flake (`nix develop`, `nix build`, `nix flake check`,
-  `nix run .#<app>`).
+  and test fixtures (`gallery_manifest.tsv`, `gallery_fixtures_tests.blood`), and the
+  persistent Unix-socket client (`client.blood`).
+The fake server, live Hyprland smokes, acceptance, headless
+scripted-compositor/harness paths, and picker preview capture live in the
+sibling `procheiro-dev` Blood package, driven by the repository Nix flake
+(`nix develop`, `nix build`, `nix flake check`, `nix run .#<app>`).
 
 The picker draws a responsive, borderless `FloatingPanel` with exclusive keyboard
 on the Overlay layer and Geist type: a transparent 14 pt outer margin frames an
@@ -170,16 +169,20 @@ paths are assumed.
 
 Root workspace commands (`blood check`, `blood test`, `blood lint`) cover
 `procheiro-core`, `procheiro-wayland`, `procheiro-compositor`, and
-`procheiro-dev`; `procheiro-dev check` runs those and the package checks. The
-`scripts/acceptance.sh` and live smoke scripts intentionally open the picker
-layer on live Hyprland and take keyboard focus; acceptance uses and clears the
-real clipboard. `harness/live_smoke.sh` uses a fake server over a temporary Unix socket
-and a temporary `XDG_RUNTIME_DIR`, never touches the clipboard, launches
-`procheiro` with no arguments, verifies the Overlay layer, types `git` with
-`wtype`, verifies search and `Changed`-event refresh, presses Enter to copy id
-1, checks the image preview decode/upload trace, and verifies layer cleanup.
-The fake server speaks the shared newline-JSON protocol and parses the same
-typed filter tokens.
+`procheiro-dev`; `procheiro-dev check` runs those and the package checks.
+`procheiro-dev live`, `live-picker-daemon-smoke`, and `acceptance` open the
+picker layer on live Hyprland and take keyboard focus; `acceptance` and
+`live-picker-daemon-smoke` use and clear the real clipboard.
+`live-daemon-smoke` opens no layer but uses and clears the real clipboard;
+`live-hyprland-smoke` only reads the host selection for comparison.
+`procheiro-dev live` uses a fake server over a temporary Unix socket and a
+temporary `XDG_RUNTIME_DIR`, checks a valid picker startup trace (layer-shell,
+contrast, font, motion, and logical/physical size) without asserting a theme
+value, never touches the clipboard, launches `procheiro` with no arguments,
+verifies the Overlay layer, types `git` with `wtype`, verifies search and
+`Changed`-event refresh, presses Enter to copy id 1, checks the image preview
+decode/upload trace, and verifies layer cleanup. The fake server speaks the
+shared newline-JSON protocol and parses the same typed filter tokens.
 
 ## Invisible UI previews
 

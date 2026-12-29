@@ -2,9 +2,6 @@
 /// headless Sway ext/wlr clipboard roundtrips.
 namespace procheiro_dev
 
-priv const SCRIPTED_TINY_PNG_B64: str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="
-
-
 priv fn files_equal(a: str, b: str) -> Result<bool, std.sys.IoError> needs { std.sys.Fs } {
     let left: Vec<u8> = try {
         std.sys.Fs.read(a)?
@@ -486,7 +483,7 @@ priv fn make_sandbox_dirs(base: str) -> Result<SandboxDirs, std.sys.IoError> nee
     let config: str = std.path.join(base, "config")
     let home: str = std.path.join(base, "home")
     let cache: str = std.path.join(base, "cache")
-    for dir in [run.clone(), state.clone(), config.clone(), home.clone(), cache.clone(), std.path.join(run, "procheiro")] {
+    for dir in [run.clone(), state.clone(), config.clone(), home.clone(), cache.clone()] {
         let created: Result<(), std.sys.IoError> = try {
             std.sys.Fs.create_dir_mode(dir, 0o700u32)?
             .Ok(())
@@ -1033,18 +1030,7 @@ priv fn run_sway_harness(
         },
     }
     let sway_conf: str = "output HEADLESS-1 {\n  bg #000000 solid_color\n}\n"
-    let tiny_opt: Option<Vec<u8>> = try {
-        .Some(std.enc.base64_decode_vec(SCRIPTED_TINY_PNG_B64, .Standard)?)
-    } catch {
-        std.Malformed { .. } => .None,
-    }
-    let tiny_bytes: Vec<u8> = match tiny_opt {
-        .Some(value) => value,
-        .None => {
-            say_err("cannot decode headless harness tiny PNG fixture")
-            return 1u8
-        },
-    }
+    let tiny_bytes: Vec<u8> = tiny_png_bytes()
     let long_text: str = std.text.repeat("0123456789", 10u64)
     let fixtures: Result<(), std.sys.IoError> = try {
         write_text_file(std.path.join(tmp, "sway.conf"), sway_conf)?

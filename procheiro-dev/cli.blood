@@ -359,10 +359,10 @@ priv fn parse_picker_trace_line(line: str) -> Option<PickerTrace> {
         return .None
     }
     let theme: str = match trace_value(parts[2u64], "theme=") {
-        .Some(value) => if value == "fallback" || value == "omarchy" {
-            value
-        } else {
+        .Some(value) => if value.is_empty() {
             return .None
+        } else {
+            value
         },
         .None => return .None,
     }

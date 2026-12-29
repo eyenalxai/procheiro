@@ -231,6 +231,61 @@ priv fn run_captured_watched(
     }
 }
 
+/// Runs a command with `input` written to stdin and captured text streams, returning
+/// non-zero status as data.
+priv fn run_stdin_captured_watched(
+    cmd: std.sys.Command,
+    input: [u8],
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<RunResult, std.sys.IoError> needs { std.sys.Process, std.sys.Signals, std.sys.Clock } {
+    let options: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Pipe
+        stdout: std.sys.Stream.Capture
+        stderr: std.sys.Stream.Capture
+        own_group: true
+        reset_sigpipe: true
+    }
+    let spawned: Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(cmd, options)
+    let child: std.sys.IoChild = match move spawned {
+        .Ok(value) => value,
+        .Err(error) => return .Err(error),
+    }
+    let wrote: Result<(), std.sys.IoError> = try {
+        child.write_all(input)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, path } => .Err(std.sys.io(kind, path)),
+    }
+    child.close_stdin()
+    match wait_until_exit(mut child, watcher, mut stop, 0u64) {
+        .Exited { exit } => {
+            let closed: Result<std.sys.Output, std.sys.IoError> = try child.close()
+            match move closed {
+                .Ok(output) => match wrote {
+                    .Ok(_) => .Ok(RunResult {
+                        code: exit_code(exit)
+                        stdout: output.stdout
+                        stderr: output.stderr
+                        timed_out: output.timed_out
+                        interrupted: false
+                    }),
+                    .Err(error) => .Err(error),
+                },
+                .Err(error) => .Err(error),
+            }
+        },
+        .Interrupted { code } => {
+            child.abort()
+            .Ok(RunResult { code, stdout: "", stderr: "", timed_out: false, interrupted: true })
+        },
+        .Failed { error } => {
+            child.abort()
+            .Err(error)
+        },
+    }
+}
+
 /// Runs a command with inherited stdout/stderr and returns its exit status.
 priv fn run_inherited_watched(
     mut cmd: std.sys.Command,

@@ -1,0 +1,10 @@
+/// Shared tiny PNG fixture for the developer tool's fake daemon and harnesses.
+namespace procheiro_dev
+
+/// Base64 of the 1x1 RGBA PNG used as the canonical tiny image fixture.
+priv const TINY_PNG_BASE64: str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOoWvT9PwAGwAMTz+NwKgAAAABJRU5ErkJggg=="
+
+/// Decoded bytes of [[TINY_PNG_BASE64]].
+priv fn tiny_png_bytes() -> Vec<u8> {
+    std.enc.base64_decode_vec(TINY_PNG_BASE64, .Standard) ?? Vec.new<u8>()
+}

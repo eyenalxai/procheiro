@@ -1,0 +1,226 @@
+/// Read-only live Hyprland clipboard capture smoke.
+namespace procheiro_dev
+
+/// `procheiro-dev live-hyprland-smoke`: read-only host selection capture.
+priv fn cmd_live_hyprland_smoke() -> u8 needs {
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Signals,
+    std.os.Libc,
+    PosixFs,
+} {
+    if std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .None
+        || std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") is .None {
+        say_err("live smoke skipped: WAYLAND_DISPLAY/XDG_RUNTIME_DIR is not set")
+        return 0u8
+    }
+    if !binary_available("hyprctl") {
+        say_err("live smoke skipped: no reachable Hyprland session")
+        return 0u8
+    }
+    let watcher: std.sys.SignalWatcher = match open_stop_watcher() {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot open signal watcher", error)
+            return 1u8
+        },
+    }
+    defer close_stop_watcher_quiet(move watcher)
+    let stop: StopState = StopState { code: .None }
+    if !hyprland_reachable(watcher, mut stop) {
+        if live_check_stop_before(watcher, mut stop) is .Some(code) {
+            return code
+        }
+        say_err("live smoke skipped: no reachable Hyprland session")
+        return 0u8
+    }
+    if !binary_available("wl-paste") {
+        say_err("live smoke prerequisite missing: wl-paste unavailable")
+        return 2u8
+    }
+    let harness_opt: Option<str> = std.sys.Env.var_non_empty("HARNESS_BIN")
+    let proc_opt: Option<str> = std.sys.Env.var_non_empty("PROCHEIRO_BIN")
+    if harness_opt is .Some(harness_bin) {
+        if !is_executable_file(harness_bin) {
+            say_err("live smoke prerequisite missing: HARNESS_BIN is not executable: ${harness_bin}")
+            return 2u8
+        }
+    } else if proc_opt is .Some(proc_bin) {
+        if !is_executable_file(proc_bin) {
+            say_err("live smoke prerequisite missing: PROCHEIRO_BIN is not executable: ${proc_bin}")
+            return 2u8
+        }
+    } else {
+        let prereq: Option<LiveBuildPrereqs> = live_require_build_prerequisites("live smoke", false)
+        if prereq is .None {
+            return 2u8
+        }
+    }
+    if live_check_stop_before(watcher, mut stop) is .Some(code) {
+        return code
+    }
+
+    let now_pid: u32 = std.sys.Process.pid()
+    let tmp: str = std.path.join(live_temp_base(), "proch16-live.${now_pid}")
+    if entry_exists(tmp) {
+        remove_tree_force_labeled(std.path.OsPath.from_str(tmp), "<live workspace>")
+    }
+    match try make_dir_all_os(std.path.OsPath.from_str(tmp), 0o700u32) {
+        .Ok(_) => (),
+        .Err(error) => {
+            say_err("cannot create live smoke workspace: ${std.sys.IoKind.message(error.kind)} (<live workspace>)")
+            return 1u8
+        },
+    }
+    defer remove_tree_force_labeled(std.path.OsPath.from_str(tmp), "<live workspace>")
+
+    let bin: str = match live_prepare_harness_binary(
+        std.path.join(tmp, "procheiro"), watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(code) => return code,
+    };
+
+    let before_types: str = match live_run_captured_host(
+        "wl-paste", ["--list-types"], watcher, mut stop,
+    ) {
+        .Ok(result) => result.stdout,
+        .Err(error) => {
+            report_process_error("cannot run wl-paste --list-types", error)
+            ""
+        },
+    }
+    if before_types.is_empty() {
+        say_err("live smoke skipped: host clipboard has no readable selection")
+        return 0u8
+    }
+    let mime_opt: Option<str> = clipboard_supported_mime(before_types)
+    let .Some(mime) = mime_opt else {
+        say_err("live smoke skipped: host selection has no supported MIME offer")
+        return 0u8
+    }
+    let before_bin: str = std.path.join(tmp, "before.bin")
+    let paste_err: str = std.path.join(tmp, "paste.err")
+    let before_rc: u8 = match live_wl_paste_to_file(
+        .Some(mime.clone()), before_bin, paste_err, 10_000_000_000u64, watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run wl-paste", error)
+            return 1u8
+        },
+    }
+    if live_check_stop_before(watcher, mut stop) is .Some(code) {
+        return code
+    }
+    if before_rc != 0u8 {
+        say_err("live smoke skipped: host clipboard is not readable as ${mime}")
+        return 0u8
+    }
+    let before_size: u64 = match stat_follow_os_optional(std.path.OsPath.from_str(before_bin)) {
+        .Ok(.Some(stat)) => stat.len,
+        .Ok(.None) => 0u64,
+        .Err(_) => 0u64,
+    }
+    if before_size == 0u64 {
+        say_err("live smoke skipped: host selection is empty")
+        return 0u8
+    }
+
+    let captured_bin: str = std.path.join(tmp, "captured.bin")
+    let capture_log: str = std.path.join(tmp, "capture.log")
+    let harness_env: Vec<str> = host_env_with_overrides([("PROCHEIRO_HARNESS_MODE", "1")])
+    let capture_cmd: std.sys.Command = make_command(
+        bin,
+        [
+            "capture",
+            "--protocol",
+            "auto",
+            "--duration-ms",
+            "1500",
+            "--max-bytes",
+            "4194304",
+            "--out",
+            captured_bin.clone(),
+        ],
+    )
+    capture_cmd.env = .Some(harness_env)
+    let capture_rc: u8 = match live_run_merged(
+        capture_cmd, capture_log, 30_000_000_000u64, watcher, mut stop,
+    ) {
+        .Ok(code) => code,
+        .Err(error) => {
+            report_process_error("cannot run capture harness", error)
+            return 1u8
+        },
+    }
+    if live_check_stop_before(watcher, mut stop) is .Some(code) {
+        return code
+    }
+    if capture_rc != 0u8 {
+        say_err("live smoke capture failed with exit ${capture_rc}")
+        print_log_file(capture_log)
+        return 1u8
+    }
+    let capture_text: str = live_read_text_or_empty(capture_log);
+    say(capture_text)
+    if !capture_text.contains("connected protocol=ext-data-control-v1") {
+        say_err("live smoke did not prefer ext-data-control-v1")
+        return 1u8
+    }
+    match files_equal(before_bin, captured_bin) {
+        .Ok(true) => (),
+        .Ok(false) => {
+            say_err("live smoke captured bytes differ from the host selection")
+            return 1u8
+        },
+        .Err(error) => {
+            report_process_error("cannot compare captured bytes", error)
+            return 1u8
+        },
+    }
+
+    let after_bin: str = std.path.join(tmp, "after.bin")
+    let after_rc: u8 = match live_wl_paste_to_file(
+        .Some(mime.clone()), after_bin, paste_err, 10_000_000_000u64, watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run wl-paste", error)
+            return 1u8
+        },
+    }
+    if live_check_stop_before(watcher, mut stop) is .Some(code) {
+        return code
+    }
+    if after_rc != 0u8 {
+        say_err("live smoke could not re-read the host selection")
+        return 1u8
+    }
+    let after_types: str = match live_run_captured_host(
+        "wl-paste", ["--list-types"], watcher, mut stop,
+    ) {
+        .Ok(result) => result.stdout,
+        .Err(_) => "",
+    }
+    match files_equal(before_bin, after_bin) {
+        .Ok(true) => (),
+        .Ok(false) => {
+            say_err("live smoke changed the host clipboard content")
+            return 1u8
+        },
+        .Err(error) => {
+            report_process_error("cannot compare clipboard content", error)
+            return 1u8
+        },
+    }
+    if after_types != before_types {
+        say_err("live smoke changed the host clipboard offer types")
+        return 1u8
+    }
+    say("live Hyprland smoke passed: read ${before_size} bytes (${mime}) without writing the selection\n")
+    0u8
+}

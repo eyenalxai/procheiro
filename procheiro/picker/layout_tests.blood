@@ -1,23 +1,5 @@
 namespace procheiro
 
-priv fn layout_entry(id: u64, kind: procheiro_core.EntryKind, preview: str, pinned: bool) -> procheiro_core.Entry {
-    procheiro_core.Entry {
-        id
-        kind
-        mime: "text/plain;charset=utf-8"
-        preview: preview.clone()
-        fingerprint: "fp-${id}"
-        byte_size: preview.len()
-        created_at: 10u64
-        last_seen_at: 20u64
-        last_used_at: 0u64
-        seen_count: 1u64
-        use_count: 0u64
-        pinned
-        app_id: .Some("foot")
-    }
-}
-
 priv fn layout_entries(count: u64) -> Vec<procheiro_core.Entry> {
     let entries: Vec<procheiro_core.Entry> = Vec.with_capacity(count)
     for i in 0..count {
@@ -27,17 +9,24 @@ priv fn layout_entries(count: u64) -> Vec<procheiro_core.Entry> {
             2u64 => procheiro_core.EntryKind.Image,
             _ => procheiro_core.EntryKind.File,
         }
-        entries.push(layout_entry(i + 1u64, kind, "entry ${i + 1u64}", i % 7u64 == 0u64))
+        let preview: str = "entry ${i + 1u64}"
+        entries.push(picker_fixture_entry(
+            i + 1u64,
+            kind,
+            "text/plain;charset=utf-8",
+            preview,
+            i % 7u64 == 0u64,
+            .Some("foot"),
+            .None,
+            preview.len(),
+            0u64,
+        ))
     }
     entries
 }
 
 priv fn layout_boot(count: u64) -> PickerState {
-    let s = PickerState.new(Palette.fallback())
-    let results = procheiro_core.SearchResults { entries: layout_entries(count), regex_error: .None }
-    s.apply_search(move results, .First)
-    s.pending_search = .None
-    s
+    picker_boot(layout_entries(count))
 }
 
 priv fn layout_rect_inside(outer: ui.Rect, inner: ui.Rect) -> bool {
@@ -61,24 +50,8 @@ priv fn layout_rect_of(w: ui.Scene<Msg>, id: ui.Id) -> Option<ui.Rect> {
     .Some(snap[0u64].rect)
 }
 
-priv fn layout_text_of(w: ui.Scene<Msg>, id: ui.Id) -> Option<str> {
-    let .Some(node) = w.slab.v.decl.find(id) else { return .None }
-    let ix = node.to_u64()
-    let len = w.slab.v.decl.text_len[ix].to_u64()
-    if len == 0u64 { return .None }
-    let at = w.slab.v.decl.text_at[ix].to_u64()
-    let bytes: [u8] = w.slab.v.decl.bytes.view_of()
-    let slice: [u8] = bytes[at..at + len]
-    let text: str = try {
-        std.text.from_utf8_slice(slice)?
-    } catch {
-        std.Malformed { .. } => return .None,
-    }
-    .Some(text)
-}
-
 priv fn layout_text_is(w: ui.Scene<Msg>, id: ui.Id, want: str) -> bool {
-    match layout_text_of(w, id) {
+    match picker_node_text(w, id) {
         .Some(text) => text == want,
         .None => false,
     }
@@ -101,47 +74,6 @@ priv fn layout_resize(mut s: PickerState, mut w: ui.Scene<Msg>, width: f32, heig
     let _ = s.resize(width, height)
     let _ = w.input_with(mut s, ui.Input.Resize { width, height }, draw_picker, on_picker)
     w.invalidate()
-}
-
-priv fn id_root() -> ui.Id { ui.key("window").child("root") }
-priv fn id_search() -> ui.Id { ui.key("window").child("root").child("searchbar").child("search") }
-priv fn id_searchbar() -> ui.Id { ui.key("window").child("root").child("searchbar") }
-priv fn id_search_count() -> ui.Id { ui.key("window").child("root").child("searchbar").child("count") }
-priv fn id_search_mode() -> ui.Id { ui.key("window").child("root").child("searchbar").child("mode") }
-priv fn id_filters() -> ui.Id { ui.key("window").child("root").child("filters") }
-priv fn id_filter_mode() -> ui.Id { ui.key("window").child("root").child("filters").child("mode") }
-priv fn id_body() -> ui.Id { ui.key("window").child("root").child("body") }
-priv fn id_preview() -> ui.Id { ui.key("window").child("root").child("body").child("preview") }
-priv fn id_preview_sheet() -> ui.Id { ui.key("window").child("root").child("preview_sheet") }
-priv fn id_preview_scroll() -> ui.Id { ui.key("window").child("root").child("preview_sheet").child("preview_stage").child("preview_scroll") }
-priv fn id_preview_text() -> ui.Id { id_preview_scroll().child("preview_text") }
-priv fn id_filter_sheet() -> ui.Id { ui.key("window").child("root").child("body").child("filter_sheet") }
-priv fn id_trigger() -> ui.Id { ui.key("window").child("root").child("filters").child("filter_trigger") }
-priv fn id_footer() -> ui.Id { ui.key("window").child("root").child("footer") }
-priv fn id_footer_status() -> ui.Id { ui.key("window").child("root").child("footer").child("status") }
-priv fn id_listpane() -> ui.Id { ui.key("window").child("root").child("body").child("listpane") }
-priv fn id_sheet_chip(name: str) -> ui.Id { ui.key("window").child("root").child("body").child("filter_sheet").child(name) }
-priv fn id_row_slot(entry_id: u64) -> ui.Id {
-    ui.Id.index(ui.key("window").child("root").child("body").child("listpane").child("rows"), entry_id)
-}
-priv fn id_row(entry_id: u64) -> ui.Id {
-    id_row_slot(entry_id).child("surface")
-}
-priv fn id_row_title(entry_id: u64) -> ui.Id {
-    id_row(entry_id).child("content").child("title")
-}
-priv fn id_row_pin(entry_id: u64) -> ui.Id {
-    id_row(entry_id).child("content").child("pin")
-}
-priv fn id_chip_ids() -> [ui.Id; 6] {
-    [
-        ui.key("window").child("root").child("filters").child("chip_all"),
-        ui.key("window").child("root").child("filters").child("chip_pinned"),
-        ui.key("window").child("root").child("filters").child("chip_text"),
-        ui.key("window").child("root").child("filters").child("chip_url"),
-        ui.key("window").child("root").child("filters").child("chip_image"),
-        ui.key("window").child("root").child("filters").child("chip_file"),
-    ]
 }
 
 test "picker layout uses the settled geometry at 320x280" {
@@ -342,7 +274,7 @@ test "grid cells keep measured chip widths without clipping" {
     assert changed
     let (w, _sh) = layout_step(mut s, 720.0, 480.0)
     assert s.layout.filter_layout is .Grid
-    for id in id_chip_ids() {
+    for id in picker_chip_ids() {
         let rect = layout_rect_of(w, id) ?? ui.Rect.zero()
         assert rect.h >= PICKER_TARGET - 0.01
         assert rect.w >= metrics.max_chip_width - 0.01
@@ -376,29 +308,29 @@ test "mode labels and regex errors stay at the trailing edge only when active ac
     let row_s = layout_boot(12u64)
     let (row_w, _row_sh) = layout_step(mut row_s, 720.0, 480.0)
     assert row_s.layout.filter_layout is .Row
-    assert layout_text_of(row_w, id_search()) is .Some("Search")
-    assert layout_text_of(row_w, id_search_count()) is .None
-    assert layout_rect_of(row_w, id_search_mode()) is .None
-    let row_mode = layout_rect_of(row_w, id_filter_mode()) ?? ui.Rect.zero()
+    assert picker_node_text(row_w, search_id()) is .Some("Search")
+    assert picker_node_text(row_w, picker_search_count_id()) is .None
+    assert layout_rect_of(row_w, picker_search_mode_id()) is .None
+    let row_mode = layout_rect_of(row_w, picker_filter_mode_id()) ?? ui.Rect.zero()
     assert row_mode.w > 0.0
-    let row_filters = layout_rect_of(row_w, id_filters()) ?? ui.Rect.zero()
+    let row_filters = layout_rect_of(row_w, picker_filters_id()) ?? ui.Rect.zero()
     assert layout_rect_inside(row_filters, row_mode)
-    assert layout_text_of(row_w, id_filter_mode()) is .None
+    assert picker_node_text(row_w, picker_filter_mode_id()) is .None
     assert row_mode.x + row_mode.w == row_filters.x + row_filters.w
 
     row_s.search_mode = .Regex
     let (row_regex_w, _row_regex_sh) = layout_step(mut row_s, 720.0, 480.0)
-    assert layout_text_of(row_regex_w, id_filter_mode()) is .Some("Regex")
+    assert picker_node_text(row_regex_w, picker_filter_mode_id()) is .Some("Regex")
     row_s.case_mode = .Sensitive
     let (row_both_w, _row_both_sh) = layout_step(mut row_s, 720.0, 480.0)
-    assert layout_text_of(row_both_w, id_filter_mode()) is .Some("Regex · Sensitive")
+    assert picker_node_text(row_both_w, picker_filter_mode_id()) is .Some("Regex · Sensitive")
     row_s.case_mode = .Insensitive
     let (row_ins_w, _row_ins_sh) = layout_step(mut row_s, 720.0, 480.0)
-    assert layout_text_of(row_ins_w, id_filter_mode()) is .Some("Regex · Insensitive")
+    assert picker_node_text(row_ins_w, picker_filter_mode_id()) is .Some("Regex · Insensitive")
 
     row_s.regex_error = .Some("unclosed character class")
     let (row_err_w, _row_err_sh) = layout_step(mut row_s, 720.0, 480.0)
-    assert layout_text_of(row_err_w, id_filter_mode()) is .Some("! unclosed character class")
+    assert picker_node_text(row_err_w, picker_filter_mode_id()) is .Some("! unclosed character class")
     assert layout_count_text(row_err_w, "unclosed character class") == 1u64
 
     let widths: [f32; 3] = [320.0, 360.0, 300.0]
@@ -407,15 +339,15 @@ test "mode labels and regex errors stay at the trailing edge only when active ac
         let s = layout_boot(12u64)
         let (w, _sh) = layout_step(mut s, widths[i], heights[i])
         assert !(s.layout.filter_layout is .Row)
-        let searchbar = layout_rect_of(w, id_searchbar()) ?? ui.Rect.zero()
-        let mode = layout_rect_of(w, id_search_mode()) ?? ui.Rect.zero()
+        let searchbar = layout_rect_of(w, picker_searchbar_id()) ?? ui.Rect.zero()
+        let mode = layout_rect_of(w, picker_search_mode_id()) ?? ui.Rect.zero()
         assert mode.w == FILTER_MODE_SLOT_WIDTH
         assert layout_rect_inside(searchbar, mode)
-        assert layout_text_of(w, id_search_mode()) is .None
-        let field = layout_rect_of(w, id_search()) ?? ui.Rect.zero()
-        let count = layout_rect_of(w, id_search_count()) ?? ui.Rect.zero()
+        assert picker_node_text(w, picker_search_mode_id()) is .None
+        let field = layout_rect_of(w, search_id()) ?? ui.Rect.zero()
+        let count = layout_rect_of(w, picker_search_count_id()) ?? ui.Rect.zero()
         assert count.w == COUNT_SLOT_WIDTH
-        assert layout_text_of(w, id_search_count()) is .None
+        assert picker_node_text(w, picker_search_count_id()) is .None
         assert !layout_rect_overlap(mode, field)
         assert !layout_rect_overlap(mode, count)
         assert layout_rect_inside(searchbar, count)
@@ -428,18 +360,18 @@ test "mode labels and regex errors stay at the trailing edge only when active ac
         regex_s.regex_error = .Some("unclosed character class")
         let (regex_w, _regex_sh) = layout_step(mut regex_s, widths[i], heights[i])
         assert !(regex_s.layout.filter_layout is .Row)
-        let regex_mode = layout_rect_of(regex_w, id_search_mode()) ?? ui.Rect.zero()
-        let regex_bar = layout_rect_of(regex_w, id_searchbar()) ?? ui.Rect.zero()
+        let regex_mode = layout_rect_of(regex_w, picker_search_mode_id()) ?? ui.Rect.zero()
+        let regex_bar = layout_rect_of(regex_w, picker_searchbar_id()) ?? ui.Rect.zero()
         assert regex_mode.w == FILTER_MODE_SLOT_WIDTH
         assert layout_rect_inside(regex_bar, regex_mode)
-        let fitted_error = layout_text_of(regex_w, id_search_mode()) ?? ""
+        let fitted_error = picker_node_text(regex_w, picker_search_mode_id()) ?? ""
         assert fitted_error.starts_with("! ")
         assert fitted_error.ends_with("…")
         assert !fitted_error.contains("...")
         assert layout_text_width(fitted_error, TYPE_META_SIZE, ui.FACE_REGULAR) <= FILTER_MODE_SLOT_WIDTH + 0.01
         assert layout_count_text(regex_w, "!") == 1u64
-        let regex_field = layout_rect_of(regex_w, id_search()) ?? ui.Rect.zero()
-        let regex_count = layout_rect_of(regex_w, id_search_count()) ?? ui.Rect.zero()
+        let regex_field = layout_rect_of(regex_w, search_id()) ?? ui.Rect.zero()
+        let regex_count = layout_rect_of(regex_w, picker_search_count_id()) ?? ui.Rect.zero()
         assert !layout_rect_overlap(regex_mode, regex_field)
         assert !layout_rect_overlap(regex_mode, regex_count)
     }
@@ -450,23 +382,23 @@ test "narrow active mode labels fit and remain distinguishable" {
     sensitive.search_mode = .Regex
     sensitive.case_mode = .Sensitive
     let (sensitive_w, _sensitive_sh) = layout_step(mut sensitive, 320.0, 280.0)
-    let sensitive_shown = layout_text_of(sensitive_w, id_search_mode()) ?? ""
+    let sensitive_shown = picker_node_text(sensitive_w, picker_search_mode_id()) ?? ""
     assert !sensitive_shown.is_empty()
     assert sensitive_shown.ends_with("…")
     assert layout_text_width(sensitive_shown, TYPE_META_SIZE, ui.FACE_REGULAR) <= FILTER_MODE_SLOT_WIDTH + 0.01
-    assert sensitive_w.a11y.speak(id_search_mode()).contains("Sensitive")
-    assert sensitive_w.a11y.speak(id_search_mode()).contains("Regex")
+    assert sensitive_w.a11y.speak(picker_search_mode_id()).contains("Sensitive")
+    assert sensitive_w.a11y.speak(picker_search_mode_id()).contains("Regex")
 
     let insensitive = layout_boot(12u64)
     insensitive.search_mode = .Regex
     insensitive.case_mode = .Insensitive
     let (insensitive_w, _insensitive_sh) = layout_step(mut insensitive, 320.0, 280.0)
-    let insensitive_shown = layout_text_of(insensitive_w, id_search_mode()) ?? ""
+    let insensitive_shown = picker_node_text(insensitive_w, picker_search_mode_id()) ?? ""
     assert !insensitive_shown.is_empty()
     assert insensitive_shown.ends_with("…")
     assert layout_text_width(insensitive_shown, TYPE_META_SIZE, ui.FACE_REGULAR) <= FILTER_MODE_SLOT_WIDTH + 0.01
-    assert insensitive_w.a11y.speak(id_search_mode()).contains("Insensitive")
-    assert insensitive_w.a11y.speak(id_search_mode()).contains("Regex")
+    assert insensitive_w.a11y.speak(picker_search_mode_id()).contains("Insensitive")
+    assert insensitive_w.a11y.speak(picker_search_mode_id()).contains("Regex")
     assert sensitive_shown != insensitive_shown
 }
 
@@ -478,8 +410,8 @@ test "regex errors fit the mode slot at narrow widths without character clipping
     narrow.regex_error = .Some(full_error.clone())
     let (w, _sh) = layout_step(mut narrow, 320.0, 280.0)
     assert narrow.layout.filter_layout is .Grid
-    let mode_id = id_search_mode()
-    let shown = layout_text_of(w, mode_id) ?? ""
+    let mode_id = picker_search_mode_id()
+    let shown = picker_node_text(w, mode_id) ?? ""
     assert shown.starts_with("! ")
     assert shown.ends_with("…")
     assert !shown.contains("...")
@@ -499,39 +431,39 @@ test "regex errors fit the mode slot at narrow widths without character clipping
     wide.regex_error = .Some("unclosed character class")
     let (wide_w, _wide_sh) = layout_step(mut wide, 720.0, 480.0)
     assert wide.layout.filter_layout is .Row
-    assert layout_text_of(wide_w, id_filter_mode()) is .Some("! unclosed character class")
+    assert picker_node_text(wide_w, picker_filter_mode_id()) is .Some("! unclosed character class")
     assert layout_count_text(wide_w, "unclosed character class") == 1u64
 }
 
 test "default copy is minimal and trailing slots show settled state only" {
     let s = layout_boot(24u64)
     let (w, _sh) = layout_step(mut s, 720.0, 480.0)
-    assert layout_text_of(w, id_search()) is .Some("Search")
+    assert picker_node_text(w, search_id()) is .Some("Search")
     assert layout_rect_of(w, ui.key("window").child("root").child("footer").child("hints")) is .None
-    assert layout_text_of(w, id_search_count()) is .None
-    assert layout_text_of(w, id_filter_mode()) is .None
-    assert layout_text_of(w, id_footer_status()) is .None
+    assert picker_node_text(w, picker_search_count_id()) is .None
+    assert picker_node_text(w, picker_filter_mode_id()) is .None
+    assert picker_node_text(w, picker_footer_status_id()) is .None
     assert layout_rect_of(w, ui.key("window").child("root").child("searchbar").child("glyph")) is .None
 
     s.query = "entry"
     let (query_w, _query_sh) = layout_step(mut s, 720.0, 480.0)
-    assert layout_text_of(query_w, id_search_count()) is .Some("24")
-    assert !layout_text_of(query_w, id_search_count()).unwrap_or("").contains("/")
+    assert picker_node_text(query_w, picker_search_count_id()) is .Some("24")
+    assert !picker_node_text(query_w, picker_search_count_id()).unwrap_or("").contains("/")
     s.search_mode = .Regex
     let (mode_w, _mode_sh) = layout_step(mut s, 720.0, 480.0)
-    assert layout_text_of(mode_w, id_filter_mode()) is .Some("Regex")
+    assert picker_node_text(mode_w, picker_filter_mode_id()) is .Some("Regex")
     s.case_mode = .Sensitive
     let (case_w, _case_sh) = layout_step(mut s, 720.0, 480.0)
-    assert layout_text_of(case_w, id_filter_mode()) is .Some("Regex · Sensitive")
+    assert picker_node_text(case_w, picker_filter_mode_id()) is .Some("Regex · Sensitive")
 
     let filtered = gallery_filtered_state(.Image, PickerFonts.builtin())
     let (filter_w, _filter_sh) = layout_step(mut filtered, 720.0, 480.0)
-    assert layout_text_is(filter_w, id_search_count(), "1")
+    assert layout_text_is(filter_w, picker_search_count_id(), "1")
 
     let empty_query = layout_boot(0u64)
     empty_query.query = "none"
     let (empty_w, _empty_sh) = layout_step(mut empty_query, 720.0, 480.0)
-    assert layout_text_of(empty_w, id_search_count()) is .None
+    assert picker_node_text(empty_w, picker_search_count_id()) is .None
 }
 
 test "empty and error states render once in the list pane with a blank preview" {
@@ -558,7 +490,7 @@ test "empty and error states render once in the list pane with a blank preview" 
     let detail = ui.key("window").child("root").child("body").child("listpane").child("emptylist").child("empty_action")
     assert layout_text_is(daemon_w, title, EMPTY_DAEMON_TITLE)
     assert layout_text_is(daemon_w, detail, EMPTY_DAEMON_DETAIL)
-    assert layout_text_of(daemon_w, id_footer_status()) is .None
+    assert picker_node_text(daemon_w, picker_footer_status_id()) is .None
     assert layout_rect_of(daemon_w, ui.key("window").child("root").child("body").child("preview").child("pmeta")) is .None
 }
 
@@ -573,18 +505,18 @@ priv fn layout_text_width(text: str, size_pt: f32, face: u8) -> f32 {
 test "footer reserves only the settled status slot and hides it when idle" {
     let empty_s = layout_boot(12u64)
     let (empty_w, _empty_sh) = layout_step(mut empty_s, 720.0, 480.0)
-    assert layout_rect_of(empty_w, id_footer()) is .Some(_)
-    assert layout_rect_of(empty_w, id_footer_status()) is .None
-    assert layout_text_of(empty_w, id_footer_status()) is .None
+    assert layout_rect_of(empty_w, picker_footer_id()) is .Some(_)
+    assert layout_rect_of(empty_w, picker_footer_status_id()) is .None
+    assert picker_node_text(empty_w, picker_footer_status_id()) is .None
     assert layout_rect_of(empty_w, ui.key("window").child("root").child("footer").child("hints")) is .None
 
     let normal_s = layout_boot(12u64)
     normal_s.status = .Some(STATUS_COPIED)
     let (normal_w, _normal_sh) = layout_step(mut normal_s, 720.0, 480.0)
-    let normal_footer = layout_rect_of(normal_w, id_footer()) ?? ui.Rect.zero()
-    let normal_status = layout_rect_of(normal_w, id_footer_status()) ?? ui.Rect.zero()
+    let normal_footer = layout_rect_of(normal_w, picker_footer_id()) ?? ui.Rect.zero()
+    let normal_status = layout_rect_of(normal_w, picker_footer_status_id()) ?? ui.Rect.zero()
     let status_width = layout_text_width(STATUS_COPIED, TYPE_META_SIZE, ui.FACE_REGULAR)
-    assert layout_text_is(normal_w, id_footer_status(), STATUS_COPIED)
+    assert layout_text_is(normal_w, picker_footer_status_id(), STATUS_COPIED)
     assert layout_rect_inside(normal_footer, normal_status)
     assert normal_status.w >= status_width - 0.01
     assert normal_status.x == normal_footer.x + FOOTER_PADDING_X
@@ -598,14 +530,14 @@ test "footer reserves only the settled status slot and hides it when idle" {
     let (long_w, _long_sh) = layout_step(mut long_s, 320.0, 340.0)
     let content_width = layout_picker(320.0, 340.0, fallback_filter_metrics()).content_width
     assert layout_text_width(long_text, TYPE_META_SIZE, ui.FACE_REGULAR) > content_width
-    assert layout_rect_of(long_w, id_footer()) is .Some(_)
-    assert layout_rect_of(long_w, id_footer_status()) is .None
+    assert layout_rect_of(long_w, picker_footer_id()) is .Some(_)
+    assert layout_rect_of(long_w, picker_footer_status_id()) is .None
 
     let daemon_s = layout_boot(12u64)
     daemon_s.daemon = .Unavailable { message: "Daemon connection lost" }
     let (daemon_w, _daemon_sh) = layout_step(mut daemon_s, 720.0, 480.0)
-    assert layout_rect_of(daemon_w, id_footer()) is .Some(_)
-    assert layout_rect_of(daemon_w, id_footer_status()) is .None
+    assert layout_rect_of(daemon_w, picker_footer_id()) is .Some(_)
+    assert layout_rect_of(daemon_w, picker_footer_status_id()) is .None
 }
 
 test "resize keeps query selection focus and preview intent and rebuilds the list only when height changes" {
@@ -733,16 +665,16 @@ test "stacked preview visibility changes list height and rebuilds the list once 
     assert s.page_rows() == 9u64
     assert s.list_rebuilds == rebuilds + 1u64
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
-    let listpane = layout_rect_of(w, id_listpane()) ?? ui.Rect.zero()
+    let listpane = layout_rect_of(w, picker_listpane_id()) ?? ui.Rect.zero()
     assert listpane.h == 376.0
-    assert layout_rect_of(w, id_preview()) is .None
+    assert layout_rect_of(w, picker_preview_id()) is .None
     w.input_with(mut s, ctrl(47u32), draw_picker, on_picker)
     assert s.preview_visibility is .Shown
     assert s.list_height == 152.0
     assert s.page_rows() == 3u64
     assert s.list_rebuilds == rebuilds + 2u64
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
-    assert layout_rect_of(w, id_preview()) is .Some(_)
+    assert layout_rect_of(w, picker_preview_id()) is .Some(_)
 }
 
 test "preview sheet is transient and preview intent survives collapse and resize" {
@@ -765,7 +697,7 @@ test "preview sheet is transient and preview intent survives collapse and resize
     assert s.preview_sheet_open
     assert s.preview_visibility is .Hidden
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
-    assert layout_rect_of(w, id_preview_sheet()) is .Some(_)
+    assert layout_rect_of(w, picker_preview_sheet_id()) is .Some(_)
     w.input_with(mut s, ctrl(47u32), draw_picker, on_picker)
     assert !s.preview_sheet_open
     assert s.preview_visibility is .Hidden
@@ -775,7 +707,7 @@ test "preview sheet is transient and preview intent survives collapse and resize
     assert s.layout.preview_mode is .Side
     assert !s.preview_sheet_open
     assert s.preview_visibility is .Hidden
-    assert layout_rect_of(w, id_preview()) is .None
+    assert layout_rect_of(w, picker_preview_id()) is .None
 
     layout_resize(mut s, mut w, 320.0, 280.0)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
@@ -790,7 +722,7 @@ test "preview sheet is transient and preview intent survives collapse and resize
     layout_resize(mut s, mut w, 720.0, 480.0)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
     assert s.preview_visibility is .Hidden
-    assert layout_rect_of(w, id_preview()) is .None
+    assert layout_rect_of(w, picker_preview_id()) is .None
 
     let shown_s = layout_boot(12u64)
     let shown_sh = ui.Window.headless(ui.tokens.Theme.Dark)
@@ -809,7 +741,7 @@ test "preview sheet is transient and preview intent survives collapse and resize
     layout_resize(mut shown_s, mut shown_w, 720.0, 480.0)
     let _ = shown_w.step_with(shown_s, mut shown_sh, ui.OutlineText {}, draw_picker)
     assert shown_s.preview_visibility is .Shown
-    assert layout_rect_of(shown_w, id_preview()) is .Some(_)
+    assert layout_rect_of(shown_w, picker_preview_id()) is .Some(_)
 }
 
 test "collapsed preview sheet takes the content area below search with usable preview space" {
@@ -823,20 +755,20 @@ test "collapsed preview sheet takes the content area below search with usable pr
     assert s.preview_sheet_open
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
     let viewport = ui.Rect.new(0.0, 0.0, 320.0, 280.0)
-    let sheet = layout_rect_of(w, id_preview_sheet()) ?? ui.Rect.zero()
+    let sheet = layout_rect_of(w, picker_preview_sheet_id()) ?? ui.Rect.zero()
     assert layout_rect_inside(viewport, sheet)
     assert sheet.w == s.layout.content_width
     assert sheet.h == s.layout.sheet_height
     assert sheet.h == 180.0
-    assert layout_rect_of(w, id_filters()) is .None
-    assert layout_rect_of(w, id_footer()) is .None
-    assert layout_rect_of(w, id_body()) is .None
-    let searchbar = layout_rect_of(w, id_searchbar()) ?? ui.Rect.zero()
+    assert layout_rect_of(w, picker_filters_id()) is .None
+    assert layout_rect_of(w, picker_footer_id()) is .None
+    assert layout_rect_of(w, picker_body_id()) is .None
+    let searchbar = layout_rect_of(w, picker_searchbar_id()) ?? ui.Rect.zero()
     assert searchbar.h == SEARCH_ROW_HEIGHT
-    let scroll = layout_rect_of(w, id_preview_scroll()) ?? ui.Rect.zero()
+    let scroll = layout_rect_of(w, picker_preview_sheet_scroll_id()) ?? ui.Rect.zero()
     assert scroll.h >= 80.0
     assert layout_rect_inside(sheet, scroll)
-    assert layout_rect_of(w, id_preview_text()) is .Some(_)
+    assert layout_rect_of(w, picker_preview_sheet_text_id()) is .Some(_)
     let sheet_meta = layout_rect_of(w, ui.key("window").child("root").child("preview_sheet").child("pmeta")) ?? ui.Rect.zero()
     assert sheet_meta.h == META_LINE_HEIGHT
     assert sheet_meta.y + sheet_meta.h <= sheet.y + sheet.h - PREVIEW_PADDING + 0.01
@@ -854,25 +786,25 @@ test "collapsed filter sheet trigger and selection work at 300x260" {
     w.prefer(.Instant)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
     assert s.layout.filter_layout is .Trigger
-    assert layout_rect_of(w, id_footer()) is .None
-    let trigger = layout_rect_of(w, id_trigger()) ?? ui.Rect.zero()
+    assert layout_rect_of(w, picker_footer_id()) is .None
+    let trigger = layout_rect_of(w, picker_trigger_id()) ?? ui.Rect.zero()
     assert trigger.h >= PICKER_TARGET - 0.01
     assert trigger.w >= PICKER_TARGET - 0.01
     ui.dispatch_with(mut w, mut s, Msg.ToggleFilterSheet, draw_picker, on_picker)
     assert s.filter_sheet_open
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
-    assert layout_rect_of(w, id_filter_sheet()) is .Some(_)
-    assert layout_rect_of(w, id_listpane()) is .None
-    let first_chip = layout_rect_of(w, id_sheet_chip("chip_all")) ?? ui.Rect.zero()
+    assert layout_rect_of(w, picker_filter_sheet_id()) is .Some(_)
+    assert layout_rect_of(w, picker_listpane_id()) is .None
+    let first_chip = layout_rect_of(w, picker_sheet_chip_id("chip_all")) ?? ui.Rect.zero()
     assert first_chip.h >= PICKER_TARGET - 0.01
-    let body_rect = layout_rect_of(w, id_body()) ?? ui.Rect.zero()
+    let body_rect = layout_rect_of(w, picker_body_id()) ?? ui.Rect.zero()
     assert layout_rect_inside(body_rect, first_chip)
     ui.dispatch_with(mut w, mut s, Msg.Filter(.Pinned), draw_picker, on_picker)
     assert s.filter is .Pinned
     assert !s.filter_sheet_open
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
-    assert layout_rect_of(w, id_filter_sheet()) is .None
-    assert layout_rect_of(w, id_listpane()) is .Some(_)
+    assert layout_rect_of(w, picker_filter_sheet_id()) is .None
+    assert layout_rect_of(w, picker_listpane_id()) is .Some(_)
 }
 
 test "responsive picker scenes keep controls inside the viewport without overlapping targets" {
@@ -885,31 +817,31 @@ test "responsive picker scenes keep controls inside the viewport without overlap
         let (w, _sh) = layout_step(mut s, width, height)
         let layout = s.layout
         let viewport = ui.Rect.new(0.0, 0.0, width, height)
-        let root = layout_rect_of(w, id_root()) ?? ui.Rect.zero()
+        let root = layout_rect_of(w, picker_root_id()) ?? ui.Rect.zero()
         assert root.x == WINDOW_MARGIN
         assert root.y == WINDOW_MARGIN
         assert root.w == width - WINDOW_MARGIN * 2.0
         assert root.h == height - WINDOW_MARGIN * 2.0
 
-        let searchbar = layout_rect_of(w, id_searchbar()) ?? ui.Rect.zero()
+        let searchbar = layout_rect_of(w, picker_searchbar_id()) ?? ui.Rect.zero()
         assert layout_rect_inside(viewport, searchbar)
         assert searchbar.h == SEARCH_ROW_HEIGHT
         assert searchbar.x == WINDOW_MARGIN + layout.inset_x
         assert searchbar.w == layout.content_width
 
-        let search = layout_rect_of(w, id_search()) ?? ui.Rect.zero()
+        let search = layout_rect_of(w, search_id()) ?? ui.Rect.zero()
         assert search.h >= PICKER_TARGET - 0.01
 
-        let filters = layout_rect_of(w, id_filters()) ?? ui.Rect.zero()
+        let filters = layout_rect_of(w, picker_filters_id()) ?? ui.Rect.zero()
         assert layout_rect_inside(viewport, filters)
         assert filters.h == layout.filter_height
 
-        let body = layout_rect_of(w, id_body()) ?? ui.Rect.zero()
+        let body = layout_rect_of(w, picker_body_id()) ?? ui.Rect.zero()
         assert layout_rect_inside(viewport, body)
         assert body.h == layout.body_height
 
         let targets: Vec<ui.Rect> = Vec.with_capacity(20u64)
-        let chip_ids = id_chip_ids()
+        let chip_ids = picker_chip_ids()
         match layout.filter_layout {
             .Row => {
                 let row_y = 0.0
@@ -950,7 +882,7 @@ test "responsive picker scenes keep controls inside the viewport without overlap
                 assert rows[3u64] > rows[0u64] + PICKER_TARGET - 0.01
             }
             .Trigger => {
-                let trigger = layout_rect_of(w, id_trigger()) ?? ui.Rect.zero()
+                let trigger = layout_rect_of(w, picker_trigger_id()) ?? ui.Rect.zero()
                 assert trigger.h >= PICKER_TARGET - 0.01
                 assert trigger.w >= PICKER_TARGET - 0.01
                 assert layout_rect_inside(filters, trigger)
@@ -959,17 +891,17 @@ test "responsive picker scenes keep controls inside the viewport without overlap
         }
 
         if layout.show_footer {
-            let footer = layout_rect_of(w, id_footer()) ?? ui.Rect.zero()
+            let footer = layout_rect_of(w, picker_footer_id()) ?? ui.Rect.zero()
             assert layout_rect_inside(viewport, footer)
             assert footer.h == FOOTER_HEIGHT
         } else {
-            assert layout_rect_of(w, id_footer()) is .None
+            assert layout_rect_of(w, picker_footer_id()) is .None
         }
 
         match layout.preview_mode {
             .Side => {
-                let listpane = layout_rect_of(w, id_listpane()) ?? ui.Rect.zero()
-                let preview = layout_rect_of(w, id_preview()) ?? ui.Rect.zero()
+                let listpane = layout_rect_of(w, picker_listpane_id()) ?? ui.Rect.zero()
+                let preview = layout_rect_of(w, picker_preview_id()) ?? ui.Rect.zero()
                 assert listpane.w == layout.list_width
                 assert listpane.h == layout.body_height
                 assert preview.w == layout.preview_width
@@ -980,8 +912,8 @@ test "responsive picker scenes keep controls inside the viewport without overlap
                 assert !layout_rect_overlap(listpane, preview)
             }
             .Stacked => {
-                let listpane = layout_rect_of(w, id_listpane()) ?? ui.Rect.zero()
-                let preview = layout_rect_of(w, id_preview()) ?? ui.Rect.zero()
+                let listpane = layout_rect_of(w, picker_listpane_id()) ?? ui.Rect.zero()
+                let preview = layout_rect_of(w, picker_preview_id()) ?? ui.Rect.zero()
                 assert listpane.w == layout.content_width
                 assert listpane.h == layout.list_height
                 assert preview.w == layout.content_width
@@ -992,29 +924,29 @@ test "responsive picker scenes keep controls inside the viewport without overlap
                 assert !layout_rect_overlap(listpane, preview)
             }
             .Collapsed => {
-                let listpane = layout_rect_of(w, id_listpane()) ?? ui.Rect.zero()
+                let listpane = layout_rect_of(w, picker_listpane_id()) ?? ui.Rect.zero()
                 assert listpane.w == layout.content_width
                 assert listpane.h == layout.body_height
                 assert layout_rect_inside(body, listpane)
-                assert layout_rect_of(w, id_preview()) is .None
+                assert layout_rect_of(w, picker_preview_id()) is .None
             }
         }
 
-        let listpane_rect = layout_rect_of(w, id_listpane()) ?? ui.Rect.zero()
-        let first_row = layout_rect_of(w, id_row(1u64)) ?? ui.Rect.zero()
-        let first_target = layout_rect_of(w, id_row_slot(1u64)) ?? ui.Rect.zero()
+        let listpane_rect = layout_rect_of(w, picker_listpane_id()) ?? ui.Rect.zero()
+        let first_row = layout_rect_of(w, picker_row_id(1u64)) ?? ui.Rect.zero()
+        let first_target = layout_rect_of(w, picker_row_slot_id(1u64)) ?? ui.Rect.zero()
         assert first_target.h == PICKER_ROW_HEIGHT
         assert first_row.h == PICKER_ROW_SURFACE_HEIGHT
         assert first_target.w == listpane_rect.w - LIST_PLATE_PADDING * 2.0
         assert first_row.w == first_target.w
         assert layout_rect_inside(listpane_rect, first_target)
         assert layout_rect_inside(listpane_rect, first_row)
-        let row_title = layout_rect_of(w, id_row_title(1u64)) ?? ui.Rect.zero()
+        let row_title = layout_rect_of(w, picker_row_title_id(1u64)) ?? ui.Rect.zero()
         assert layout_rect_inside(first_row, row_title)
-        let first_pin = layout_rect_of(w, id_row_pin(1u64)) ?? ui.Rect.zero()
+        let first_pin = layout_rect_of(w, picker_row_pin_id(1u64)) ?? ui.Rect.zero()
         assert first_pin.w == PIN_SLOT_WIDTH
         assert layout_rect_inside(first_row, first_pin)
-        assert layout_rect_of(w, id_row_pin(2u64)) is .None
+        assert layout_rect_of(w, picker_row_pin_id(2u64)) is .None
 
         for i in 0..targets.len() {
             for j in i + 1u64..targets.len() {
@@ -1028,26 +960,26 @@ test "root becomes a vertical scroll when search and one row cannot fit" {
     let s = layout_boot(12u64)
     let (w, _sh) = layout_step(mut s, 320.0, 140.0)
     assert s.layout.root_scroll
-    let root = layout_rect_of(w, id_root()) ?? ui.Rect.zero()
+    let root = layout_rect_of(w, picker_root_id()) ?? ui.Rect.zero()
     assert root.x == WINDOW_MARGIN
     assert root.y == WINDOW_MARGIN
     assert root.w == 320.0 - WINDOW_MARGIN * 2.0
     assert root.h == 140.0 - WINDOW_MARGIN * 2.0
-    let searchbar = layout_rect_of(w, id_searchbar()) ?? ui.Rect.zero()
-    let body = layout_rect_of(w, id_body()) ?? ui.Rect.zero()
+    let searchbar = layout_rect_of(w, picker_searchbar_id()) ?? ui.Rect.zero()
+    let body = layout_rect_of(w, picker_body_id()) ?? ui.Rect.zero()
     assert searchbar.x >= WINDOW_MARGIN
     assert searchbar.x + searchbar.w <= 320.01 - WINDOW_MARGIN
     assert body.x >= WINDOW_MARGIN
     assert body.x + body.w <= 320.01 - WINDOW_MARGIN
-    assert layout_rect_of(w, id_footer()) is .None
-    let trigger = layout_rect_of(w, id_trigger()) ?? ui.Rect.zero()
+    assert layout_rect_of(w, picker_footer_id()) is .None
+    let trigger = layout_rect_of(w, picker_trigger_id()) ?? ui.Rect.zero()
     assert trigger.h >= PICKER_TARGET - 0.01
     assert body.h == LIST_ROW_FLOOR
-    assert layout_rect_of(w, id_search()) is .Some(_)
+    assert layout_rect_of(w, search_id()) is .Some(_)
     let sh2 = ui.Window.headless(ui.tokens.Theme.Dark)
     w.input_with(mut s, ui.Input.Wheel { x: 120.0, y: 60.0, dy: 24.0 }, draw_picker, on_picker)
     let _ = w.step_with(s, mut sh2, ui.OutlineText {}, draw_picker)
-    let scrolled = layout_rect_of(w, id_searchbar()) ?? ui.Rect.zero()
+    let scrolled = layout_rect_of(w, picker_searchbar_id()) ?? ui.Rect.zero()
     assert scrolled.y < searchbar.y
 }
 
@@ -1077,7 +1009,7 @@ test "programmatic logical size changes after startup update the scene and state
         assert s.selected_id() == selected_before
         assert w.focused() == search_id()
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
-        let root = layout_rect_of(w, id_root()) ?? ui.Rect.zero()
+        let root = layout_rect_of(w, picker_root_id()) ?? ui.Rect.zero()
         assert root.w == 1024.0 - WINDOW_MARGIN * 2.0
         assert root.h == 768.0 - WINDOW_MARGIN * 2.0
 
@@ -1091,7 +1023,7 @@ test "programmatic logical size changes after startup update the scene and state
         assert w.focused() == search_id()
         w.invalidate()
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_picker)
-        let resized_root = layout_rect_of(w, id_root()) ?? ui.Rect.zero()
+        let resized_root = layout_rect_of(w, picker_root_id()) ?? ui.Rect.zero()
         assert resized_root.w == 480.0 - WINDOW_MARGIN * 2.0
         assert resized_root.h == 320.0 - WINDOW_MARGIN * 2.0
     }

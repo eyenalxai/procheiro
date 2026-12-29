@@ -145,6 +145,161 @@ priv fn json_assert_u64_field(text: str, field: str, expected: u64) -> Result<()
     json_assert_field(text, field, std.json.Value.from_u64(expected))
 }
 
+priv fn json_assert_bool_field(text: str, field: str, expected: bool) -> Result<(), JsonCheckError> {
+    json_assert_field(text, field, std.json.Value.Bool { value: expected })
+}
+
+priv fn json_str_field(text: str, field: str) -> Result<str, JsonCheckError> {
+    let value: std.json.Value = match json_field(text, field) {
+        .Ok(found) => found,
+        .Err(error) => return .Err(error),
+    }
+    match value.as_str() {
+        .Some(found) => .Ok(found),
+        .None => .Err(JsonCheckError.Type {
+            field: field.clone()
+            expected: "string"
+            found: json_value_kind(value)
+        }),
+    }
+}
+
+priv fn json_status_entries(text: str) -> Result<u64, JsonCheckError> {
+    let value: std.json.Value = match json_field(text, "entries") {
+        .Ok(found) => found,
+        .Err(error) => return .Err(error),
+    }
+    match value.as_u64() {
+        .Some(count) => .Ok(count),
+        .None => .Err(JsonCheckError.Type {
+            field: "entries"
+            expected: "number"
+            found: json_value_kind(value)
+        }),
+    }
+}
+
+priv fn json_assert_status_entries_at_least(text: str, minimum: u64) -> Result<(), JsonCheckError> {
+    let count: u64 = match json_status_entries(text) {
+        .Ok(value) => value,
+        .Err(error) => return .Err(error),
+    }
+    if count >= minimum {
+        .Ok(())
+    } else {
+        .Err(JsonCheckError.Mismatch {
+            field: "entries"
+            expected: ">= ${minimum}"
+            actual: "${count}"
+        })
+    }
+}
+
+priv fn json_entries_len(text: str) -> Result<u64, JsonCheckError> {
+    let value: std.json.Value = match json_field(text, "entries") {
+        .Ok(found) => found,
+        .Err(error) => return .Err(error),
+    }
+    match value {
+        .List { items } => .Ok(items.len()),
+        _ => .Err(JsonCheckError.Type {
+            field: "entries"
+            expected: "array"
+            found: json_value_kind(value)
+        }),
+    }
+}
+
+priv fn json_entries_first_id(text: str) -> Result<Option<u64>, JsonCheckError> {
+    let value: std.json.Value = match json_field(text, "entries") {
+        .Ok(found) => found,
+        .Err(error) => return .Err(error),
+    }
+    let .List { items } = value else {
+        return .Err(JsonCheckError.Type {
+            field: "entries"
+            expected: "array"
+            found: json_value_kind(value)
+        })
+    }
+    if items.len() == 0u64 {
+        return .Ok(.None)
+    }
+    let list: [std.json.Value] = items.view_of()
+    if list.len() == 0u64 {
+        return .Ok(.None)
+    }
+    let first: std.json.Value = list[0u64].clone()
+    let .Some(id_value) = first.get_view("id") else {
+        return .Err(JsonCheckError.Missing { field: "entries[0].id" })
+    }
+    let id_owned: std.json.Value = id_value.to_owned()
+    match id_owned.as_u64() {
+        .Some(id) => .Ok(.Some(id)),
+        .None => .Err(JsonCheckError.Type {
+            field: "entries[0].id"
+            expected: "number"
+            found: json_value_kind(id_owned)
+        }),
+    }
+}
+
+priv fn json_entries_ids(text: str) -> Result<Vec<u64>, JsonCheckError> {
+    let value: std.json.Value = match json_field(text, "entries") {
+        .Ok(found) => found,
+        .Err(error) => return .Err(error),
+    }
+    let .List { items } = value else {
+        return .Err(JsonCheckError.Type {
+            field: "entries"
+            expected: "array"
+            found: json_value_kind(value)
+        })
+    }
+    let list: [std.json.Value] = items.view_of()
+    let ids: Vec<u64> = Vec.with_capacity<u64>(list.len())
+    for i in 0..list.len() {
+        let entry: std.json.Value = list[i].clone()
+        let .Some(id_value) = entry.get_view("id") else {
+            return .Err(JsonCheckError.Missing { field: "entries[${i}].id".clone() })
+        }
+        let id_owned: std.json.Value = id_value.to_owned()
+        match id_owned.as_u64() {
+            .Some(id) => ids.push(id),
+            .None => return .Err(JsonCheckError.Type {
+                field: "entries[${i}].id".clone()
+                expected: "number"
+                found: json_value_kind(id_owned)
+            }),
+        }
+    }
+    .Ok(ids)
+}
+
+priv fn json_entries_contains_id(text: str, target: u64) -> Result<bool, JsonCheckError> {
+    let ids: Vec<u64> = match json_entries_ids(text) {
+        .Ok(value) => value,
+        .Err(error) => return .Err(error),
+    }
+    .Ok(ids.contains(target))
+}
+
+priv fn json_assert_entries_empty(text: str) -> Result<(), JsonCheckError> {
+    let count: u64 = match json_entries_len(text) {
+        .Ok(value) => value,
+        .Err(error) => return .Err(error),
+    }
+    if count == 0u64 {
+        .Ok(())
+    } else {
+        .Err(JsonCheckError.Mismatch {
+            field: "entries"
+            expected: "0"
+            actual: "${count}"
+        })
+    }
+}
+
 priv fn json_check_error_cause(error: JsonCheckError) -> str {
     match error {
         JsonCheckError.Io { kind, .. } => std.sys.IoKind.message(kind),

@@ -2,7 +2,7 @@
 namespace procheiro_dev
 
 priv fn usage() -> str {
-    "usage: procheiro-dev [check|build|gallery|headless|preview|fake-daemon] [args]\n  check (default)       run core and isolated package check/test/lint\n  build [ARGS...]       build procheiro, run checks, gallery, or compositor\n  gallery [-o DIR]      render every manifest gallery capture headlessly\n  headless              run scripted compositor and headless Sway harnesses\n  preview [ARGS...]     capture the picker in isolated headless Sway\n  fake-daemon SOCK LOG  serve deterministic fixtures for picker smoke tests\n"
+    "usage: procheiro-dev [check|build|gallery|headless|preview|live|live-daemon-smoke|live-picker-daemon-smoke|live-hyprland-smoke|acceptance|fake-daemon] [args]\n  check (default)       run core and isolated package check/test/lint\n  build [ARGS...]       build procheiro, run checks, gallery, or compositor\n  gallery [-o DIR]      render every manifest gallery capture headlessly\n  headless              run scripted compositor and headless Sway harnesses\n  preview [ARGS...]     capture the picker in isolated headless Sway\n  live                  run fake-daemon picker smoke on live Hyprland\n  live-daemon-smoke     run live server and CLI smoke on Hyprland\n  live-picker-daemon-smoke  run live picker + real server smoke\n  live-hyprland-smoke   read-only live Hyprland clipboard capture smoke\n  acceptance            run end-to-end live Hyprland acceptance\n  fake-daemon SOCK LOG  serve deterministic fixtures for picker smoke tests\n"
 }
 
 priv fn main_dispatch() -> u8 needs {
@@ -59,6 +59,11 @@ priv fn main_dispatch() -> u8 needs {
             .Some(repo) => cmd_headless(repo, rest.view_of()),
             .None => 2u8,
         },
+        "live" => cmd_live(),
+        "live-daemon-smoke" => cmd_live_daemon_smoke(),
+        "live-picker-daemon-smoke" => cmd_live_picker_daemon_smoke(),
+        "live-hyprland-smoke" => cmd_live_hyprland_smoke(),
+        "acceptance" => cmd_acceptance(),
         _ => {
             say_err("unknown command: ${command}")
             say_err(usage().clone())

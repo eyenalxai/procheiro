@@ -1,0 +1,756 @@
+/// Live Hyprland smoke: real picker auto-starts and drives the real server.
+namespace procheiro_dev
+
+priv fn live_finish_picker(
+    pid: u32,
+    err_path: str,
+    timeout_message: str,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> u8 needs {
+    std.sys.Stdio,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Signals,
+    std.sys.Clock,
+} {
+    match live_wait_process_exit(pid, 80u64, 50i64, watcher, mut stop) {
+        .Ok(.Ready) => (),
+        .Ok(.Stopped) => return live_stop_code_or(watcher, mut stop, 1u8),
+        .Ok(.Exited) | .Ok(.TimedOut) => {
+            print_log_file(err_path)
+            say_err(timeout_message)
+            return 1u8
+        },
+        .Err(error) => {
+            report_process_error("cannot wait for picker", error)
+            return 1u8
+        },
+    }
+    match hyprland_layer_gone("procheiro", watcher, mut stop) {
+        .Ok(true) => (),
+        .Ok(false) => {
+            say_err("picker layer remained after close")
+            return 1u8
+        },
+        .Err(error) => {
+            if live_check_stop_before(watcher, mut stop) is .Some(code) {
+                return code
+            }
+            report_process_error("cannot query Hyprland layers", error)
+            return 1u8
+        },
+    }
+    0u8
+}
+
+priv fn live_picker_session_start(
+    bin: str,
+    env_entries: Vec<str>,
+    work: str,
+    label: str,
+    watcher: std.sys.SignalWatcher,
+    mut stop: StopState,
+) -> Result<(std.sys.IoChild, u32, str), u8> needs {
+    std.sys.Stdio,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Signals,
+    std.sys.Clock,
+} {
+    let out_path: str = std.path.join(work, "${label}.out")
+    let err_path: str = std.path.join(work, "${label}.err")
+    let spawned: Result<std.sys.IoChild, std.sys.IoError> = live_spawn_picker(
+        bin, env_entries, out_path, err_path,
+    )
+    let child: std.sys.IoChild = match spawned {
+        .Ok(value) => value,
+        .Err(error) => {
+            say_err("cannot start picker: ${std.text.show(error)}")
+            return .Err(1u8)
+        },
+    }
+    let pid: u32 = child.pid()
+    match live_wait_layer_for_pid(pid, "procheiro", 80u64, 100i64, watcher, mut stop) {
+        .Ok(.Ready) => (),
+        .Ok(.Stopped) => {
+            let stop_code_value: u8 = live_stop_code_or(watcher, mut stop, 1u8)
+            live_terminate_child("picker", move child, watcher)
+            return .Err(stop_code_value)
+        },
+        .Ok(.Exited) | .Ok(.TimedOut) => {
+            print_log_file(err_path)
+            say_err("picker layer did not appear (${label})")
+            live_terminate_child("picker", move child, watcher)
+            return .Err(1u8)
+        },
+        .Err(error) => {
+            let stop_code_value: Option<u8> = live_check_stop_before(watcher, mut stop)
+            live_terminate_child("picker", move child, watcher)
+            if stop_code_value is .Some(code) {
+                return .Err(code)
+            }
+            report_process_error("cannot query Hyprland layers", error)
+            return .Err(1u8)
+        },
+    }
+    .Ok((child, pid, err_path))
+}
+
+/// `procheiro-dev live-picker-daemon-smoke`: picker + real server smoke.
+priv fn cmd_live_picker_daemon_smoke() -> u8 needs {
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Signals,
+    std.os.Libc,
+    PosixFs,
+} {
+    let wayland_present: bool = std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .Some(_)
+        && std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") is .Some(_)
+    if !wayland_present {
+        say_err("live smoke prerequisite missing: WAYLAND_DISPLAY/XDG_RUNTIME_DIR is not set")
+        return 2u8
+    }
+    let watcher: std.sys.SignalWatcher = match open_stop_watcher() {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot open signal watcher", error)
+            return 1u8
+        },
+    }
+    defer close_stop_watcher_quiet(move watcher)
+    let stop: StopState = StopState { code: .None }
+
+    if !hyprland_reachable(watcher, mut stop) {
+        if live_check_stop_before(watcher, mut stop) is .Some(code) {
+            return code
+        }
+        say_err("live smoke prerequisite missing: no reachable Hyprland session")
+        return 2u8
+    }
+    for tool in ["hyprctl", "wtype", "wl-copy", "wl-paste"] {
+        if !binary_available(tool) {
+            say_err("live smoke prerequisite missing: ${tool} unavailable")
+            return 2u8
+        }
+    }
+    let prereqs_opt: Option<LiveBuildPrereqs> = live_require_build_prerequisites("live smoke", false)
+    let .Some(prereqs) = prereqs_opt else {
+        return 2u8
+    }
+    if live_check_stop_before(watcher, mut stop) is .Some(code) {
+        return code
+    }
+    let wayland_abs_opt: Option<str> = live_wayland_abs(true)
+    let .Some(wayland_abs) = wayland_abs_opt else {
+        say_err("live smoke prerequisite missing: WAYLAND_DISPLAY/XDG_RUNTIME_DIR is not set")
+        return 2u8
+    }
+
+    let created = match live_create_work("proch21-picker-live.") {
+        .Ok(value) => value,
+        .Err(error) => {
+            say_err("cannot create live workspace: ${std.sys.IoKind.message(error.kind)} (<live workspace>)")
+            return 1u8
+        },
+    }
+    let (work, dirs, config_before) = created
+    let tracker: LiveServerTracker = LiveServerTracker {}
+    defer live_cleanup(tracker, work)
+
+    let bin: str = match live_prepare_procheiro_binary(prereqs, work, watcher, mut stop) {
+        .Ok(value) => value,
+        .Err(code) => return code,
+    }
+    tracker.binary = bin.clone()
+    tracker.touched = true
+    live_clear_selection(watcher, mut stop)
+    if live_check_stop_before(watcher, mut stop) is .Some(code) {
+        return code
+    }
+    let cli_env: Vec<str> = live_cli_env(dirs, wayland_abs)
+    let picker_env: Vec<str> = live_picker_trace_env(dirs, wayland_abs)
+    let socket_path: str = std.path.join(std.path.join(dirs.run, "procheiro"), "procheiro.sock")
+
+    // Bootstrap: picker auto-starts the server silently and persists after close.
+    let session = match live_picker_session_start(
+        bin,
+        picker_env,
+        work,
+        "bootstrap",
+        watcher,
+        mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(code) => return code,
+    }
+    let (bootstrap_child, bootstrap_pid, bootstrap_err) = session;
+    defer live_terminate_child("picker", move bootstrap_child, watcher)
+
+    match live_wait_socket(socket_path, 100u64, 50i64, watcher, mut stop) {
+        .Ok(.Ready) => (),
+        .Ok(.Stopped) => return live_stop_code_or(watcher, mut stop, 1u8),
+        .Ok(.TimedOut) | .Ok(.Exited) => {
+            print_log_file(bootstrap_err)
+            say_err("picker auto-start did not create the server socket")
+            return 1u8
+        },
+        .Err(error) => {
+            report_process_error("cannot wait for server socket", error)
+            return 1u8
+        },
+    }
+    let server_pid_opt: Option<u64> = live_find_server_pid(
+        bin, dirs.run, .Some(dirs.state.clone()),
+    )
+    let .Some(server_pid) = server_pid_opt else {
+        say_err("picker auto-start server process not found")
+        return 1u8
+    }
+    tracker.server_pid = server_pid
+    if path_mode_bits(socket_path) != .Some(0o600u64) {
+        say_err("picker auto-started socket is not 0600")
+        return 1u8
+    }
+    if live_read_text_or_empty(bootstrap_err).contains("Starting background server...") {
+        print_log_file(bootstrap_err)
+        say_err("picker printed a CLI startup notice")
+        return 1u8
+    }
+    std.time.sleep(std.time.millis(200i64))
+    match wtype_run(["-k", "Escape"], watcher, mut stop) {
+        .Ok(0u8) => (),
+        .Ok(code) => return code,
+        .Err(error) => {
+            report_process_error("cannot run wtype", error)
+            return 127u8
+        },
+    }
+    let finish_bootstrap: u8 = live_finish_picker(
+        bootstrap_pid, bootstrap_err, "picker did not close", watcher, mut stop,
+    )
+    if finish_bootstrap != 0u8 {
+        return finish_bootstrap
+    }
+    if !process_alive(server_pid.to_u32()) {
+        say_err("auto-started server exited with the picker")
+        return 1u8
+    }
+
+    // Seed unique text and image payloads.
+    let text_payload: str = "p21picker${live_nonce()}"
+    let text_path: str = std.path.join(work, "text.txt")
+    if !live_write_text_checked(text_path, text_payload, "text fixture") {
+        return 1u8
+    }
+    let tiny_path: str = std.path.join(work, "tiny.png")
+    if !live_write_bytes_checked(tiny_path, tiny_png_bytes(), "image fixture") {
+        return 1u8
+    }
+    let text_bytes: Vec<u8> = std.bytes.of_str(text_payload)
+    let text_copy: RunResult = match live_wl_copy_bytes(
+        "text/plain;charset=utf-8", false, text_bytes.view_of(), watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run wl-copy", error)
+            return 1u8
+        },
+    }
+    if text_copy.code != 0u8 {
+        live_report_stderr_if_any(text_copy.stderr)
+        return 1u8
+    }
+    std.time.sleep(std.time.millis(500i64))
+    let image_bytes: Vec<u8> = read_bytes_optional(tiny_path).unwrap_or(Vec.new<u8>())
+    let image_copy: RunResult = match live_wl_copy_bytes(
+        "image/png", false, image_bytes.view_of(), watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run wl-copy", error)
+            return 1u8
+        },
+    }
+    if image_copy.code != 0u8 {
+        live_report_stderr_if_any(image_copy.stderr)
+        return 1u8
+    }
+    let captured: (bool, u64) = match live_wait_status_minimum(
+        bin, cli_env, 2u64, 100u64, 50i64, watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot poll status", error)
+            return 1u8
+        },
+    }
+    if live_check_stop_before(watcher, mut stop) is .Some(code) {
+        return code
+    }
+    if !captured.0 {
+        say_err("auto-started server did not capture text and image")
+        return 1u8
+    }
+
+    // Session 1: find the image, fetch its preview, decode/upload, close.
+    let session = match live_picker_session_start(
+        bin,
+        picker_env,
+        work,
+        "preview",
+        watcher,
+        mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(code) => return code,
+    }
+    let (preview_child, preview_pid, preview_err) = session;
+    defer live_terminate_child("picker", move preview_child, watcher)
+    std.time.sleep(std.time.millis(400i64))
+    match wtype_run(["image"], watcher, mut stop) {
+        .Ok(0u8) => (),
+        .Ok(code) => return code,
+        .Err(error) => {
+            report_process_error("cannot run wtype", error)
+            return 127u8
+        },
+    }
+    let image_ready: LiveWait = match live_wait_file_contains(
+        preview_err, "picker: image ready", 80u64, 50i64, watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot poll picker trace", error)
+            return 1u8
+        },
+    };
+    if image_ready is .Stopped {
+        return live_stop_code_or(watcher, mut stop, 1u8)
+    }
+    if !(image_ready is .Ready) || !process_alive(preview_pid) {
+        print_log_file(preview_err)
+        say_err("picker trace missing: picker: image ready")
+        return 1u8
+    }
+    if !text_has_any_picker_trace(live_read_text_or_empty(preview_err)) {
+        print_log_file(preview_err)
+        say_err("layer-shell, contrast, font, motion, or logical/physical size trace not active")
+        return 1u8
+    }
+    match wtype_run(["-k", "Escape"], watcher, mut stop) {
+        .Ok(0u8) => (),
+        .Ok(code) => return code,
+        .Err(error) => {
+            report_process_error("cannot run wtype", error)
+            return 127u8
+        },
+    }
+    std.time.sleep(std.time.millis(100i64))
+    match wtype_run(["-k", "Escape"], watcher, mut stop) {
+        .Ok(0u8) => (),
+        .Ok(code) => return code,
+        .Err(error) => {
+            report_process_error("cannot run wtype", error)
+            return 127u8
+        },
+    }
+    let finish_preview: u8 = live_finish_picker(
+        preview_pid, preview_err, "picker did not close", watcher, mut stop,
+    )
+    if finish_preview != 0u8 {
+        return finish_preview
+    }
+
+    // Session 2: search unique text payload, copy with Enter, verify clipboard.
+    let session = match live_picker_session_start(
+        bin,
+        picker_env,
+        work,
+        "search",
+        watcher,
+        mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(code) => return code,
+    }
+    let (search_child, search_pid, search_err) = session;
+    defer live_terminate_child("picker", move search_child, watcher)
+    std.time.sleep(std.time.millis(400i64))
+    match wtype_run([text_payload.clone()], watcher, mut stop) {
+        .Ok(0u8) => (),
+        .Ok(code) => return code,
+        .Err(error) => {
+            report_process_error("cannot run wtype", error)
+            return 127u8
+        },
+    }
+    std.time.sleep(std.time.millis(500i64))
+    match wtype_run(["-k", "Return"], watcher, mut stop) {
+        .Ok(0u8) => (),
+        .Ok(code) => return code,
+        .Err(error) => {
+            report_process_error("cannot run wtype", error)
+            return 127u8
+        },
+    }
+    let finish_search: u8 = live_finish_picker(
+        search_pid, search_err, "picker did not close", watcher, mut stop,
+    )
+    if finish_search != 0u8 {
+        return finish_search
+    }
+    if !text_has_picker_action(live_read_text_or_empty(search_err), "copied") {
+        print_log_file(search_err)
+        say_err("picker did not report copy action")
+        return 1u8
+    }
+    let restored: bool = match live_wait_clipboard_bytes(
+        text_bytes.view_of(),
+        60u64,
+        50i64,
+        std.path.join(work, "clipboard.txt"),
+        std.path.join(work, "paste.err"),
+        watcher,
+        mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot poll clipboard restore", error)
+            return 1u8
+        },
+    }
+    if live_check_stop_before(watcher, mut stop) is .Some(code) {
+        return code
+    }
+    if !restored {
+        say_err("picker copy did not restore the searched payload")
+        return 1u8
+    }
+    let after_copy: RunResult = match live_run_captured_env(
+        bin, ["status", "--json"], cli_env, watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run status", error)
+            return 1u8
+        },
+    }
+    if after_copy.code != 0u8 {
+        live_report_stderr_if_any(after_copy.stderr)
+        say_err("status failed after picker copy: exit ${after_copy.code}")
+        return 1u8
+    }
+    if !live_json_report(
+        "history changed after picker copy",
+        json_assert_status_entries_at_least(after_copy.stdout, 2u64),
+    ) {
+        return 1u8
+    }
+
+    // Session 3: pin selected text entry with Ctrl+P.
+    let session = match live_picker_session_start(
+        bin,
+        picker_env,
+        work,
+        "pin",
+        watcher,
+        mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(code) => return code,
+    }
+    let (pin_child, pin_pid, pin_err) = session;
+    defer live_terminate_child("picker", move pin_child, watcher)
+    std.time.sleep(std.time.millis(400i64))
+    match wtype_run([text_payload.clone()], watcher, mut stop) {
+        .Ok(0u8) => (),
+        .Ok(code) => return code,
+        .Err(error) => {
+            report_process_error("cannot run wtype", error)
+            return 127u8
+        },
+    }
+    std.time.sleep(std.time.millis(500i64))
+    match wtype_run(["-M", "ctrl", "-k", "p"], watcher, mut stop) {
+        .Ok(0u8) => (),
+        .Ok(code) => return code,
+        .Err(error) => {
+            report_process_error("cannot run wtype", error)
+            return 127u8
+        },
+    }
+    std.time.sleep(std.time.millis(500i64))
+    if !process_alive(pin_pid) {
+        print_log_file(pin_err)
+        say_err("picker did not close")
+        return 1u8
+    }
+    let pin_search: RunResult = match live_run_captured_env(
+        bin,
+        ["search", text_payload.clone(), "--json"],
+        cli_env,
+        watcher,
+        mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run search", error)
+            return 1u8
+        },
+    }
+    if pin_search.code != 0u8 {
+        live_report_stderr_if_any(pin_search.stderr)
+        say_err("pinned search failed: exit ${pin_search.code}")
+        return 1u8
+    }
+    let pin_count: u64 = match json_entries_len(pin_search.stdout) {
+        .Ok(value) => value,
+        .Err(error) => {
+            say_err("pinned search JSON invalid: ${json_check_error_cause(error)}")
+            return 1u8
+        },
+    }
+    if pin_count == 0u64 {
+        say_err("pinned search returned no entries")
+        return 1u8
+    }
+    if !live_json_report(
+        "picker Ctrl+P did not pin the selected entry",
+        json_assert_bool_field(pin_search.stdout, "entries[0].pinned", true),
+    ) {
+        return 1u8
+    }
+    match wtype_run(["-k", "Escape"], watcher, mut stop) {
+        .Ok(0u8) => (),
+        .Ok(code) => return code,
+        .Err(error) => {
+            report_process_error("cannot run wtype", error)
+            return 127u8
+        },
+    }
+    std.time.sleep(std.time.millis(100i64))
+    match wtype_run(["-k", "Escape"], watcher, mut stop) {
+        .Ok(0u8) => (),
+        .Ok(code) => return code,
+        .Err(error) => {
+            report_process_error("cannot run wtype", error)
+            return 127u8
+        },
+    }
+    let finish_pin: u8 = live_finish_picker(
+        pin_pid, pin_err, "picker did not close", watcher, mut stop,
+    )
+    if finish_pin != 0u8 {
+        return finish_pin
+    }
+
+    // Session 4: delete pinned entry with Delete.
+    let session = match live_picker_session_start(
+        bin,
+        picker_env,
+        work,
+        "delete",
+        watcher,
+        mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(code) => return code,
+    }
+    let (delete_child, delete_pid, delete_err) = session;
+    defer live_terminate_child("picker", move delete_child, watcher)
+    std.time.sleep(std.time.millis(400i64))
+    match wtype_run([text_payload.clone()], watcher, mut stop) {
+        .Ok(0u8) => (),
+        .Ok(code) => return code,
+        .Err(error) => {
+            report_process_error("cannot run wtype", error)
+            return 127u8
+        },
+    }
+    std.time.sleep(std.time.millis(500i64))
+    match wtype_run(["-k", "Delete"], watcher, mut stop) {
+        .Ok(0u8) => (),
+        .Ok(code) => return code,
+        .Err(error) => {
+            report_process_error("cannot run wtype", error)
+            return 127u8
+        },
+    }
+    std.time.sleep(std.time.millis(500i64))
+    if !process_alive(delete_pid) {
+        print_log_file(delete_err)
+        say_err("picker did not close")
+        return 1u8
+    }
+    let delete_search: RunResult = match live_run_captured_env(
+        bin,
+        ["search", text_payload.clone(), "--json"],
+        cli_env,
+        watcher,
+        mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot run search", error)
+            return 1u8
+        },
+    }
+    if delete_search.code != 0u8 {
+        live_report_stderr_if_any(delete_search.stderr)
+        say_err("delete search failed: exit ${delete_search.code}")
+        return 1u8
+    }
+    if !live_json_report(
+        "picker Delete did not delete the selected entry",
+        json_assert_entries_empty(delete_search.stdout),
+    ) {
+        return 1u8
+    }
+    match wtype_run(["-k", "Escape"], watcher, mut stop) {
+        .Ok(0u8) => (),
+        .Ok(code) => return code,
+        .Err(error) => {
+            report_process_error("cannot run wtype", error)
+            return 127u8
+        },
+    }
+    std.time.sleep(std.time.millis(100i64))
+    match wtype_run(["-k", "Escape"], watcher, mut stop) {
+        .Ok(0u8) => (),
+        .Ok(code) => return code,
+        .Err(error) => {
+            report_process_error("cannot run wtype", error)
+            return 127u8
+        },
+    }
+    let finish_delete: u8 = live_finish_picker(
+        delete_pid, delete_err, "picker did not close", watcher, mut stop,
+    );
+    if finish_delete != 0u8 {
+        return finish_delete
+    }
+
+    if !live_stop_server(tracker.server_pid, dirs.run) {
+        return 1u8
+    }
+    tracker.server_pid = 0u64
+
+    // Startup failure: blocked state path opens picker with unavailable status.
+    let fail_run: str = std.path.join(work, "fail/run")
+    let fail_state: str = std.path.join(work, "fail/state")
+    let fail_config: str = std.path.join(work, "fail/config")
+    let fail_home: str = std.path.join(work, "fail/home")
+    let fail_cache: str = std.path.join(work, "fail/cache")
+    for dir in [fail_run.clone(), fail_state.clone(), fail_config.clone(), fail_home.clone(), fail_cache.clone()] {
+        let made: Result<(), std.sys.IoError> = try live_make_private_dir(dir)
+        match made {
+            .Ok(_) => (),
+            .Err(error) => {
+                say_err("cannot create startup-failure directory: ${std.sys.IoKind.message(error.kind)}")
+                return 1u8
+            },
+        }
+    }
+    let blocked_state: str = std.path.join(fail_state, "procheiro")
+    if !live_write_text_checked(blocked_state, "not a directory", "blocked state fixture") {
+        return 1u8
+    }
+    if !live_chmod_checked(blocked_state, 0o200u32, "blocked state fixture") {
+        return 1u8
+    }
+    let fail_dirs: SandboxDirs = SandboxDirs {
+        run: fail_run.clone(),
+        state: fail_state.clone(),
+        config: fail_config.clone(),
+        home: fail_home.clone(),
+        cache: fail_cache.clone(),
+    }
+    let fail_env: Vec<str> = live_picker_trace_env(fail_dirs, wayland_abs)
+    let fail_out: str = std.path.join(work, "fail.out")
+    let fail_err: str = std.path.join(work, "fail.err")
+    let fail_spawn: Result<std.sys.IoChild, std.sys.IoError> = live_spawn_picker(
+        bin, fail_env, fail_out, fail_err,
+    )
+    let fail_child: std.sys.IoChild = match fail_spawn {
+        .Ok(child) => child,
+        .Err(error) => {
+            say_err("cannot start picker: ${std.text.show(error)}")
+            return 1u8
+        },
+    }
+    let fail_pid: u32 = fail_child.pid()
+    defer live_terminate_child("picker", move fail_child, watcher)
+    match live_wait_layer_for_pid(fail_pid, "procheiro", 80u64, 100i64, watcher, mut stop) {
+        .Ok(.Ready) => (),
+        .Ok(.Stopped) => return live_stop_code_or(watcher, mut stop, 1u8),
+        .Ok(.Exited) | .Ok(.TimedOut) => {
+            print_log_file(fail_err)
+            say_err("picker layer did not appear on startup failure")
+            return 1u8
+        },
+        .Err(error) => {
+            if live_check_stop_before(watcher, mut stop) is .Some(code) {
+                return code
+            }
+            report_process_error("cannot query Hyprland layers", error)
+            return 1u8
+        },
+    }
+    let unavailable_wait: LiveWait = match live_wait_file_contains(
+        fail_err, "picker: daemon unavailable reason=", 80u64, 50i64, watcher, mut stop,
+    ) {
+        .Ok(value) => value,
+        .Err(error) => {
+            report_process_error("cannot poll picker trace", error)
+            return 1u8
+        },
+    };
+    if unavailable_wait is .Stopped {
+        return live_stop_code_or(watcher, mut stop, 1u8)
+    }
+    let fail_text: str = live_read_text_or_empty(fail_err)
+    if !fail_text.contains("picker: daemon unavailable reason=background server failed to start:") {
+        print_log_file(fail_err)
+        say_err("picker did not surface the startup failure reason")
+        return 1u8
+    }
+    if !fail_text.contains("state directory is unavailable") {
+        print_log_file(fail_err)
+        say_err("picker startup failure reason missing server detail")
+        return 1u8
+    }
+    if fail_text.contains("Starting background server...") {
+        print_log_file(fail_err)
+        say_err("picker startup failure printed a CLI startup notice")
+        return 1u8
+    }
+    std.time.sleep(std.time.millis(200i64))
+    match wtype_run(["-k", "Escape"], watcher, mut stop) {
+        .Ok(0u8) => (),
+        .Ok(code) => return code,
+        .Err(error) => {
+            report_process_error("cannot run wtype", error)
+            return 127u8
+        },
+    }
+    let finish_fail: u8 = live_finish_picker(
+        fail_pid, fail_err, "picker did not close", watcher, mut stop,
+    );
+    if finish_fail != 0u8 {
+        return finish_fail
+    }
+    if live_server_pids(bin, fail_run, .Some(fail_state.clone())).len() != 0u64 {
+        say_err("picker failure left a server process")
+        return 1u8
+    }
+    if !live_assert_host_config_unchanged("picker E2E", config_before) {
+        return 1u8
+    }
+    say("live picker server smoke ok: picker auto-started server without notice and server persisted, image preview ready, search+copy, Ctrl+P pin, Delete delete, four clean closes, startup failure opened unavailable status with bounded reason, server shutdown, host config unchanged\n")
+    0u8
+}

@@ -1,0 +1,358 @@
+/// Shared auto-start test fixtures: isolated temp layouts, shell script stubs,
+/// fake Status responses, marker polling, and framed one-shot test servers.
+namespace procheiro
+
+@derive(std.Eq, Show)
+priv struct AutoStartServeError {
+    priv message: str,
+}
+
+priv enum Reply {
+    Frame(procheiro_core.Response)
+    Raw(str)
+    Close
+}
+
+priv enum AutoStartMode {
+    Fixed(Reply)
+    EmptyStatus
+    ProbeError
+}
+
+priv fn serve_failure(text: str) -> AutoStartServeError {
+    AutoStartServeError { message: text.clone() }
+}
+
+/// Writes an executable `#!/bin/sh` runtime fixture stub for auto-start tests.
+priv fn auto_start_write_script(path: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(path, "#!/bin/sh\n${body}")?
+    let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, 0o700u32)?
+}
+
+priv fn auto_start_status_info(
+    entries: u64,
+    pinned: u64,
+    bytes: u64,
+    version: str,
+    protocol: u32,
+) -> procheiro_core.StatusInfo {
+    procheiro_core.StatusInfo {
+        paused: false,
+        entries,
+        pinned,
+        bytes,
+        protocol_version: protocol,
+        daemon_version: version.clone(),
+    }
+}
+
+priv fn status_with(id: u64, version: str, protocol: u32) -> procheiro_core.Response {
+    procheiro_core.Response.ok(
+        id,
+        procheiro_core.ResultBody.Status(auto_start_status_info(
+            2u64,
+            1u64,
+            512u64,
+            version,
+            protocol,
+        )),
+    )
+}
+
+priv fn status_reply(id: u64) -> procheiro_core.Response {
+    status_with(id, "0.3.0", procheiro_core.PROTOCOL_VERSION)
+}
+
+priv fn empty_status_reply(id: u64) -> procheiro_core.Response {
+    procheiro_core.Response.ok(
+        id,
+        procheiro_core.ResultBody.Status(auto_start_status_info(
+            0u64,
+            0u64,
+            0u64,
+            "0.3.0",
+            procheiro_core.PROTOCOL_VERSION,
+        )),
+    )
+}
+
+/// Prepares a TempDir child layout for CLI auto-start tests.
+priv fn auto_start_prepare_case_dirs(
+    root: str,
+    create_state: bool,
+    state_mode: u32,
+    create_runtime_procheiro: bool,
+) -> (str, str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let state_base: str = std.path.join(root, "state")
+    let runtime_base: str = std.path.join(root, "runtime")
+    std.sys.Fs.create_dir_mode(state_base, 0o700u32)?
+    std.sys.Fs.create_dir_mode(runtime_base, 0o700u32)?
+    if create_state {
+        std.sys.Fs.create_dir_mode(std.path.join(state_base, "procheiro"), state_mode)?
+    }
+    if create_runtime_procheiro {
+        std.sys.Fs.create_dir_mode(std.path.join(runtime_base, "procheiro"), 0o700u32)?
+    }
+    (state_base, runtime_base)
+}
+
+priv fn auto_start_env_map(
+    state_base: str,
+    runtime_base: str,
+) -> std.sys.EnvMap fails { std.Malformed } {
+    let pairs: [(str, str); 2] = [
+        ("XDG_STATE_HOME", state_base.clone()),
+        ("XDG_RUNTIME_DIR", runtime_base.clone()),
+    ]
+    std.sys.EnvMap.from(pairs)?
+}
+
+priv fn send_raw(server: std.os.Fd, text: str) needs { std.sys.Net } fails { AutoStartServeError } {
+    let bytes: Vec<u8> = std.bytes.of_str(text)
+    try {
+        std.sys.Net.send(server, bytes)?
+    } catch {
+        error => fail serve_failure(std.sys.IoKind.message(error.kind)),
+    }
+}
+
+priv fn auto_start_read_request(
+    server: std.os.Fd,
+) -> procheiro_core.Request needs { std.sys.Net } fails { AutoStartServeError } {
+    let reader = procheiro_core.FrameReader.new(procheiro_core.MAX_FRAME_BYTES)
+    let frame = try {
+        reader.read_frame(server)?
+    } catch {
+        error => fail serve_failure(std.text.show(error)),
+    }
+    try {
+        procheiro_core.decode_request_frame(frame.view_of())?
+    } catch {
+        error => fail serve_failure(std.text.show(error)),
+    }
+}
+
+priv fn auto_start_send_response(
+    server: std.os.Fd,
+    response: procheiro_core.Response,
+) needs { std.sys.Net } fails { AutoStartServeError } {
+    let encoded = try {
+        procheiro_core.encode_response_frame(response)?
+    } catch {
+        error => fail serve_failure(std.text.show(error)),
+    }
+    send_raw(server, encoded)?
+}
+
+priv fn auto_start_serve_reply(
+    server: std.os.Fd,
+    reply: Reply,
+) needs { std.sys.Net } fails { AutoStartServeError } {
+    match reply {
+        .Frame(response) => auto_start_send_response(server, response)?,
+        .Raw(text) => send_raw(server, text)?,
+        .Close => (),
+    }
+}
+
+priv fn auto_start_serve_mode(
+    move server: std.os.Fd,
+    move mode: AutoStartMode,
+) -> procheiro_core.Request needs { std.sys.Net } fails { AutoStartServeError } {
+    defer std.sys.Net.close_quiet(move server)
+    let request: procheiro_core.Request = auto_start_read_request(server)?
+    match move mode {
+        .Fixed(reply) => auto_start_serve_reply(server, reply)?,
+        .EmptyStatus => auto_start_send_response(server, empty_status_reply(request.id))?,
+        .ProbeError => auto_start_send_response(
+            server,
+            procheiro_core.Response.err(
+                request.id,
+                procheiro_core.ErrorObject.new(procheiro_core.ErrorCode.Unsupported, "probe rejected"),
+            ),
+        )?,
+    }
+    request
+}
+
+priv fn serve_one_connection(
+    move server: std.os.Fd,
+    reply: Reply,
+) -> procheiro_core.Request needs { std.sys.Net } fails { AutoStartServeError } {
+    auto_start_serve_mode(move server, AutoStartMode.Fixed(reply.clone()))?
+}
+
+priv fn auto_start_accept(
+    listener: std.os.Fd,
+) -> std.os.Fd needs { std.sys.Unix } fails { AutoStartServeError } {
+    try {
+        std.sys.Unix.accept(listener)?
+    } catch {
+        error => fail serve_failure(std.sys.IoKind.message(error.kind)),
+    }
+}
+
+priv fn serve_replies(
+    raw_listener: i32,
+    replies: [Reply],
+) -> Vec<procheiro_core.Request> needs { std.sys.Unix, std.sys.Net } fails { AutoStartServeError } {
+    let listener: std.os.Fd = std.os.from_raw(raw_listener)
+    defer std.sys.Net.close_quiet(move listener)
+    let requests: Vec<procheiro_core.Request> = Vec.new<procheiro_core.Request>()
+    for reply in replies {
+        let server: std.os.Fd = auto_start_accept(listener)?
+        let request: procheiro_core.Request = serve_one_connection(move server, reply)?
+        requests.push(request)
+    }
+    requests
+}
+
+priv fn responses_to_replies(responses: [procheiro_core.Response]) -> Vec<Reply> {
+    let replies: Vec<Reply> = Vec.with_capacity<Reply>(responses.len())
+    for response in responses {
+        replies.push(Reply.Frame(response.clone()))
+    }
+    replies
+}
+
+priv fn auto_start_wait_marker(
+    marker: str,
+    attempts: u64,
+) needs { std.sys.Fs, std.sys.Clock } fails { AutoStartServeError } {
+    let seen: bool = false
+    for _ in 0..attempts {
+        let exists: bool = try {
+            std.sys.Fs.exists(marker)?
+        } catch {
+            error => fail serve_failure(std.text.show(error)),
+        }
+        if exists {
+            seen = true
+            break
+        }
+        std.time.sleep(std.time.millis(5))
+    }
+    if !seen {
+        fail serve_failure("startup script did not run")
+    }
+}
+
+priv fn auto_start_serve_when_marker(
+    marker: str,
+    socket_path: str,
+    replies: [Reply],
+    attempts: u64,
+) -> Vec<procheiro_core.Request> needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock } fails { AutoStartServeError } {
+    auto_start_wait_marker(marker, attempts)?
+    let listener: std.os.Fd = try {
+        std.sys.Unix.listen(socket_path, 8)?
+    } catch {
+        error => fail serve_failure(std.sys.IoKind.message(error.kind)),
+    }
+    let raw_listener: i32 = std.os.into_raw(move listener)
+    serve_replies(raw_listener, replies)?
+}
+
+priv fn serve_delayed_replies(
+    marker: str,
+    socket_path: str,
+    replies: [Reply],
+) -> Vec<procheiro_core.Request> needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock } fails { AutoStartServeError } {
+    auto_start_serve_when_marker(marker, socket_path, replies, 600u64)?
+}
+
+priv fn auto_start_serve_single_mode_when_marker(
+    marker: str,
+    socket_path: str,
+    move mode: AutoStartMode,
+    attempts: u64,
+) -> procheiro_core.Request needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock } fails { AutoStartServeError } {
+    auto_start_wait_marker(marker, attempts)?
+    let listener: std.os.Fd = try {
+        std.sys.Unix.listen(socket_path, 4)?
+    } catch {
+        error => fail serve_failure(std.sys.IoKind.message(error.kind)),
+    }
+    defer std.sys.Net.close_quiet(move listener)
+    let server: std.os.Fd = auto_start_accept(listener)?
+    auto_start_serve_mode(move server, move mode)?
+}
+
+priv fn auto_start_stall_once(
+    raw_listener: i32,
+) needs { std.sys.Unix, std.sys.Net, std.sys.Clock } fails { AutoStartServeError } {
+    let listener: std.os.Fd = std.os.from_raw(raw_listener)
+    defer std.sys.Net.close_quiet(move listener)
+    let server: std.os.Fd = try {
+        std.sys.Unix.accept(listener)?
+    } catch {
+        error => fail serve_failure(std.text.show(error)),
+    }
+    defer std.sys.Net.close_quiet(move server)
+    std.time.sleep(std.time.millis(200))
+}
+
+priv fn auto_start_exchange_listener(
+    listener: std.os.Fd,
+    error_reply: bool,
+) -> procheiro_core.Request needs { std.sys.Unix, std.sys.Net } fails { AutoStartServeError } {
+    let server: std.os.Fd = auto_start_accept(listener)?
+    let mode: AutoStartMode = if error_reply {
+        AutoStartMode.ProbeError
+    } else {
+        AutoStartMode.EmptyStatus
+    }
+    auto_start_serve_mode(move server, move mode)?
+}
+
+priv fn auto_start_exchange_raw(
+    raw_listener: i32,
+    error_reply: bool,
+) -> procheiro_core.Request needs { std.sys.Unix, std.sys.Net } fails { AutoStartServeError } {
+    let listener: std.os.Fd = std.os.from_raw(raw_listener)
+    defer std.sys.Net.close_quiet(move listener)
+    auto_start_exchange_listener(listener, error_reply)?
+}
+
+priv fn auto_start_probe_and_reopen(
+    marker: str,
+    socket_path: str,
+) -> procheiro_core.Request needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock } fails { AutoStartServeError } {
+    auto_start_wait_marker(marker, 400u64)?
+    let listener: std.os.Fd = try {
+        std.sys.Unix.listen(socket_path, 4)?
+    } catch {
+        error => fail serve_failure(std.sys.IoKind.message(error.kind)),
+    }
+    defer std.sys.Net.close_quiet(move listener)
+    let request: procheiro_core.Request = auto_start_exchange_listener(listener, false)?
+    let reopened: std.os.Fd = try {
+        std.sys.Unix.accept(listener)?
+    } catch {
+        error => fail serve_failure(std.text.show(error)),
+    }
+    std.sys.Net.close_quiet(move reopened)
+    request
+}
+
+priv fn auto_start_status_count(
+    marker: str,
+    socket_path: str,
+    count: u64,
+) -> Vec<procheiro_core.Request> needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Clock } fails { AutoStartServeError } {
+    auto_start_wait_marker(marker, 400u64)?
+    let listener: std.os.Fd = try {
+        std.sys.Unix.listen(socket_path, 8)?
+    } catch {
+        error => fail serve_failure(std.sys.IoKind.message(error.kind)),
+    }
+    defer std.sys.Net.close_quiet(move listener)
+    let requests: Vec<procheiro_core.Request> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let request: procheiro_core.Request = auto_start_exchange_listener(listener, false)?
+        requests.push(request)
+    }
+    requests
+}
