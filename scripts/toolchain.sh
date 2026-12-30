@@ -9,19 +9,6 @@ PROCHEIRO_BLOOD_VERSION="0.0.24"
 PROCHEIRO_BLOOD_COMMIT="41b020de0f8213cccfbd1d538d937ca0eb4b9c1a"
 PROCHEIRO_PKG_TREE_SHA256="8106adecdd00fa2a8a6da7fac5c4ae085b9d382f467e56200bf629ba06dba716"
 PROCHEIRO_PKG_DIRS=(abi color gpu motion ui verify)
-PROCHEIRO_PKG_MANIFESTS=(
-  abi/package.blood
-  color/package.blood
-  gpu/package.blood
-  motion/package.blood
-  ui/package.blood
-  ui/authority/package.blood
-  ui/doc/package.blood
-  ui/handoff/package.blood
-  ui/render_plan/package.blood
-  ui/tokens/package.blood
-  verify/package.blood
-)
 
 procheiro_resolve_executable() {
   local candidate="$1" label="$2" hint="${3:-}" resolved
@@ -42,21 +29,16 @@ procheiro_resolve_executable() {
 }
 
 procheiro_resolve_blood() {
-  local candidate resolved version_line word1="" word2=""
+  local resolved version_line tool_name="" version_token=""
   if [ -n "${PROCHEIRO_BLOOD:-}" ]; then
     resolved="$(procheiro_resolve_executable "$PROCHEIRO_BLOOD" "PROCHEIRO_BLOOD" "")" || return 1
   else
-    candidate="$(command -v blood 2>/dev/null || true)"
-    if [ -z "$candidate" ]; then
-      printf 'missing Blood %s; put blood %s on PATH or set PROCHEIRO_BLOOD.\n' \
-        "$PROCHEIRO_BLOOD_VERSION" "$PROCHEIRO_BLOOD_VERSION" >&2
-      return 1
-    fi
-    resolved="$candidate"
+    resolved="$(procheiro_resolve_executable blood "Blood $PROCHEIRO_BLOOD_VERSION" \
+      "; put blood $PROCHEIRO_BLOOD_VERSION on PATH or set PROCHEIRO_BLOOD.")" || return 1
   fi
   version_line="$("$resolved" --version 2>/dev/null | head -n 1 | tr -d '\r' || true)"
-  read -r word1 word2 _ <<< "$version_line" || true
-  if [ "$word1" != "blood" ] || [ "$word2" != "$PROCHEIRO_BLOOD_VERSION" ]; then
+  read -r tool_name version_token _ <<< "$version_line" || true
+  if [ "$tool_name" != "blood" ] || [ "$version_token" != "$PROCHEIRO_BLOOD_VERSION" ]; then
     printf 'Blood %s is required (found: %s); put Blood %s on PATH or set PROCHEIRO_BLOOD.\n' \
       "$PROCHEIRO_BLOOD_VERSION" "${version_line:-no version output}" "$PROCHEIRO_BLOOD_VERSION" >&2
     return 1
@@ -81,6 +63,11 @@ procheiro_require_blood_cc() {
   export BLOOD_CC
 }
 
+_procheiro_is_std_store() {
+  local store="$1"
+  [ -f "$store/sysroot.k2" ] && [ -d "$store/k2-std" ]
+}
+
 procheiro_ensure_std_store() {
   local blood_path store blood_dir
   if [ -z "${BLOOD:-}" ]; then
@@ -94,16 +81,16 @@ procheiro_ensure_std_store() {
   blood_dir="$(cd "$(dirname "$blood_path")" && pwd)"
   if [ -n "${BLOOD_STD_STORE:-}" ]; then
     store="$BLOOD_STD_STORE"
-  elif [ -f "$blood_dir/std-store/sysroot.k2" ] && [ -d "$blood_dir/std-store/k2-std" ]; then
+  elif _procheiro_is_std_store "$blood_dir/std-store"; then
     store="$blood_dir/std-store"
-  elif [ -f "$blood_dir/../share/blood/std-store/sysroot.k2" ] && [ -d "$blood_dir/../share/blood/std-store/k2-std" ]; then
+  elif _procheiro_is_std_store "$blood_dir/../share/blood/std-store"; then
     store="$blood_dir/../share/blood/std-store"
   else
     printf 'missing Blood %s std-store; install the complete Blood %s release or set BLOOD_STD_STORE.\n' \
       "$PROCHEIRO_BLOOD_VERSION" "$PROCHEIRO_BLOOD_VERSION" >&2
     return 1
   fi
-  if [ ! -f "$store/sysroot.k2" ] || [ ! -d "$store/k2-std" ]; then
+  if ! _procheiro_is_std_store "$store"; then
     printf 'invalid Blood std-store at %s; expected sysroot.k2 and k2-std.\n' "$store" >&2
     return 1
   fi
@@ -209,6 +196,31 @@ _procheiro_stage_pkgs() {
   _procheiro_check_pkg_dirs "$stage/pkg" || return 1
 }
 
+_procheiro_check_pkg_root() {
+  local base="$1" entry name allowed pkg
+  (
+    shopt -s nullglob dotglob
+    for entry in "$base"/*; do
+      name="${entry##*/}"
+      case "$name" in
+        .pkg-sha256|.pkg-revision)
+          continue
+          ;;
+      esac
+      allowed=false
+      for pkg in "${PROCHEIRO_PKG_DIRS[@]}"; do
+        if [ "$name" = "$pkg" ]; then
+          allowed=true
+          break
+        fi
+      done
+      if [ "$allowed" != true ]; then
+        return 1
+      fi
+    done
+  )
+}
+
 procheiro_sync_pkgs() (
   set -euo pipefail
   stage=""
@@ -220,6 +232,7 @@ procheiro_sync_pkgs() (
   trap cleanup EXIT
   mkdir -p "$ROOT/.build"
   stage="$(mktemp -d "$ROOT/.build/packages.XXXXXX")"
+  procheiro_rm_tree_writable "$ROOT/pkg"
   _procheiro_stage_pkgs "$stage"
   actual="$(procheiro_tree_sha256 "$stage/pkg" "${PROCHEIRO_PKG_DIRS[@]}")"
   if [ "$actual" != "$PROCHEIRO_PKG_TREE_SHA256" ]; then
@@ -227,24 +240,23 @@ procheiro_sync_pkgs() (
       "$PROCHEIRO_PKG_TREE_SHA256" "$actual" >&2
     exit 1
   fi
-  for manifest in "${PROCHEIRO_PKG_MANIFESTS[@]}"; do
-    if [ ! -f "$stage/pkg/$manifest" ]; then
-      printf 'synced Blood pkg tree is missing %s.\n' "$manifest" >&2
-      exit 1
-    fi
-  done
   printf '%s\n' "$actual" > "$stage/pkg/.pkg-sha256"
   printf '%s\n' "$PROCHEIRO_BLOOD_COMMIT" > "$stage/pkg/.pkg-revision"
-  procheiro_rm_tree_writable "$ROOT/pkg"
   mv "$stage/pkg" "$ROOT/pkg"
   printf 'bootstrap: synced Blood pkg snapshot (%s) into %s\n' \
     "${PROCHEIRO_BLOOD_COMMIT:0:10}" "$ROOT/pkg" >&2
 )
 
 procheiro_pkgs_current() {
-  local actual
-  _procheiro_check_pkg_dirs "$ROOT/pkg" >/dev/null 2>&1 || return 1
-  actual="$(procheiro_tree_sha256 "$ROOT/pkg" "${PROCHEIRO_PKG_DIRS[@]}" 2>/dev/null)" || return 1
+  local pkg_root="$ROOT/pkg" actual
+  [ -d "$pkg_root" ] && [ ! -L "$pkg_root" ] || return 1
+  _procheiro_check_pkg_dirs "$pkg_root" >/dev/null 2>&1 || return 1
+  _procheiro_check_pkg_root "$pkg_root" || return 1
+  [ -f "$pkg_root/.pkg-sha256" ] && [ ! -L "$pkg_root/.pkg-sha256" ] || return 1
+  [ -f "$pkg_root/.pkg-revision" ] && [ ! -L "$pkg_root/.pkg-revision" ] || return 1
+  [ "$(cat "$pkg_root/.pkg-sha256" 2>/dev/null)" = "$PROCHEIRO_PKG_TREE_SHA256" ] || return 1
+  [ "$(cat "$pkg_root/.pkg-revision" 2>/dev/null)" = "$PROCHEIRO_BLOOD_COMMIT" ] || return 1
+  actual="$(procheiro_tree_sha256 "$pkg_root" "${PROCHEIRO_PKG_DIRS[@]}" 2>/dev/null)" || return 1
   [ "$actual" = "$PROCHEIRO_PKG_TREE_SHA256" ]
 }
 
