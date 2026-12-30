@@ -37,8 +37,8 @@ nixpkgs rev `a70507a5bf7d2cf17e49402ec3da4471a4d2867d`):
   `checks.x86_64-linux.core` and `checks.x86_64-linux.procheiro` built and
   passed in the sandbox; warning that incompatible aarch64-linux checks were
   omitted).
-- `nix build` -> built the `procheiro-0.3.0` derivation;
-  `result/bin/procheiro --version` printed `procheiro 0.3.0`.
+- `nix build` -> built the `procheiro-0.4.0` derivation;
+  `result/bin/procheiro --version` printed `procheiro 0.4.0`.
 - `procheiro-dev gallery -o /tmp/opencode/proch59-gallery` -> rendered all 24
   manifest captures at their requested logical sizes and scales: 16 baseline
   `720x480` Scale1x PNGs (`01-empty` through `14-long-list`, `16-status-copied`,
@@ -53,7 +53,7 @@ nixpkgs rev `a70507a5bf7d2cf17e49402ec3da4471a4d2867d`):
   (dynamic seats, cancellation, device removal, MIME bounds on ext and wlr)`
   and `headless Wayland harness passed (ext and wlr protocol paths)`, exit 0.
 - `procheiro-dev build -o /tmp/opencode/proch59-procheiro` -> built the binary;
-  `--version` printed `procheiro 0.3.0`.
+  `--version` printed `procheiro 0.4.0`.
 - `git ls-files '*.sh' '*.py' '*.c' '*.h'` -> empty (no tracked shell, Python,
   or C source files).
 - `procheiro-dev gallery` and `procheiro-dev build --gallery` read
@@ -253,7 +253,7 @@ Observed:
 
 - Start: temporary runtime directory `$tmp/runtime/procheiro` mode `700`, socket
   mode `600`, state directory mode `700`; transient systemd runtime directory
-  mode `700`; `procheiro status --json` reported daemon `0.3.0` protocol `1`;
+  mode `700`; `procheiro status --json` reported daemon `0.4.0` protocol `1`;
   `procheiro doctor` reported `PASS wayland: ext-data-control-v1 available`,
   `PASS build_info`, and `doctor: all checks passed`.
 - Restart: `systemctl --user restart` produced a new main PID; after

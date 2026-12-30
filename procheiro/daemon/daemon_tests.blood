@@ -769,7 +769,7 @@ priv fn daemon_seed_and_assert_status(
     assert info.pinned == 0u64
     assert info.bytes > 0u64
     assert !info.paused
-    assert info.daemon_version == "0.3.0"
+    assert info.daemon_version == "0.4.0"
     assert info.protocol_version == procheiro_core.PROTOCOL_VERSION
     let search = call_command(request_id + 1u64, procheiro_core.Command.Search { query: query.clone(), limit: 10u64 })
     assert search.error is .None

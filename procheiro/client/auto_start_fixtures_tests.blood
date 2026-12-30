@@ -62,7 +62,7 @@ priv fn status_with(id: u64, version: str, protocol: u32) -> procheiro_core.Resp
 }
 
 priv fn status_reply(id: u64) -> procheiro_core.Response {
-    status_with(id, "0.3.0", procheiro_core.PROTOCOL_VERSION)
+    status_with(id, "0.4.0", procheiro_core.PROTOCOL_VERSION)
 }
 
 priv fn empty_status_reply(id: u64) -> procheiro_core.Response {
@@ -72,7 +72,7 @@ priv fn empty_status_reply(id: u64) -> procheiro_core.Response {
             0u64,
             0u64,
             0u64,
-            "0.3.0",
+            "0.4.0",
             procheiro_core.PROTOCOL_VERSION,
         )),
     )
