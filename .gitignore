@@ -1,4 +1,6 @@
 .blood/
+.build/
+pkg/
 bin/
 result
 result-*
