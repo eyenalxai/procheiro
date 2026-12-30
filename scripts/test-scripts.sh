@@ -4,11 +4,10 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TOOLCHAIN_SH="$ROOT/scripts/toolchain.sh"
-INSTALL_TOOLCHAIN="$ROOT/scripts/install-toolchain.sh"
 BOOTSTRAP="$ROOT/scripts/bootstrap.sh"
+BASH_BIN="$(command -v bash)"
 # shellcheck source=scripts/toolchain.sh
 . "$TOOLCHAIN_SH"
-export FAKE_PC_PACKAGES="${PROCHEIRO_PC_PACKAGES[*]}"
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/procheiro-scripts.XXXXXX")"
 
 cleanup() {
@@ -52,83 +51,116 @@ make_exec() {
   chmod +x "$path"
 }
 
-test_override_resolution() {
-  local case_dir="$TMP_ROOT/resolve"
+make_blood() {
+  local path="$1" version="$2"
+  make_exec "$path" "#!/bin/sh
+if [ \"\${1:-}\" = \"--version\" ]; then
+  printf 'blood ${version} (store vintage #test)\\n'
+  exit 0
+fi
+exit 0"
+}
+
+make_compiler_cmd() {
+  local path="$1" status="${2:-0}"
+  make_exec "$path" "#!/bin/sh
+if [ \"\${1:-}\" = \"--version\" ]; then
+  if [ '${status}' -eq 0 ]; then
+    printf 'fake compiler 1.0\\n'
+  fi
+  exit '${status}'
+fi
+exit 0"
+}
+
+test_blood_resolution() {
+  local case_dir="$TMP_ROOT/blood"
+  local path_bin="$case_dir/path-bin"
+  local root="$case_dir/root"
   local override="$case_dir/override-blood"
-  local repo_blood="$case_dir/root/.toolchain/$PROCHEIRO_BLOOD_VERSION/blood"
-  make_exec "$override" '#!/bin/sh
-exit 0'
-  make_exec "$repo_blood" '#!/bin/sh
-exit 0'
+  local wrong="$case_dir/wrong-blood"
+  mkdir -p "$root"
+  make_blood "$path_bin/blood" "$PROCHEIRO_BLOOD_VERSION"
+  make_blood "$override" "$PROCHEIRO_BLOOD_VERSION"
+  make_blood "$wrong" "0.0.26"
 
   local actual
   actual="$(
-    ROOT="$case_dir/root" PROCHEIRO_BLOOD="$override" \
-      bash -c '. "$1"; procheiro_resolve_blood >/dev/null && printf "%s" "$BLOOD"' _ "$TOOLCHAIN_SH"
+    ROOT="$root" PATH="$path_bin:$PATH" env -u PROCHEIRO_BLOOD \
+      "$BASH_BIN" -c '. "$1"; procheiro_resolve_blood >/dev/null && printf "%s" "$BLOOD"' _ "$TOOLCHAIN_SH"
   )"
-  assert_eq "PROCHEIRO_BLOOD overrides the repository compiler" "$override" "$actual"
+  assert_eq "Blood 0.0.24 resolves from PATH" "$path_bin/blood" "$actual"
 
   actual="$(
-    ROOT="$case_dir/root" env -u PROCHEIRO_BLOOD \
-      bash -c '. "$1"; procheiro_resolve_blood >/dev/null && printf "%s" "$BLOOD"' _ "$TOOLCHAIN_SH"
+    ROOT="$root" PATH="$path_bin:$PATH" PROCHEIRO_BLOOD="$override" \
+      "$BASH_BIN" -c '. "$1"; procheiro_resolve_blood >/dev/null && printf "%s" "$BLOOD"' _ "$TOOLCHAIN_SH"
   )"
-  assert_eq "repository compiler is used without an override" "$repo_blood" "$actual"
+  assert_eq "PROCHEIRO_BLOOD overrides the PATH compiler" "$override" "$actual"
 
   local err
   if err="$(
-    ROOT="$case_dir/root" PROCHEIRO_BLOOD="$case_dir/missing-blood" \
-      bash -c '. "$1"; procheiro_resolve_blood' _ "$TOOLCHAIN_SH" 2>&1
+    ROOT="$root" PATH="$path_bin:$PATH" PROCHEIRO_BLOOD="$wrong" \
+      "$BASH_BIN" -c '. "$1"; procheiro_resolve_blood' _ "$TOOLCHAIN_SH" 2>&1
   )"; then
-    fail "a missing PROCHEIRO_BLOOD must fail"
+    fail "Blood 0.0.26 must be rejected"
+  else
+    assert_contains "wrong Blood version requires 0.0.24" "$err" "Blood 0.0.24 is required"
+  fi
+
+  local empty_path="$case_dir/empty"
+  mkdir -p "$empty_path"
+  if err="$(
+    ROOT="$root" env -u PROCHEIRO_BLOOD PATH="$empty_path" \
+      "$BASH_BIN" -c '. "$1"; procheiro_resolve_blood' _ "$TOOLCHAIN_SH" 2>&1
+  )"; then
+    fail "missing Blood on PATH must fail"
+  else
+    assert_contains "missing Blood points at PATH or PROCHEIRO_BLOOD" "$err" "PROCHEIRO_BLOOD"
+  fi
+
+  if err="$(
+    ROOT="$root" PATH="$path_bin:$PATH" PROCHEIRO_BLOOD="$case_dir/missing-blood" \
+      "$BASH_BIN" -c '. "$1"; procheiro_resolve_blood' _ "$TOOLCHAIN_SH" 2>&1
+  )"; then
+    fail "missing PROCHEIRO_BLOOD must fail"
   else
     assert_contains "missing override names the variable" "$err" "PROCHEIRO_BLOOD"
   fi
-
-  local empty_root="$TMP_ROOT/no-toolchain"
-  mkdir -p "$empty_root"
-  if err="$(
-    ROOT="$empty_root" env -u PROCHEIRO_BLOOD \
-      bash -c '. "$1"; procheiro_resolve_blood' _ "$TOOLCHAIN_SH" 2>&1
-  )"; then
-    fail "a missing repository compiler must fail"
-  else
-    assert_contains "missing repository compiler points at install-toolchain" "$err" "install-toolchain.sh"
-  fi
 }
 
-test_expected_std_store() {
+test_std_store() {
   local case_dir="$TMP_ROOT/std-store"
+  local compiler_dir="$case_dir/compiler"
   local root="$case_dir/root"
-  make_exec "$root/.toolchain/$PROCHEIRO_BLOOD_VERSION/blood" '#!/bin/sh
-exit 0'
-  mkdir -p "$root/.toolchain/$PROCHEIRO_BLOOD_VERSION/std-store/k2-std"
-  : > "$root/.toolchain/$PROCHEIRO_BLOOD_VERSION/std-store/sysroot.k2"
+  mkdir -p "$root"
+  make_blood "$compiler_dir/blood" "$PROCHEIRO_BLOOD_VERSION"
+  mkdir -p "$compiler_dir/std-store/k2-std"
+  : > "$compiler_dir/std-store/sysroot.k2"
 
   local actual
   actual="$(
-    ROOT="$root" env -u PROCHEIRO_BLOOD BLOOD_STD_STORE= \
-      bash -c '. "$1"; procheiro_resolve_blood >/dev/null && procheiro_ensure_std_store && printf "%s" "$BLOOD_STD_STORE"' _ "$TOOLCHAIN_SH"
+    ROOT="$root" PROCHEIRO_BLOOD="$compiler_dir/blood" env -u BLOOD_STD_STORE \
+      "$BASH_BIN" -c '. "$1"; procheiro_resolve_blood >/dev/null && procheiro_ensure_std_store && printf "%s" "$BLOOD_STD_STORE"' _ "$TOOLCHAIN_SH"
   )"
-  assert_eq "ensure_std_store finds the store beside the compiler" "$root/.toolchain/$PROCHEIRO_BLOOD_VERSION/std-store" "$actual"
+  assert_eq "std-store is found beside the Blood compiler" "$compiler_dir/std-store" "$actual"
 
-  local missing_root="$case_dir/missing-root"
-  make_exec "$missing_root/.toolchain/$PROCHEIRO_BLOOD_VERSION/blood" '#!/bin/sh
-exit 0'
+  local missing_dir="$case_dir/missing-compiler"
+  make_blood "$missing_dir/blood" "$PROCHEIRO_BLOOD_VERSION"
   local err
   if err="$(
-    ROOT="$missing_root" env -u PROCHEIRO_BLOOD BLOOD_STD_STORE= \
-      bash -c '. "$1"; procheiro_resolve_blood >/dev/null && procheiro_ensure_std_store' _ "$TOOLCHAIN_SH" 2>&1
+    ROOT="$root" PROCHEIRO_BLOOD="$missing_dir/blood" env -u BLOOD_STD_STORE \
+      "$BASH_BIN" -c '. "$1"; procheiro_resolve_blood >/dev/null && procheiro_ensure_std_store' _ "$TOOLCHAIN_SH" 2>&1
   )"; then
     fail "missing std-store must fail"
   else
-    assert_contains "missing std-store points at install-toolchain" "$err" "install-toolchain.sh"
+    assert_contains "missing std-store reports the requirement" "$err" "std-store"
   fi
 
   mkdir -p "$root/std"
   : > "$root/std/package.blood"
   if err="$(
-    ROOT="$root" env -u PROCHEIRO_BLOOD BLOOD_STD_STORE= \
-      bash -c '. "$1"; procheiro_resolve_blood >/dev/null && procheiro_ensure_std_store' _ "$TOOLCHAIN_SH" 2>&1
+    ROOT="$root" PROCHEIRO_BLOOD="$compiler_dir/blood" env -u BLOOD_STD_STORE \
+      "$BASH_BIN" -c '. "$1"; procheiro_resolve_blood >/dev/null && procheiro_ensure_std_store' _ "$TOOLCHAIN_SH" 2>&1
   )"; then
     fail "checkout-local std/ must be refused"
   else
@@ -141,38 +173,55 @@ exit 0'
   fi
 }
 
-test_checksum_checks() {
-  local case_dir="$TMP_ROOT/checksums"
-  mkdir -p "$case_dir"
-  printf 'hello\n' > "$case_dir/hello"
-  local actual expected err
-  expected="5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
+test_blood_cc() {
+  local case_dir="$TMP_ROOT/blood-cc"
+  local bin_dir="$case_dir/bin"
+  local root="$case_dir/root"
+  local absolute_cc="$case_dir/absolute-cc"
+  local broken_cc="$case_dir/broken-cc"
+  mkdir -p "$root" "$bin_dir"
+  make_compiler_cmd "$bin_dir/my-cc"
+  make_compiler_cmd "$absolute_cc"
+  make_compiler_cmd "$broken_cc" 1
+
+  local err actual
+  if err="$(
+    ROOT="$root" env -u BLOOD_CC \
+      "$BASH_BIN" -c '. "$1"; procheiro_require_blood_cc' _ "$TOOLCHAIN_SH" 2>&1
+  )"; then
+    fail "missing BLOOD_CC must fail"
+  else
+    assert_contains "missing BLOOD_CC names the variable" "$err" "BLOOD_CC"
+  fi
+
   actual="$(
-    ROOT="$case_dir" bash -c '. "$1"; procheiro_sha256_file "$2"' _ "$TOOLCHAIN_SH" "$case_dir/hello"
+    ROOT="$root" PATH="$bin_dir:$PATH" BLOOD_CC="my-cc" \
+      "$BASH_BIN" -c '. "$1"; procheiro_require_blood_cc >/dev/null && printf "%s" "$BLOOD_CC"' _ "$TOOLCHAIN_SH"
   )"
-  assert_eq "sha256 helper hashes file content" "$expected" "$actual"
+  assert_eq "BLOOD_CC resolves a command from PATH" "$bin_dir/my-cc" "$actual"
+
+  actual="$(
+    ROOT="$root" BLOOD_CC="$absolute_cc" \
+      "$BASH_BIN" -c '. "$1"; procheiro_require_blood_cc >/dev/null && printf "%s" "$BLOOD_CC"' _ "$TOOLCHAIN_SH"
+  )"
+  assert_eq "BLOOD_CC accepts an executable path" "$absolute_cc" "$actual"
 
   if err="$(
-    ROOT="$case_dir" bash -c '. "$1"; procheiro_verify_sha256 "test" "0000000000000000000000000000000000000000000000000000000000000000" "$2"' \
-      _ "$TOOLCHAIN_SH" "$case_dir/hello" 2>&1
+    ROOT="$root" BLOOD_CC="$broken_cc" \
+      "$BASH_BIN" -c '. "$1"; procheiro_require_blood_cc' _ "$TOOLCHAIN_SH" 2>&1
   )"; then
-    fail "checksum mismatch must fail"
+    fail "non-working BLOOD_CC must fail"
   else
-    assert_contains "checksum mismatch reports expected and actual" "$err" "SHA-256 mismatch"
+    assert_contains "non-working BLOOD_CC reports the failure" "$err" "not a working compiler command"
   fi
 
-  printf 'not a Blood archive\n' > "$case_dir/bad.tar.gz"
   if err="$(
-    bash "$INSTALL_TOOLCHAIN" linux-x86_64 --dest "$case_dir/dest" --tarball "$case_dir/bad.tar.gz" 2>&1
+    ROOT="$root" BLOOD_CC="$case_dir/missing-cc" \
+      "$BASH_BIN" -c '. "$1"; procheiro_require_blood_cc' _ "$TOOLCHAIN_SH" 2>&1
   )"; then
-    fail "install-toolchain must reject a bad archive checksum"
+    fail "missing BLOOD_CC path must fail"
   else
-    assert_contains "install-toolchain reports archive checksum mismatch" "$err" "SHA-256 mismatch"
-  fi
-  if [ ! -e "$case_dir/dest/.toolchain/$PROCHEIRO_BLOOD_VERSION" ]; then
-    pass "failed install leaves no toolchain directory"
-  else
-    fail "failed install left a toolchain directory behind"
+    assert_contains "missing BLOOD_CC path names the variable" "$err" "BLOOD_CC"
   fi
 }
 
@@ -180,7 +229,7 @@ test_pkg_sync_checksum() {
   local case_dir="$TMP_ROOT/pkg-sync"
   local root="$case_dir/root"
   local src="$case_dir/source"
-  mkdir -p "$root/.toolchain"
+  mkdir -p "$root"
   local pkg
   for pkg in "${PROCHEIRO_PKG_DIRS[@]}"; do
     mkdir -p "$src/$pkg"
@@ -190,7 +239,7 @@ test_pkg_sync_checksum() {
   local err
   if err="$(
     ROOT="$root" PROCHEIRO_PKG_SRC="$src" \
-      bash -c '. "$1"; procheiro_sync_pkgs' _ "$TOOLCHAIN_SH" 2>&1
+      "$BASH_BIN" -c '. "$1"; procheiro_sync_pkgs' _ "$TOOLCHAIN_SH" 2>&1
   )"; then
     fail "pkg sync must reject an unpinned tree"
   else
@@ -205,7 +254,7 @@ test_pkg_sync_checksum() {
   ln -s "$src/abi/package.blood" "$src/color/link.blood"
   if err="$(
     ROOT="$root" PROCHEIRO_PKG_SRC="$src" \
-      bash -c '. "$1"; procheiro_sync_pkgs' _ "$TOOLCHAIN_SH" 2>&1
+      "$BASH_BIN" -c '. "$1"; procheiro_sync_pkgs' _ "$TOOLCHAIN_SH" 2>&1
   )"; then
     fail "pkg sync must reject symlinks"
   else
@@ -214,7 +263,7 @@ test_pkg_sync_checksum() {
 
   local stale_root="$case_dir/stale-root"
   mkdir -p "$stale_root/pkg"
-  local pkg manifest
+  local manifest
   for pkg in "${PROCHEIRO_PKG_DIRS[@]}"; do
     mkdir -p "$stale_root/pkg/$pkg"
   done
@@ -224,208 +273,66 @@ test_pkg_sync_checksum() {
   done
   printf '%s\n' "$PROCHEIRO_PKG_TREE_SHA256" > "$stale_root/pkg/.pkg-sha256"
   if ROOT="$stale_root" \
-    bash -c '. "$1"; procheiro_pkgs_current' _ "$TOOLCHAIN_SH" >/dev/null 2>&1; then
+    "$BASH_BIN" -c '. "$1"; procheiro_pkgs_current' _ "$TOOLCHAIN_SH" >/dev/null 2>&1; then
     fail "pkgs_current must recompute the content hash"
   else
     pass "pkgs_current rejects content that does not match its stamp"
   fi
 }
 
-test_host_tools_and_wrapper() {
-  local case_dir="$TMP_ROOT/host"
-  local fake_prefix="$case_dir/prefix"
-  local fake_clang="$case_dir/fake-clang"
-  local fake_pc="$case_dir/fake-pkg-config"
-  local wgpu_prefix="$case_dir/wgpu"
-  local vulkan_dir="$case_dir/vulkan"
-  local root="$case_dir/root"
-  local old_clang="$case_dir/old-clang"
-  local custom_cc="$case_dir/custom-cc"
-  local log="$case_dir/cc.log"
-
-  mkdir -p "$fake_prefix/include/freetype2" "$fake_prefix/include/harfbuzz" "$fake_prefix/lib"
-  mkdir -p "$wgpu_prefix/include/webgpu" "$wgpu_prefix/lib" "$vulkan_dir"
-  : > "$wgpu_prefix/include/webgpu/webgpu.h"
-  : > "$wgpu_prefix/include/webgpu/wgpu.h"
-  : > "$wgpu_prefix/lib/libwgpu_native.so"
-  : > "$vulkan_dir/libvulkan.so.1"
-
-  make_exec "$fake_clang" '#!/bin/sh
-if [ "${1:-}" = "-dumpversion" ]; then
-  printf "20.1.0\n"
-  exit 0
-fi
-out=""
-prev=""
-for arg in "$@"; do
-  if [ "$prev" = "-o" ]; then out="$arg"; fi
-  prev="$arg"
-done
-if [ -n "$out" ] && [ -n "${FAKE_WGPU_VERSION_VALUE:-}" ]; then
-  {
-    printf "#!/bin/sh\n"
-    printf "printf \"%%s\\n\" \"%s\"\n" "$FAKE_WGPU_VERSION_VALUE"
-  } > "$out"
-  chmod +x "$out"
-  exit 0
-fi
-printf "%s\n" "$*" >> "${FAKE_CC_LOG:-/dev/null}"'
-  make_exec "$old_clang" '#!/bin/sh
-printf "18.1.0\n"'
-  make_exec "$fake_pc" '#!/bin/sh
-case "${1:-}" in
-  --exists)
-    if [ -n "${FAIL_PKG:-}" ] && [ "$2" = "$FAIL_PKG" ]; then exit 1; fi
-    case " ${FAKE_PC_PACKAGES:-} " in
-      *" $2 "*) exit 0 ;;
-      *) exit 1 ;;
-    esac
-    ;;
-  --cflags)
-    case "$2" in
-      freetype2) printf -- "-I%s/include/freetype2\n" "$FAKE_PREFIX" ;;
-      harfbuzz) printf -- "-I%s/include/harfbuzz\n" "$FAKE_PREFIX" ;;
-      *) printf -- "-I%s/include\n" "$FAKE_PREFIX" ;;
-    esac
-    ;;
-  --libs-only-L)
-    printf -- "-L%s/lib\n" "$FAKE_PREFIX"
-    ;;
-  *) exit 2 ;;
-esac'
-  make_exec "$custom_cc" '#!/bin/sh
-exit 0'
-
-  local err actual
-  if err="$(
-    ROOT="$root" PROCHEIRO_CLANG="$old_clang" \
-      bash -c '. "$1"; procheiro_pick_clang' _ "$TOOLCHAIN_SH" 2>&1
-  )"; then
-    fail "Clang older than 19 must be rejected"
-  else
-    assert_contains "old Clang reports the minimum version" "$err" "Clang 19+"
-  fi
-
-  if err="$(
-    ROOT="$root" PROCHEIRO_CLANG="$fake_clang" PKG_CONFIG="$case_dir/missing-pkg-config" \
-      bash -c '. "$1"; procheiro_setup_wgpu_cc' _ "$TOOLCHAIN_SH" 2>&1
-  )"; then
-    fail "missing pkg-config must fail wrapper generation"
-  else
-    assert_contains "missing pkg-config names the prerequisite" "$err" "pkg-config"
-  fi
-
-  actual="$(
-    ROOT="$case_dir/override-root" BLOOD_CC="$custom_cc" PROCHEIRO_CLANG="$case_dir/missing-clang" \
-      bash -c '. "$1"; procheiro_setup_wgpu_cc >/dev/null && printf "%s" "$BLOOD_CC"' _ "$TOOLCHAIN_SH"
-  )"
-  assert_eq "BLOOD_CC override skips host compiler detection" "$custom_cc" "$actual"
-
-  if err="$(
-    ROOT="$root" FAKE_PREFIX="$fake_prefix" FAIL_PKG="harfbuzz" FAKE_WGPU_VERSION_VALUE=486539521 \
-      PROCHEIRO_CLANG="$fake_clang" PKG_CONFIG="$fake_pc" \
-      WGPU_NATIVE_PREFIX="$wgpu_prefix" PROCHEIRO_VULKAN_DIR="$vulkan_dir" \
-      bash -c '. "$1"; procheiro_setup_wgpu_cc' _ "$TOOLCHAIN_SH" 2>&1
-  )"; then
-    fail "missing host package must fail wrapper generation"
-  else
-    assert_contains "missing host package is named" "$err" "harfbuzz"
-  fi
-
-  if err="$(
-    ROOT="$root" FAKE_PREFIX="$fake_prefix" FAKE_WGPU_VERSION_VALUE=469762048 \
-      PROCHEIRO_CLANG="$fake_clang" PKG_CONFIG="$fake_pc" \
-      WGPU_NATIVE_PREFIX="$wgpu_prefix" PROCHEIRO_VULKAN_DIR="$vulkan_dir" \
-      bash -c '. "$1"; procheiro_setup_wgpu_cc' _ "$TOOLCHAIN_SH" 2>&1
-  )"; then
-    fail "wrong wgpu-native major version must fail wrapper generation"
-  else
-    assert_contains "wrong wgpu-native version requires v29" "$err" "wgpu-native v29"
-  fi
-
-  local missing_wgpu="$case_dir/no-wgpu"
-  mkdir -p "$missing_wgpu"
-  if err="$(
-    ROOT="$root" FAKE_PREFIX="$fake_prefix" \
-      PROCHEIRO_CLANG="$fake_clang" PKG_CONFIG="$fake_pc" \
-      WGPU_NATIVE_PREFIX="$missing_wgpu" PROCHEIRO_VULKAN_DIR="$vulkan_dir" \
-      bash -c '. "$1"; procheiro_setup_wgpu_cc' _ "$TOOLCHAIN_SH" 2>&1
-  )"; then
-    fail "missing wgpu-native must fail wrapper generation"
-  else
-    assert_contains "missing wgpu-native names its override" "$err" "WGPU_NATIVE_PREFIX"
-  fi
-
-  actual="$(
-    ROOT="$root" FAKE_PREFIX="$fake_prefix" FAKE_WGPU_VERSION_VALUE=486539521 \
-      PROCHEIRO_CLANG="$fake_clang" PKG_CONFIG="$fake_pc" \
-      WGPU_NATIVE_PREFIX="$wgpu_prefix" PROCHEIRO_VULKAN_DIR="$vulkan_dir" \
-      bash -c '. "$1"; procheiro_setup_wgpu_cc && printf "%s" "$BLOOD_CC"' _ "$TOOLCHAIN_SH"
-  )"
-  local wrapper="$root/.build/wgpu-cc"
-  assert_eq "wrapper generation exports BLOOD_CC" "$wrapper" "$actual"
-  if [ -x "$wrapper" ]; then
-    pass "generated compiler wrapper is executable"
-  else
-    fail "generated compiler wrapper is missing or not executable"
-  fi
-  local content
-  content="$(cat "$wrapper" 2>/dev/null || true)"
-  assert_contains "wrapper enables Shell UI" "$content" "-DUI_LINUX_HAS_SHELL=1"
-  assert_contains "wrapper enables Text UI" "$content" "-DUI_LINUX_HAS_TEXT=1"
-  assert_contains "wrapper enables WGPU UI" "$content" "-DUI_LINUX_HAS_WGPU=1"
-  assert_contains "wrapper includes wgpu-native headers" "$content" "$wgpu_prefix/include"
-  assert_contains "wrapper links the wgpu-native library directory" "$content" "$wgpu_prefix/lib"
-  assert_contains "wrapper uses host pkg-config include flags" "$content" "$fake_prefix/include/freetype2"
-  if printf '%s' "$content" | grep -F '/nix/store' >/dev/null; then
-    fail "generated compiler wrapper contains Nix store paths"
-  else
-    pass "generated compiler wrapper contains no Nix store paths"
-  fi
-
-  if [ -x "$wrapper" ]; then
-    FAKE_CC_LOG="$log" "$wrapper" -c probe.c
-    local logged
-    logged="$(cat "$log" 2>/dev/null || true)"
-    assert_contains "wrapper forwards arguments to the compiler" "$logged" "-c probe.c"
-    assert_contains "wrapper passes UI defines to the compiler" "$logged" "-DUI_LINUX_HAS_WGPU=1"
-    assert_contains "wrapper passes host include flags to the compiler" "$logged" "$fake_prefix/include/freetype2"
-  fi
-}
-
 test_bootstrap_entry() {
   local case_dir="$TMP_ROOT/bootstrap"
   local root="$case_dir/repo"
-  mkdir -p "$root/scripts"
+  local bin_dir="$case_dir/bin"
+  local bad_pkg_src="$case_dir/bad-pkg"
+  mkdir -p "$root/scripts" "$bin_dir"
   cp "$BOOTSTRAP" "$TOOLCHAIN_SH" "$root/scripts/"
   chmod +x "$root/scripts/bootstrap.sh"
 
+  make_blood "$bin_dir/blood" "$PROCHEIRO_BLOOD_VERSION"
+  mkdir -p "$bin_dir/std-store/k2-std"
+  : > "$bin_dir/std-store/sysroot.k2"
+  local cc="$case_dir/cc"
+  make_compiler_cmd "$cc"
+  local pkg
+  for pkg in "${PROCHEIRO_PKG_DIRS[@]}"; do
+    mkdir -p "$bad_pkg_src/$pkg"
+    printf 'bad\n' > "$bad_pkg_src/$pkg/package.blood"
+  done
+
   local err
-  if err="$(bash "$root/scripts/bootstrap.sh" 2>&1)"; then
+  if err="$(
+    ROOT="$root" PROCHEIRO_BLOOD="$case_dir/missing-blood" \
+      "$BASH_BIN" "$root/scripts/bootstrap.sh" 2>&1
+  )"; then
     fail "bootstrap without Blood must fail"
   else
-    assert_contains "bootstrap missing Blood points at install-toolchain" "$err" "install-toolchain.sh"
+    assert_contains "bootstrap missing Blood names the variable" "$err" "PROCHEIRO_BLOOD"
   fi
 
-  make_exec "$root/.toolchain/$PROCHEIRO_BLOOD_VERSION/blood" '#!/bin/sh
-exit 0'
-  mkdir -p "$root/.toolchain/$PROCHEIRO_BLOOD_VERSION/std-store/k2-std" "$root/std"
-  : > "$root/.toolchain/$PROCHEIRO_BLOOD_VERSION/std-store/sysroot.k2"
-  : > "$root/std/package.blood"
   if err="$(
-    env -u PROCHEIRO_BLOOD BLOOD_STD_STORE= bash "$root/scripts/bootstrap.sh" 2>&1
+    ROOT="$root" PATH="$bin_dir:$PATH" env -u PROCHEIRO_BLOOD -u BLOOD_CC \
+      "$BASH_BIN" "$root/scripts/bootstrap.sh" 2>&1
   )"; then
-    fail "bootstrap must refuse a checkout-local std directory"
+    fail "bootstrap without BLOOD_CC must fail"
   else
-    assert_contains "bootstrap refusal names the shadowing std/ directory" "$err" "std/"
+    assert_contains "bootstrap missing BLOOD_CC names the variable" "$err" "BLOOD_CC"
+  fi
+
+  if err="$(
+    ROOT="$root" PATH="$bin_dir:$PATH" env -u PROCHEIRO_BLOOD BLOOD_CC="$cc" \
+      PROCHEIRO_PKG_SRC="$bad_pkg_src" "$BASH_BIN" "$root/scripts/bootstrap.sh" 2>&1
+  )"; then
+    fail "bootstrap must reject an unpinned pkg tree"
+  else
+    assert_contains "bootstrap pkg sync reports tree hash mismatch" "$err" "SHA-256 mismatch"
   fi
 }
 
-test_override_resolution
-test_expected_std_store
-test_checksum_checks
+test_blood_resolution
+test_std_store
+test_blood_cc
 test_pkg_sync_checksum
-test_host_tools_and_wrapper
 test_bootstrap_entry
 
 if [ "$failures" -ne 0 ]; then
