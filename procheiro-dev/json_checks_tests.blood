@@ -28,7 +28,7 @@ priv fn json_error_name(error: JsonCheckError) -> str {
 }
 
 test "json read and nested field lookup handle objects and arrays" {
-    let text = "{\"entries\":[{\"id\":7,\"pinned\":true,\"preview\":\"git\"}],\"daemon_version\":\"0.3.0\"}"
+    let text = "{\"entries\":[{\"id\":7,\"pinned\":true,\"preview\":\"git\"}],\"daemon_version\":\"0.4.0\"}"
     let root = match parse_json(text) {
         .Ok(value) => value,
         .Err(error) => {
@@ -47,12 +47,12 @@ test "json read and nested field lookup handle objects and arrays" {
         },
     }
     assert id.as_u64() == .Some(7u64)
-    assert json_assert_str_field(text, "daemon_version", "0.3.0") is .Ok(_)
+    assert json_assert_str_field(text, "daemon_version", "0.4.0") is .Ok(_)
     assert json_assert_u64_field(text, "entries[0].id", 7u64) is .Ok(_)
 }
 
 test "json entry helpers and bool/string assertions cover live status shapes" {
-    let status = "{\"entries\":0,\"daemon_version\":\"0.3.0\",\"protocol_version\":1,\"paused\":false}"
+    let status = "{\"entries\":0,\"daemon_version\":\"0.4.0\",\"protocol_version\":1,\"paused\":false}"
     assert match json_assert_bool_field(status, "paused", false) { .Ok(_) => true, .Err(_) => false }
     assert match json_assert_u64_field(status, "protocol_version", 1u64) { .Ok(_) => true, .Err(_) => false }
     assert match json_status_entries(status) { .Ok(count) => count == 0u64, .Err(_) => false }
@@ -60,7 +60,7 @@ test "json entry helpers and bool/string assertions cover live status shapes" {
         .Err(error) => json_error_name(error) == "mismatch",
         .Ok(_) => false,
     }
-    assert match json_str_field(status, "daemon_version") { .Ok(value) => value == "0.3.0", .Err(_) => false }
+    assert match json_str_field(status, "daemon_version") { .Ok(value) => value == "0.4.0", .Err(_) => false }
     assert match json_str_field(status, "protocol_version") {
         .Err(error) => json_error_name(error) == "type",
         .Ok(_) => false,

@@ -168,7 +168,7 @@ priv fn cmd_acceptance() -> u8 needs {
     }
     if !live_json_report(
         "unexpected daemon version",
-        json_assert_str_field(status_initial.stdout, "daemon_version", "0.3.0"),
+        json_assert_str_field(status_initial.stdout, "daemon_version", "0.4.0"),
     ) {
         return 1u8
     }
@@ -437,7 +437,7 @@ priv fn cmd_acceptance() -> u8 needs {
     }
     if !live_json_report(
         "unexpected daemon version",
-        json_assert_str_field(status_after_copy.stdout, "daemon_version", "0.3.0"),
+        json_assert_str_field(status_after_copy.stdout, "daemon_version", "0.4.0"),
     ) {
         return 1u8
     }

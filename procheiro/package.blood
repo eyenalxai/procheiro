@@ -5,7 +5,7 @@
 /// procheiro-wayland as workspace members.
 Package {
     name: "procheiro"
-    version: "0.3.0"
+    version: "0.4.0"
     src: "."
     entry: "procheiro.main"
     deps: [

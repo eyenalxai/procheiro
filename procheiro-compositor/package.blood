@@ -2,7 +2,7 @@
 /// Depends only on the shared procheiro-wayland runtime protocol tables.
 Package {
     name: "procheiro-compositor"
-    version: "0.3.0"
+    version: "0.4.0"
     src: "."
     entry: "procheiro_compositor.main"
     deps: [
