@@ -9,13 +9,24 @@ PROCHEIRO_BLOOD_VERSION="0.0.24"
 PROCHEIRO_BLOOD_TAG="v0.0.24"
 PROCHEIRO_BLOOD_COMMIT="41b020de0f8213cccfbd1d538d937ca0eb4b9c1a"
 PROCHEIRO_PKG_TREE_SHA256="8106adecdd00fa2a8a6da7fac5c4ae085b9d382f467e56200bf629ba06dba716"
-PROCHEIRO_BLOOD_LINUX_X86_64_TAR_SHA256="e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94"
-PROCHEIRO_BLOOD_LINUX_ARM64_TAR_SHA256="668b100fa33ad18a6ecd06977bf758c0c24eccdcdf2ea8f813d37d83c7f483d9"
-PROCHEIRO_BLOOD_LINUX_X86_64_BIN_SHA256="d3a0e24a5fc91c127fc4adf8ea4be7aa233795ffec217e6ed886522de62c35c9"
-PROCHEIRO_BLOOD_LINUX_X86_64_DEV_BIN_SHA256="9b9dc90ab3ed5a731c038ab279f2cb5755e2a60cd4608e9e15a3c40f0bceb986"
-PROCHEIRO_BLOOD_LINUX_ARM64_BIN_SHA256="3b854a36af2fb5753087a863c77e6f8cd8e9a570fa118adf60a0b7eee3bc21bf"
-PROCHEIRO_BLOOD_LINUX_ARM64_DEV_BIN_SHA256="e60710344c232ed2ad5ffd71637ca02300d41ebdfa1c602cef57f1868f27830e"
+declare -A PROCHEIRO_BLOOD_ARCHIVES=(
+  [linux-x86_64]="blood-$PROCHEIRO_BLOOD_VERSION-linux-x86_64.tar.gz"
+  [linux-arm64]="blood-$PROCHEIRO_BLOOD_VERSION-linux-arm64.tar.gz"
+)
+declare -A PROCHEIRO_BLOOD_TAR_SHA256S=(
+  [linux-x86_64]="e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94"
+  [linux-arm64]="668b100fa33ad18a6ecd06977bf758c0c24eccdcdf2ea8f813d37d83c7f483d9"
+)
+declare -A PROCHEIRO_BLOOD_BIN_SHA256S=(
+  [linux-x86_64]="d3a0e24a5fc91c127fc4adf8ea4be7aa233795ffec217e6ed886522de62c35c9"
+  [linux-arm64]="3b854a36af2fb5753087a863c77e6f8cd8e9a570fa118adf60a0b7eee3bc21bf"
+)
+declare -A PROCHEIRO_BLOOD_DEV_BIN_SHA256S=(
+  [linux-x86_64]="9b9dc90ab3ed5a731c038ab279f2cb5755e2a60cd4608e9e15a3c40f0bceb986"
+  [linux-arm64]="e60710344c232ed2ad5ffd71637ca02300d41ebdfa1c602cef57f1868f27830e"
+)
 PROCHEIRO_PKG_DIRS=(abi color gpu motion ui verify)
+PROCHEIRO_PC_PACKAGES=(wayland-client xkbcommon xcb freetype2 harfbuzz fontconfig)
 PROCHEIRO_WGPU_VERSION="29.0.1.1"
 
 procheiro_host_platform() {
@@ -30,48 +41,31 @@ procheiro_host_platform() {
   esac
 }
 
+_procheiro_platform_value() {
+  local table_name="$1" platform="$2" value
+  local -n table="$table_name"
+  value="${table[$platform]:-}"
+  if [ -z "$value" ]; then
+    printf 'unsupported platform %s; expected linux-x86_64 or linux-arm64.\n' "$platform" >&2
+    return 1
+  fi
+  printf '%s\n' "$value"
+}
+
 procheiro_archive_name() {
-  case "$1" in
-    linux-x86_64) printf 'blood-%s-linux-x86_64.tar.gz\n' "$PROCHEIRO_BLOOD_VERSION" ;;
-    linux-arm64) printf 'blood-%s-linux-arm64.tar.gz\n' "$PROCHEIRO_BLOOD_VERSION" ;;
-    *)
-      printf 'unsupported platform %s; expected linux-x86_64 or linux-arm64.\n' "$1" >&2
-      return 1
-      ;;
-  esac
+  _procheiro_platform_value PROCHEIRO_BLOOD_ARCHIVES "$1"
 }
 
 procheiro_archive_sha256() {
-  case "$1" in
-    linux-x86_64) printf '%s\n' "$PROCHEIRO_BLOOD_LINUX_X86_64_TAR_SHA256" ;;
-    linux-arm64) printf '%s\n' "$PROCHEIRO_BLOOD_LINUX_ARM64_TAR_SHA256" ;;
-    *)
-      printf 'unsupported platform %s; expected linux-x86_64 or linux-arm64.\n' "$1" >&2
-      return 1
-      ;;
-  esac
+  _procheiro_platform_value PROCHEIRO_BLOOD_TAR_SHA256S "$1"
 }
 
 procheiro_blood_bin_sha256() {
-  case "$1" in
-    linux-x86_64) printf '%s\n' "$PROCHEIRO_BLOOD_LINUX_X86_64_BIN_SHA256" ;;
-    linux-arm64) printf '%s\n' "$PROCHEIRO_BLOOD_LINUX_ARM64_BIN_SHA256" ;;
-    *)
-      printf 'unsupported platform %s; expected linux-x86_64 or linux-arm64.\n' "$1" >&2
-      return 1
-      ;;
-  esac
+  _procheiro_platform_value PROCHEIRO_BLOOD_BIN_SHA256S "$1"
 }
 
 procheiro_blood_dev_bin_sha256() {
-  case "$1" in
-    linux-x86_64) printf '%s\n' "$PROCHEIRO_BLOOD_LINUX_X86_64_DEV_BIN_SHA256" ;;
-    linux-arm64) printf '%s\n' "$PROCHEIRO_BLOOD_LINUX_ARM64_DEV_BIN_SHA256" ;;
-    *)
-      printf 'unsupported platform %s; expected linux-x86_64 or linux-arm64.\n' "$1" >&2
-      return 1
-      ;;
-  esac
+  _procheiro_platform_value PROCHEIRO_BLOOD_DEV_BIN_SHA256S "$1"
 }
 
 procheiro_resolve_blood() {
@@ -104,21 +98,28 @@ procheiro_clang_major_version() {
   printf '%s\n' "${version%%.*}"
 }
 
-procheiro_check_clang() {
-  local candidate="$1" resolved major
+procheiro_resolve_executable() {
+  local candidate="$1" label="$2" hint="${3:-}" resolved
   if [[ "$candidate" == */* ]]; then
     if [ ! -x "$candidate" ]; then
-      printf 'Clang is not executable: %s; set PROCHEIRO_CLANG to a Clang 19+ binary.\n' "$candidate" >&2
+      printf '%s is not executable: %s%s\n' "$label" "$candidate" "$hint" >&2
       return 1
     fi
-    resolved="$candidate"
-  else
-    resolved="$(command -v "$candidate" 2>/dev/null || true)"
-    if [ -z "$resolved" ]; then
-      printf 'Clang not found: %s; install Clang 19+ or set PROCHEIRO_CLANG.\n' "$candidate" >&2
-      return 1
-    fi
+    printf '%s\n' "$candidate"
+    return 0
   fi
+  resolved="$(command -v "$candidate" 2>/dev/null || true)"
+  if [ -z "$resolved" ]; then
+    printf '%s not found: %s%s\n' "$label" "$candidate" "$hint" >&2
+    return 1
+  fi
+  printf '%s\n' "$resolved"
+}
+
+procheiro_check_clang() {
+  local candidate="$1" resolved major
+  resolved="$(procheiro_resolve_executable "$candidate" "Clang" \
+    "; install Clang 19+ or set PROCHEIRO_CLANG.")" || return 1
   major="$(procheiro_clang_major_version "$resolved")"
   case "$major" in
     ''|*[!0-9]*)
@@ -152,37 +153,12 @@ procheiro_pick_clang() {
 }
 
 procheiro_pkg_config_path() {
-  local candidate="${PKG_CONFIG:-pkg-config}" resolved
-  if [[ "$candidate" == */* ]]; then
-    if [ ! -x "$candidate" ]; then
-      printf 'pkg-config is required to find host development libraries; set PKG_CONFIG.\n' >&2
-      return 1
-    fi
-    printf '%s\n' "$candidate"
-    return 0
-  fi
-  resolved="$(command -v "$candidate" 2>/dev/null || true)"
-  if [ -z "$resolved" ]; then
-    printf 'pkg-config is required to find host development libraries; install pkg-config or set PKG_CONFIG.\n' >&2
-    return 1
-  fi
-  printf '%s\n' "$resolved"
+  procheiro_resolve_executable "${PKG_CONFIG:-pkg-config}" "pkg-config" \
+    "; install pkg-config or set PKG_CONFIG."
 }
 
 procheiro_validate_compiler_wrapper() {
-  local candidate="$1" resolved
-  if [[ "$candidate" == */* ]]; then
-    if [ ! -x "$candidate" ]; then
-      printf 'BLOOD_CC is not executable: %s\n' "$candidate" >&2
-      return 1
-    fi
-    return 0
-  fi
-  resolved="$(command -v "$candidate" 2>/dev/null || true)"
-  if [ -z "$resolved" ]; then
-    printf 'BLOOD_CC was not found: %s\n' "$candidate" >&2
-    return 1
-  fi
+  procheiro_resolve_executable "$1" "BLOOD_CC" "" >/dev/null
 }
 
 _procheiro_add_unique_word() {
@@ -191,6 +167,50 @@ _procheiro_add_unique_word() {
     *" $word "*) printf '%s' "$current" ;;
     *) printf '%s %s' "$current" "$word" ;;
   esac
+}
+
+procheiro_check_wgpu_version() {
+  local real_cc="$1" wgpu_include="$2" wgpu_lib="$3" wgpu_prefix="$4"
+  local expected_major="${PROCHEIRO_WGPU_VERSION%%.*}" version major probe_dir probe_c probe_bin
+  probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/procheiro-wgpu.XXXXXX")" || return 1
+  probe_c="$probe_dir/probe.c"
+  probe_bin="$probe_dir/probe"
+  cat > "$probe_c" <<'EOF'
+#include <stdio.h>
+#include <webgpu/webgpu.h>
+#include <webgpu/wgpu.h>
+int main(void) {
+  printf("%u\n", (unsigned)wgpuGetVersion());
+  return 0;
+}
+EOF
+  if ! "$real_cc" -I"$wgpu_include" "$probe_c" -L"$wgpu_lib" -lwgpu_native \
+    -Wl,-rpath,"$wgpu_lib" -o "$probe_bin" >/dev/null 2>&1; then
+    printf 'failed to check wgpu-native version against %s; install matching wgpu-native v%s headers and library or set WGPU_NATIVE_PREFIX.\n' \
+      "$wgpu_prefix" "$expected_major" >&2
+    rm -rf "$probe_dir"
+    return 1
+  fi
+  if ! version="$("$probe_bin" 2>/dev/null)"; then
+    printf 'failed to run the wgpu-native version check built from %s; set WGPU_NATIVE_PREFIX to a wgpu-native v%s prefix.\n' \
+      "$wgpu_prefix" "$expected_major" >&2
+    rm -rf "$probe_dir"
+    return 1
+  fi
+  rm -rf "$probe_dir"
+  case "$version" in
+    ''|*[!0-9]*)
+      printf 'could not read the wgpu-native version from %s; set WGPU_NATIVE_PREFIX to a wgpu-native v%s prefix.\n' \
+        "$wgpu_prefix" "$expected_major" >&2
+      return 1
+      ;;
+  esac
+  major=$((version >> 24))
+  if [ "$major" -ne "$expected_major" ]; then
+    printf 'wgpu-native v%s is required (found major version %s at %s); set WGPU_NATIVE_PREFIX to a wgpu-native v%s prefix.\n' \
+      "$expected_major" "$major" "$wgpu_prefix" "$expected_major" >&2
+    return 1
+  fi
 }
 
 # Configure BLOOD_CC for a host build. A caller-provided BLOOD_CC is used as-is;
@@ -239,6 +259,7 @@ procheiro_setup_wgpu_cc() {
       "$wgpu_prefix" "$wgpu_prefix" >&2
     return 1
   fi
+  procheiro_check_wgpu_version "$real_cc" "$wgpu_include" "$wgpu_lib" "$wgpu_prefix" || return 1
 
   vulkan_libdir="${PROCHEIRO_VULKAN_DIR:-}"
   if [ -z "$vulkan_libdir" ]; then
@@ -270,7 +291,7 @@ procheiro_setup_wgpu_cc() {
     return 1
   fi
 
-  for pkg in wayland-client xkbcommon xcb freetype2 harfbuzz fontconfig; do
+  for pkg in "${PROCHEIRO_PC_PACKAGES[@]}"; do
     if ! "$pc" --exists "$pkg" 2>/dev/null; then
       missing+=("$pkg")
     fi
@@ -281,7 +302,7 @@ procheiro_setup_wgpu_cc() {
     return 1
   fi
 
-  local -a pc_pkgs=(wayland-client xkbcommon xcb freetype2 harfbuzz fontconfig)
+  local -a pc_pkgs=("${PROCHEIRO_PC_PACKAGES[@]}")
   if "$pc" --exists xcb-randr 2>/dev/null; then
     pc_pkgs+=(xcb-randr)
   fi
@@ -336,15 +357,24 @@ procheiro_setup_wgpu_cc() {
   export BLOOD_CC
 }
 
-procheiro_sha256_file() {
-  local file="$1"
+procheiro_sha256_tool() {
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$file" | cut -d' ' -f1
+    printf 'sha256sum\n'
   elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$file" | cut -d' ' -f1
+    printf 'shasum\n'
   else
-    printf 'sha256sum or shasum is required to hash %s.\n' "$file" >&2
+    printf 'sha256sum or shasum is required.\n' >&2
     return 1
+  fi
+}
+
+procheiro_sha256_file() {
+  local file="$1" tool
+  tool="$(procheiro_sha256_tool)" || return 1
+  if [ "$tool" = "sha256sum" ]; then
+    sha256sum "$file" | cut -d' ' -f1
+  else
+    shasum -a 256 "$file" | cut -d' ' -f1
   fi
 }
 
@@ -372,14 +402,12 @@ procheiro_tree_sha256() {
       printf 'unexpected symlink in %s (%s); refusing to verify.\n' "$base" "$*" >&2
       exit 1
     fi
-    local hasher
-    if command -v sha256sum >/dev/null 2>&1; then
+    local tool hasher
+    tool="$(procheiro_sha256_tool)" || exit 1
+    if [ "$tool" = "sha256sum" ]; then
       hasher=(sha256sum -b)
-    elif command -v shasum >/dev/null 2>&1; then
-      hasher=(shasum -a 256)
     else
-      printf 'sha256sum or shasum is required to verify %s.\n' "$base" >&2
-      exit 1
+      hasher=(shasum -a 256)
     fi
     LC_ALL=C find "$@" -type f | LC_ALL=C sort | tr '\n' '\0' \
       | xargs -0 "${hasher[@]}" \
@@ -460,48 +488,43 @@ _procheiro_stage_pkgs() {
   _procheiro_check_pkg_dirs "$stage/pkg" || return 1
 }
 
-procheiro_sync_pkgs() {
-  local stage actual manifest
+procheiro_sync_pkgs() (
+  set -euo pipefail
+  stage=""
+  cleanup() {
+    if [ -n "$stage" ]; then
+      procheiro_rm_tree_writable "$stage"
+    fi
+  }
+  trap cleanup EXIT
   mkdir -p "$ROOT/.toolchain"
   stage="$(mktemp -d "$ROOT/.toolchain/packages.XXXXXX")"
-  if ! _procheiro_stage_pkgs "$stage"; then
-    procheiro_rm_tree_writable "$stage"
-    return 1
-  fi
-  if ! actual="$(procheiro_tree_sha256 "$stage/pkg" "${PROCHEIRO_PKG_DIRS[@]}")"; then
-    procheiro_rm_tree_writable "$stage"
-    return 1
-  fi
+  _procheiro_stage_pkgs "$stage"
+  actual="$(procheiro_tree_sha256 "$stage/pkg" "${PROCHEIRO_PKG_DIRS[@]}")"
   if [ "$actual" != "$PROCHEIRO_PKG_TREE_SHA256" ]; then
     printf 'pkg tree SHA-256 mismatch (expected %s, got %s); refusing to sync.\n' \
       "$PROCHEIRO_PKG_TREE_SHA256" "$actual" >&2
-    procheiro_rm_tree_writable "$stage"
-    return 1
+    exit 1
   fi
   for manifest in "${PROCHEIRO_PKG_MANIFESTS[@]}"; do
     if [ ! -f "$stage/pkg/$manifest" ]; then
       printf 'synced Blood pkg tree is missing %s.\n' "$manifest" >&2
-      procheiro_rm_tree_writable "$stage"
-      return 1
+      exit 1
     fi
   done
   printf '%s\n' "$actual" > "$stage/pkg/.pkg-sha256"
   printf '%s\n' "$PROCHEIRO_BLOOD_COMMIT" > "$stage/pkg/.pkg-revision"
   procheiro_rm_tree_writable "$ROOT/pkg"
   mv "$stage/pkg" "$ROOT/pkg"
-  procheiro_rm_tree_writable "$stage"
   printf 'bootstrap: synced Blood pkg snapshot (%s) into %s\n' \
     "${PROCHEIRO_BLOOD_COMMIT:0:10}" "$ROOT/pkg" >&2
-}
+)
 
 procheiro_pkgs_current() {
-  local manifest stamp
-  stamp="$ROOT/pkg/.pkg-sha256"
-  [ -f "$stamp" ] || return 1
-  [ "$(tr -d '\r' < "$stamp")" = "$PROCHEIRO_PKG_TREE_SHA256" ] || return 1
-  for manifest in "${PROCHEIRO_PKG_MANIFESTS[@]}"; do
-    [ -f "$ROOT/pkg/$manifest" ] || return 1
-  done
+  local actual
+  _procheiro_check_pkg_dirs "$ROOT/pkg" >/dev/null 2>&1 || return 1
+  actual="$(procheiro_tree_sha256 "$ROOT/pkg" "${PROCHEIRO_PKG_DIRS[@]}" 2>/dev/null)" || return 1
+  [ "$actual" = "$PROCHEIRO_PKG_TREE_SHA256" ]
 }
 
 procheiro_ensure_pkgs() {

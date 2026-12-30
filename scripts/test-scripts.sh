@@ -6,6 +6,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TOOLCHAIN_SH="$ROOT/scripts/toolchain.sh"
 INSTALL_TOOLCHAIN="$ROOT/scripts/install-toolchain.sh"
 BOOTSTRAP="$ROOT/scripts/bootstrap.sh"
+# shellcheck source=scripts/toolchain.sh
+. "$TOOLCHAIN_SH"
+export FAKE_PC_PACKAGES="${PROCHEIRO_PC_PACKAGES[*]}"
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/procheiro-scripts.XXXXXX")"
 
 cleanup() {
@@ -52,7 +55,7 @@ make_exec() {
 test_override_resolution() {
   local case_dir="$TMP_ROOT/resolve"
   local override="$case_dir/override-blood"
-  local repo_blood="$case_dir/root/.toolchain/0.0.24/blood"
+  local repo_blood="$case_dir/root/.toolchain/$PROCHEIRO_BLOOD_VERSION/blood"
   make_exec "$override" '#!/bin/sh
 exit 0'
   make_exec "$repo_blood" '#!/bin/sh
@@ -96,20 +99,20 @@ exit 0'
 test_expected_std_store() {
   local case_dir="$TMP_ROOT/std-store"
   local root="$case_dir/root"
-  make_exec "$root/.toolchain/0.0.24/blood" '#!/bin/sh
+  make_exec "$root/.toolchain/$PROCHEIRO_BLOOD_VERSION/blood" '#!/bin/sh
 exit 0'
-  mkdir -p "$root/.toolchain/0.0.24/std-store/k2-std"
-  : > "$root/.toolchain/0.0.24/std-store/sysroot.k2"
+  mkdir -p "$root/.toolchain/$PROCHEIRO_BLOOD_VERSION/std-store/k2-std"
+  : > "$root/.toolchain/$PROCHEIRO_BLOOD_VERSION/std-store/sysroot.k2"
 
   local actual
   actual="$(
     ROOT="$root" env -u PROCHEIRO_BLOOD BLOOD_STD_STORE= \
       bash -c '. "$1"; procheiro_resolve_blood >/dev/null && procheiro_ensure_std_store && printf "%s" "$BLOOD_STD_STORE"' _ "$TOOLCHAIN_SH"
   )"
-  assert_eq "ensure_std_store finds the store beside the compiler" "$root/.toolchain/0.0.24/std-store" "$actual"
+  assert_eq "ensure_std_store finds the store beside the compiler" "$root/.toolchain/$PROCHEIRO_BLOOD_VERSION/std-store" "$actual"
 
   local missing_root="$case_dir/missing-root"
-  make_exec "$missing_root/.toolchain/0.0.24/blood" '#!/bin/sh
+  make_exec "$missing_root/.toolchain/$PROCHEIRO_BLOOD_VERSION/blood" '#!/bin/sh
 exit 0'
   local err
   if err="$(
@@ -166,7 +169,7 @@ test_checksum_checks() {
   else
     assert_contains "install-toolchain reports archive checksum mismatch" "$err" "SHA-256 mismatch"
   fi
-  if [ ! -e "$case_dir/dest/.toolchain/0.0.24" ]; then
+  if [ ! -e "$case_dir/dest/.toolchain/$PROCHEIRO_BLOOD_VERSION" ]; then
     pass "failed install leaves no toolchain directory"
   else
     fail "failed install left a toolchain directory behind"
@@ -179,7 +182,7 @@ test_pkg_sync_checksum() {
   local src="$case_dir/source"
   mkdir -p "$root/.toolchain"
   local pkg
-  for pkg in abi color gpu motion ui verify; do
+  for pkg in "${PROCHEIRO_PKG_DIRS[@]}"; do
     mkdir -p "$src/$pkg"
     printf 'not the pinned %s package\n' "$pkg" > "$src/$pkg/package.blood"
   done
@@ -208,6 +211,24 @@ test_pkg_sync_checksum() {
   else
     assert_contains "pkg sync rejects symlinks in the source tree" "$err" "symlink"
   fi
+
+  local stale_root="$case_dir/stale-root"
+  mkdir -p "$stale_root/pkg"
+  local pkg manifest
+  for pkg in "${PROCHEIRO_PKG_DIRS[@]}"; do
+    mkdir -p "$stale_root/pkg/$pkg"
+  done
+  for manifest in "${PROCHEIRO_PKG_MANIFESTS[@]}"; do
+    mkdir -p "$(dirname "$stale_root/pkg/$manifest")"
+    printf 'tampered package content\n' > "$stale_root/pkg/$manifest"
+  done
+  printf '%s\n' "$PROCHEIRO_PKG_TREE_SHA256" > "$stale_root/pkg/.pkg-sha256"
+  if ROOT="$stale_root" \
+    bash -c '. "$1"; procheiro_pkgs_current' _ "$TOOLCHAIN_SH" >/dev/null 2>&1; then
+    fail "pkgs_current must recompute the content hash"
+  else
+    pass "pkgs_current rejects content that does not match its stamp"
+  fi
 }
 
 test_host_tools_and_wrapper() {
@@ -232,17 +253,31 @@ test_host_tools_and_wrapper() {
   make_exec "$fake_clang" '#!/bin/sh
 if [ "${1:-}" = "-dumpversion" ]; then
   printf "20.1.0\n"
-else
-  printf "%s\n" "$*" >> "${FAKE_CC_LOG:-/dev/null}"
-fi'
+  exit 0
+fi
+out=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-o" ]; then out="$arg"; fi
+  prev="$arg"
+done
+if [ -n "$out" ] && [ -n "${FAKE_WGPU_VERSION_VALUE:-}" ]; then
+  {
+    printf "#!/bin/sh\n"
+    printf "printf \"%%s\\n\" \"%s\"\n" "$FAKE_WGPU_VERSION_VALUE"
+  } > "$out"
+  chmod +x "$out"
+  exit 0
+fi
+printf "%s\n" "$*" >> "${FAKE_CC_LOG:-/dev/null}"'
   make_exec "$old_clang" '#!/bin/sh
 printf "18.1.0\n"'
   make_exec "$fake_pc" '#!/bin/sh
 case "${1:-}" in
   --exists)
     if [ -n "${FAIL_PKG:-}" ] && [ "$2" = "$FAIL_PKG" ]; then exit 1; fi
-    case "$2" in
-      wayland-client|xkbcommon|xcb|freetype2|harfbuzz|fontconfig) exit 0 ;;
+    case " ${FAKE_PC_PACKAGES:-} " in
+      *" $2 "*) exit 0 ;;
       *) exit 1 ;;
     esac
     ;;
@@ -287,7 +322,7 @@ exit 0'
   assert_eq "BLOOD_CC override skips host compiler detection" "$custom_cc" "$actual"
 
   if err="$(
-    ROOT="$root" FAKE_PREFIX="$fake_prefix" FAIL_PKG="harfbuzz" \
+    ROOT="$root" FAKE_PREFIX="$fake_prefix" FAIL_PKG="harfbuzz" FAKE_WGPU_VERSION_VALUE=486539521 \
       PROCHEIRO_CLANG="$fake_clang" PKG_CONFIG="$fake_pc" \
       WGPU_NATIVE_PREFIX="$wgpu_prefix" PROCHEIRO_VULKAN_DIR="$vulkan_dir" \
       bash -c '. "$1"; procheiro_setup_wgpu_cc' _ "$TOOLCHAIN_SH" 2>&1
@@ -295,6 +330,17 @@ exit 0'
     fail "missing host package must fail wrapper generation"
   else
     assert_contains "missing host package is named" "$err" "harfbuzz"
+  fi
+
+  if err="$(
+    ROOT="$root" FAKE_PREFIX="$fake_prefix" FAKE_WGPU_VERSION_VALUE=469762048 \
+      PROCHEIRO_CLANG="$fake_clang" PKG_CONFIG="$fake_pc" \
+      WGPU_NATIVE_PREFIX="$wgpu_prefix" PROCHEIRO_VULKAN_DIR="$vulkan_dir" \
+      bash -c '. "$1"; procheiro_setup_wgpu_cc' _ "$TOOLCHAIN_SH" 2>&1
+  )"; then
+    fail "wrong wgpu-native major version must fail wrapper generation"
+  else
+    assert_contains "wrong wgpu-native version requires v29" "$err" "wgpu-native v29"
   fi
 
   local missing_wgpu="$case_dir/no-wgpu"
@@ -311,7 +357,7 @@ exit 0'
   fi
 
   actual="$(
-    ROOT="$root" FAKE_PREFIX="$fake_prefix" \
+    ROOT="$root" FAKE_PREFIX="$fake_prefix" FAKE_WGPU_VERSION_VALUE=486539521 \
       PROCHEIRO_CLANG="$fake_clang" PKG_CONFIG="$fake_pc" \
       WGPU_NATIVE_PREFIX="$wgpu_prefix" PROCHEIRO_VULKAN_DIR="$vulkan_dir" \
       bash -c '. "$1"; procheiro_setup_wgpu_cc && printf "%s" "$BLOOD_CC"' _ "$TOOLCHAIN_SH"
@@ -361,10 +407,10 @@ test_bootstrap_entry() {
     assert_contains "bootstrap missing Blood points at install-toolchain" "$err" "install-toolchain.sh"
   fi
 
-  make_exec "$root/.toolchain/0.0.24/blood" '#!/bin/sh
+  make_exec "$root/.toolchain/$PROCHEIRO_BLOOD_VERSION/blood" '#!/bin/sh
 exit 0'
-  mkdir -p "$root/.toolchain/0.0.24/std-store/k2-std" "$root/std"
-  : > "$root/.toolchain/0.0.24/std-store/sysroot.k2"
+  mkdir -p "$root/.toolchain/$PROCHEIRO_BLOOD_VERSION/std-store/k2-std" "$root/std"
+  : > "$root/.toolchain/$PROCHEIRO_BLOOD_VERSION/std-store/sysroot.k2"
   : > "$root/std/package.blood"
   if err="$(
     env -u PROCHEIRO_BLOOD BLOOD_STD_STORE= bash "$root/scripts/bootstrap.sh" 2>&1
